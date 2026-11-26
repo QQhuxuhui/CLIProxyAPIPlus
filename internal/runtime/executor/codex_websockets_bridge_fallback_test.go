@@ -110,6 +110,10 @@ func TestCodexWebsocketBridgeFallsBackToHTTPOnMessageTooBig(t *testing.T) {
 	for i := 0; i < codexBootstrapMaxBufferedFrames+1; i++ {
 		responsesAPIFrames = append(responsesAPIFrames, bridgeTimingFrame)
 	}
+	var blankFrames []string
+	for i := 0; i < codexBootstrapMaxBufferedFrames+1; i++ {
+		blankFrames = append(blankFrames, " ")
+	}
 	cases := []struct {
 		name      string
 		buffering bool
@@ -119,6 +123,9 @@ func TestCodexWebsocketBridgeFallsBackToHTTPOnMessageTooBig(t *testing.T) {
 		{name: "buffering on", buffering: true},
 		{name: "buffering on, bootstrap ends with nothing delivered", buffering: true, frames: responsesAPIFrames},
 		{name: "buffering off, websocket-only frames first", buffering: false, frames: []string{bridgeRateLimitsFrame, bridgeTimingFrame}},
+		{name: "buffering on, blank frames past the frame budget", buffering: true, frames: blankFrames},
+		{name: "buffering off, blank frames past the frame budget", buffering: false, frames: blankFrames},
+		{name: "buffering off, websocket-only frames past the frame budget", buffering: false, frames: responsesAPIFrames},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -283,5 +290,38 @@ func TestCodexWebsocketBridgeCanceledBeforeMessageTooBigDoesNotFallBack(t *testi
 	}
 	if up.posts.Load() != 0 {
 		t.Fatalf("posts = %d, want no fallback after cancellation", up.posts.Load())
+	}
+}
+
+func TestCodexWebsocketBridgeOverloadFirstFrameKeepsBufferingContract(t *testing.T) {
+	rateLimitFrame := `{"type":"error","status":429,"error":{"type":"rate_limit_error","message":"slow down"}}`
+	for _, frame := range []string{codexOverloadEvent, rateLimitFrame} {
+		for _, buffering := range []bool{false, true} {
+			testCodexWebsocketBridgeFirstFrameFailure(t, frame, buffering)
+		}
+	}
+}
+
+func testCodexWebsocketBridgeFirstFrameFailure(t *testing.T, frame string, buffering bool) {
+	t.Helper()
+	{
+		t.Run(gjson.Get(frame, "error.type").String()+"/buffering="+map[bool]string{false: "off", true: "on"}[buffering], func(t *testing.T) {
+			up := newBridgeUpstream(t, func([]byte) []string { return []string{frame} })
+			cfg := bridgeTestConfig(100)
+			cfg.Codex.StreamBootstrapBuffering = buffering
+			result, errExec := NewCodexAutoExecutor(cfg).ExecuteStream(logging.WithRequestID(context.Background(), "req-overload"), bridgeTestOAuth(up.server.URL), bridgeFallbackRequest("gpt-6-luna"), bridgeTestOpts())
+			if buffering {
+				if errExec == nil {
+					t.Fatal("buffered bootstrap overload should fail the attempt synchronously")
+				}
+				return
+			}
+			if errExec != nil {
+				t.Fatalf("unbuffered bridge returned %v synchronously, want the failure in-stream", errExec)
+			}
+			if _, errStream := collectBridgeChunks(t, result); errStream == nil {
+				t.Fatal("expected the overload failure in-stream")
+			}
+		})
 	}
 }

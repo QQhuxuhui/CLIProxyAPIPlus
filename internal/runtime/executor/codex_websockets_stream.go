@@ -426,6 +426,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			timeSinceStart := nowCodexBootstrap().Sub(bootstrapStart)
 			timeoutReached := bootstrapTimeout > 0 && timeSinceStart >= bootstrapTimeout
 			windowOpen := bufferedFrames <= codexBootstrapMaxBufferedFrames && !timeoutReached
+			if bridge && !windowOpen && !timeoutReached && len(bufferedChunks) == 0 {
+				// A bridged request with nothing to deliver yet keeps reading past the frame budget,
+				// so a later 1009 is still seen before returning and can fall back to HTTP. The
+				// time budget and the idle read deadline still bound the wait.
+				windowOpen = true
+			}
 			if !windowOpen && !exhaustionLogged {
 				exhaustionLogged = true
 				exhausted := "frame budget"
@@ -479,11 +485,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
 			if bridgeDrop {
 				// Websocket-only frames never reach an HTTP downstream and do not release the
-				// stream. They do not use the frame budget either, so a bridged request keeps
-				// reading until it has something to deliver or the upstream rejects it (and can
-				// still fall back to HTTP); the time budget and the idle read deadline bound it.
-				bufferedFrames--
-				if timeoutReached {
+				// stream. Until something is pending they keep the window open (see windowOpen).
+				if !windowOpen {
 					break
 				}
 				continue
@@ -506,8 +509,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
 				reporter.PublishFailure(ctx, wsErr)
-				if timeoutReached {
-					helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap error after %d messages read / %v, time budget exhausted; delivering in-stream", bufferedFrames, timeSinceStart)
+				if timeoutReached || !holdBootstrap {
+					// Without bootstrap buffering (a bridged request reading to its first frame)
+					// the error stays in-stream, as on the unbuffered path.
+					helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap error after %d messages read / %v; delivering in-stream", bufferedFrames, timeSinceStart)
 					bootstrapTerminalErr = wsErr
 					break
 				}
@@ -520,7 +525,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				// the disconnect here would close the client connection before the retry can
 				// deliver anything. Every other terminal failure is forwarded in-stream and
 				// legitimately terminates the session, so it keeps the notifying variant.
-				failoverPending := isCodexOverloadBootstrapFailure(terminalBody)
+				// The overload failover belongs to bootstrap buffering; a bridged request that only
+				// reads to its first frame keeps the unbuffered in-stream failure.
+				failoverPending := holdBootstrap && isCodexOverloadBootstrapFailure(terminalBody)
 				if failoverPending && timeoutReached {
 					failoverPending = false
 					helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap overload rejection after %d messages read / %v, time budget exhausted; delivering in-stream", bufferedFrames, timeSinceStart)
