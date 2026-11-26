@@ -378,3 +378,35 @@ func TestFinalizeIncludes500InForceLog(t *testing.T) {
 		t.Fatalf("expected 1 logged call for 500 status, got: %v", logger.loggedCalls)
 	}
 }
+
+func TestExtractAPIWebsocketTimelinePrependsRecordedTransports(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	wrapper := &ResponseWriterWrapper{}
+
+	t.Run("bridged request", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set(logging.APIUpstreamTransportsContextKey, []string{"websocket", "http"})
+		c.Set("API_WEBSOCKET_TIMELINE", []byte("Timestamp: x\nEvent: api.websocket.request"))
+		got := string(wrapper.extractAPIWebsocketTimeline(c))
+		want := logging.UpstreamTransportsLinePrefix + "websocket,http\n\nTimestamp: x\nEvent: api.websocket.request"
+		if got != want {
+			t.Fatalf("timeline = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("bridged request without timeline", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set(logging.APIUpstreamTransportsContextKey, []string{"websocket"})
+		if got := string(wrapper.extractAPIWebsocketTimeline(c)); got != logging.UpstreamTransportsLinePrefix+"websocket\n\n" {
+			t.Fatalf("timeline = %q", got)
+		}
+	})
+
+	t.Run("http only keeps the existing inference", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set(logging.APIUpstreamTransportsContextKey, []string{"http"})
+		if got := wrapper.extractAPIWebsocketTimeline(c); got != nil {
+			t.Fatalf("timeline = %q, want nil", got)
+		}
+	})
+}

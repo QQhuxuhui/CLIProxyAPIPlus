@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -440,6 +441,35 @@ func RecordAPIWebsocketError(ctx context.Context, cfg *config.Config, stage stri
 	builder.WriteString(fmt.Sprintf("Error: %s\n", err.Error()))
 
 	appendAPIWebsocketTimeline(ginCtx, []byte(builder.String()))
+}
+
+var upstreamTransportsMu sync.Mutex
+
+// MarkUpstreamTransport records that the request sent an upstream request over transport
+// ("websocket" or "http"). Unlike the request log captures it is recorded even when request
+// logging is off, so error logs can report the transports a bridged request really used.
+func MarkUpstreamTransport(ctx context.Context, transport string) {
+	if ctx == nil || transport == "" {
+		return
+	}
+	ginCtx := ginContextFrom(ctx)
+	if ginCtx == nil {
+		return
+	}
+	upstreamTransportsMu.Lock()
+	defer upstreamTransportsMu.Unlock()
+	var current []string
+	if value, exists := ginCtx.Get(logging.APIUpstreamTransportsContextKey); exists {
+		current, _ = value.([]string)
+	}
+	for _, existing := range current {
+		if existing == transport {
+			return
+		}
+	}
+	next := make([]string, 0, len(current)+1)
+	next = append(next, current...)
+	ginCtx.Set(logging.APIUpstreamTransportsContextKey, append(next, transport))
 }
 
 func ginContextFrom(ctx context.Context) *gin.Context {
