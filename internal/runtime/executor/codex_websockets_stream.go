@@ -328,7 +328,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					_ = closer.Close()
 				}
 			}
-			if bridge && isCodexWebsocketMessageTooBig(errSend) && ctx.Err() == nil {
+			if bridge && isCodexWebsocketMessageTooBig(errSend) {
+				if errCtx := ctx.Err(); errCtx != nil {
+					return nil, errCtx
+				}
 				fellBack = true
 				return e.bridgeHTTPFallback(ctx, auth, req, opts)
 			}
@@ -397,7 +400,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					_ = closer.Close()
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "read", mappedErr)
-				if bridge && isCodexWebsocketMessageTooBig(mappedErr) && ctx.Err() == nil {
+				if bridge && isCodexWebsocketMessageTooBig(mappedErr) {
+					if errCtx := ctx.Err(); errCtx != nil {
+						return nil, errCtx
+					}
 					fellBack = true
 					return e.bridgeHTTPFallback(ctx, auth, req, opts)
 				}
@@ -929,7 +935,10 @@ func (e *CodexWebsocketsExecutor) bridgeHTTPFallback(ctx context.Context, auth *
 // forwardBridgeHTTPFallback runs bridgeHTTPFallback from the stream goroutine and forwards its
 // chunks, or its error, through send.
 func (e *CodexWebsocketsExecutor) forwardBridgeHTTPFallback(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, send func(cliproxyexecutor.StreamChunk) bool) {
-	result, err := e.bridgeHTTPFallback(ctx, auth, req, opts)
+	// This runs after ExecuteStream returned. Once the client is gone the conductor drains the
+	// stream asynchronously and the handler returns, so gin may hand the same context to the
+	// next request; the fallback must not record into it after that.
+	result, err := e.bridgeHTTPFallback(ginDetachedWhenDone{Context: ctx}, auth, req, opts)
 	if err != nil {
 		_ = send(cliproxyexecutor.StreamChunk{Err: err})
 		return
@@ -945,4 +954,17 @@ func (e *CodexWebsocketsExecutor) forwardBridgeHTTPFallback(ctx context.Context,
 			return
 		}
 	}
+}
+
+// ginDetachedWhenDone hides the gin context once ctx is done, so work that outlives the handler
+// cannot record request logs into a gin context that may already serve another request.
+type ginDetachedWhenDone struct {
+	context.Context
+}
+
+func (c ginDetachedWhenDone) Value(key any) any {
+	if key == "gin" && c.Context.Err() != nil {
+		return nil
+	}
+	return c.Context.Value(key)
 }
