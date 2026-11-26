@@ -126,6 +126,7 @@ func TestCodexWebsocketBridgeFallsBackToHTTPOnMessageTooBig(t *testing.T) {
 		{name: "buffering on, blank frames past the frame budget", buffering: true, frames: blankFrames},
 		{name: "buffering off, blank frames past the frame budget", buffering: false, frames: blankFrames},
 		{name: "buffering off, websocket-only frames past the frame budget", buffering: false, frames: responsesAPIFrames},
+		{name: "buffering on, held response.created then websocket-only frames", buffering: true, frames: append([]string{bridgeCreatedFrame}, responsesAPIFrames...)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,5 +324,27 @@ func testCodexWebsocketBridgeFirstFrameFailure(t *testing.T, frame string, buffe
 				t.Fatal("expected the overload failure in-stream")
 			}
 		})
+	}
+}
+
+func TestCodexWebsocketBridgeUnbufferedReadErrorStaysInStream(t *testing.T) {
+	up := newBridgeFallbackUpstream(t, 0, func(conn *websocket.Conn) {
+		if _, _, errRead := conn.ReadMessage(); errRead != nil {
+			return
+		}
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "boom"), time.Now().Add(time.Second))
+		_, _, _ = conn.ReadMessage()
+	})
+	cfg := bridgeTestConfig(100)
+	ctx, _ := bridgeFallbackContext()
+	result, errExec := NewCodexAutoExecutor(cfg).ExecuteStream(ctx, bridgeTestOAuth(up.server.URL), bridgeFallbackRequest("gpt-6-luna"), bridgeTestOpts())
+	if errExec != nil {
+		t.Fatalf("ExecuteStream() error = %v, want the read error in-stream", errExec)
+	}
+	if _, errStream := collectBridgeChunks(t, result); errStream == nil {
+		t.Fatal("expected the read error as a stream chunk")
+	}
+	if up.posts.Load() != 0 {
+		t.Fatalf("posts = %d, want no fallback for a non-1009 close", up.posts.Load())
 	}
 }

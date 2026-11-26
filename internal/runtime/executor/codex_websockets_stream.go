@@ -413,6 +413,13 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					return e.bridgeHTTPFallback(ctx, auth, req, opts)
 				}
 				reporter.PublishFailure(ctx, mappedErr)
+				if bridge && !holdBootstrap {
+					// Without bootstrap buffering the read error reaches the caller as the first
+					// stream chunk, as on the unbuffered path, so handler bootstrap retries still
+					// apply.
+					bootstrapTerminalErr = mappedErr
+					break
+				}
 				return nil, mappedErr
 			}
 			// Count every message ReadMessage returns, including the ones this loop goes on to skip,
@@ -422,7 +429,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			// windowOpen is carried into the skip branches below rather than breaking here, because
 			// this message has not been processed yet and dropping it would lose a token, or a
 			// terminal event, from the turn.
-			bufferedFrames++
+			// Websocket-only frames on the bridge never reach the caller, so they do not use the
+			// frame budget; the time budget and the idle read deadline still bound them.
+			if !bridge || msgType != websocket.TextMessage || !helps.IsCodexWebsocketBridgeDroppedEvent(bytes.TrimSpace(payload)) {
+				bufferedFrames++
+			}
 			timeSinceStart := nowCodexBootstrap().Sub(bootstrapStart)
 			timeoutReached := bootstrapTimeout > 0 && timeSinceStart >= bootstrapTimeout
 			windowOpen := bufferedFrames <= codexBootstrapMaxBufferedFrames && !timeoutReached
@@ -485,7 +496,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
 			if bridgeDrop {
 				// Websocket-only frames never reach an HTTP downstream and do not release the
-				// stream. Until something is pending they keep the window open (see windowOpen).
+				// stream; they are not counted against the frame budget (see bufferedFrames).
 				if !windowOpen {
 					break
 				}
