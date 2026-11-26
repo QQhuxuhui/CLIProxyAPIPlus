@@ -20,6 +20,12 @@ const (
 	APIResponseSourceContextKey          = "API_RESPONSE_SOURCE"
 	APIResponseCapturedContextKey        = "API_RESPONSE_CAPTURED"
 	APIWebsocketTimelineSourceContextKey = "API_WEBSOCKET_TIMELINE_SOURCE"
+	// APIUpstreamTransportsContextKey holds the upstream transports a request actually used, as
+	// a []string in first-use order. It is recorded whether or not request logs are captured.
+	APIUpstreamTransportsContextKey = "API_UPSTREAM_TRANSPORTS"
+	// UpstreamTransportsLinePrefix starts the first line of an upstream websocket timeline that
+	// lists the transports a bridged request used; inferUpstreamTransport reads only that line.
+	UpstreamTransportsLinePrefix = "Upstream Transports: "
 
 	// CapturedRequestBodyContextKey holds the raw request body bytes already read by the
 	// request logging middleware. Handlers reuse these bytes instead of reading the body

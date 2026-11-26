@@ -109,6 +109,20 @@ func (codexWebsocketMessageTooBigError) IsRequestScoped() bool {
 	return true
 }
 
+// isCodexWebsocketMessageTooBig reports whether err is the upstream websocket rejecting a
+// message as too big (close code 1009), mapped or raw.
+func isCodexWebsocketMessageTooBig(err error) bool {
+	if err == nil {
+		return false
+	}
+	var tooBig codexWebsocketMessageTooBigError
+	if errors.As(err, &tooBig) {
+		return true
+	}
+	var closeErr *websocket.CloseError
+	return errors.As(err, &closeErr) && closeErr.Code == websocket.CloseMessageTooBig
+}
+
 func mapCodexWebsocketReadError(err error) error {
 	if err == nil {
 		return nil

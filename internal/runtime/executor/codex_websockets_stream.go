@@ -36,7 +36,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	}
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
-	defer reporter.TrackFailure(ctx, &err)
+	// After an HTTP fallback the HTTP executor reports the outcome with its own reporter, so the
+	// websocket reporter must not record that result a second time.
+	fellBack := false
+	defer func() {
+		if !fellBack {
+			reporter.TrackFailure(ctx, &err)
+		}
+	}()
 
 	from := opts.SourceFormat
 	responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
@@ -137,6 +144,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		AuthValue: authValue,
 	}
 	helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
+	if bridge {
+		helps.MarkUpstreamTransport(ctx, "websocket")
+	}
 
 	var conn *websocket.Conn
 	var closer *websocketConnectionCloser
@@ -318,6 +328,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					_ = closer.Close()
 				}
 			}
+			if bridge && isCodexWebsocketMessageTooBig(errSend) && ctx.Err() == nil {
+				fellBack = true
+				return e.bridgeHTTPFallback(ctx, auth, req, opts)
+			}
 			return nil, errSend
 		}
 	}
@@ -383,6 +397,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					_ = closer.Close()
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "read", mappedErr)
+				if bridge && isCodexWebsocketMessageTooBig(mappedErr) && ctx.Err() == nil {
+					fellBack = true
+					return e.bridgeHTTPFallback(ctx, auth, req, opts)
+				}
 				reporter.PublishFailure(ctx, mappedErr)
 				return nil, mappedErr
 			}
@@ -658,6 +676,16 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
 	}
 
+	// delivered reports whether the caller has been handed a non-empty payload. Until then a
+	// bridged request can still fall back to HTTP without the client seeing two responses.
+	delivered := false
+	for _, chunk := range bufferedChunks {
+		delivered = delivered || len(chunk) > 0
+	}
+	for _, chunk := range initialChunks {
+		delivered = delivered || len(chunk) > 0
+	}
+
 	bridgeCloseHandedOff = true
 	go func() {
 		terminateReason := "completed"
@@ -687,6 +715,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			select {
 			case out <- chunk:
+				if len(chunk.Payload) > 0 {
+					delivered = true
+				}
 				return true
 			case <-ctx.Done():
 				return false
@@ -712,6 +743,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				terminateReason = "read_error"
 				terminateErr = mappedErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "read", mappedErr)
+				if bridge && !delivered && isCodexWebsocketMessageTooBig(mappedErr) && ctx.Err() == nil {
+					terminateReason = "http_fallback"
+					e.forwardBridgeHTTPFallback(ctx, auth, req, opts, send)
+					return
+				}
 				reporter.PublishFailure(ctx, mappedErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: mappedErr})
 				return
@@ -873,4 +909,40 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	}()
 
 	return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
+}
+
+// bridgeHTTPFallback serves a bridged request over the HTTP transport on the same credential
+// after the upstream websocket closed with 1009 (message too big) before anything reached the
+// caller, as the official Codex client falls back to HTTPS. It is a transport switch on the
+// selected credential rather than a credential retry, so the retry budget does not apply.
+// Response headers are dropped, as the bridge returns none.
+func (e *CodexWebsocketsExecutor) bridgeHTTPFallback(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+	cliproxyexecutor.ObserveUpstreamRequestRetry(ctx)
+	helps.LogWithRequestID(ctx).Info("codex websockets executor: upstream websocket rejected the bridged request as too big, retrying over HTTP")
+	result, err := e.CodexExecutor.ExecuteStream(ctx, auth, req, opts)
+	if result != nil {
+		result.Headers = nil
+	}
+	return result, err
+}
+
+// forwardBridgeHTTPFallback runs bridgeHTTPFallback from the stream goroutine and forwards its
+// chunks, or its error, through send.
+func (e *CodexWebsocketsExecutor) forwardBridgeHTTPFallback(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, send func(cliproxyexecutor.StreamChunk) bool) {
+	result, err := e.bridgeHTTPFallback(ctx, auth, req, opts)
+	if err != nil {
+		_ = send(cliproxyexecutor.StreamChunk{Err: err})
+		return
+	}
+	if result == nil || result.Chunks == nil {
+		return
+	}
+	for chunk := range result.Chunks {
+		if !send(chunk) {
+			// Drain so the HTTP stream goroutine can exit after the caller went away.
+			for range result.Chunks {
+			}
+			return
+		}
+	}
 }

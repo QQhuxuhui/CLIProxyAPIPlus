@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -490,15 +491,36 @@ func (w *ResponseWriterWrapper) extractAPIResponseSource(c *gin.Context) *loggin
 }
 
 func (w *ResponseWriterWrapper) extractAPIWebsocketTimeline(c *gin.Context) []byte {
-	apiTimeline, isExist := c.Get("API_WEBSOCKET_TIMELINE")
-	if !isExist {
+	var data []byte
+	if apiTimeline, isExist := c.Get("API_WEBSOCKET_TIMELINE"); isExist {
+		data, _ = apiTimeline.([]byte)
+	}
+	header := upstreamTransportsLine(c)
+	if len(header) == 0 {
+		if len(data) == 0 {
+			return nil
+		}
+		return bytes.Clone(data)
+	}
+	// The transports line goes first so the log reports the transports a bridged request
+	// really used; inferUpstreamTransport reads only this line, never the timeline body.
+	out := make([]byte, 0, len(header)+len(data))
+	out = append(out, header...)
+	return append(out, data...)
+}
+
+// upstreamTransportsLine renders the transports recorded for a request that used the upstream
+// websocket, or nil when none was used and the existing inference applies.
+func upstreamTransportsLine(c *gin.Context) []byte {
+	value, exists := c.Get(logging.APIUpstreamTransportsContextKey)
+	if !exists {
 		return nil
 	}
-	data, ok := apiTimeline.([]byte)
-	if !ok || len(data) == 0 {
+	transports, _ := value.([]string)
+	if !slices.Contains(transports, "websocket") {
 		return nil
 	}
-	return bytes.Clone(data)
+	return []byte(logging.UpstreamTransportsLinePrefix + strings.Join(transports, ",") + "\n\n")
 }
 
 func (w *ResponseWriterWrapper) extractAPIWebsocketTimelineSource(c *gin.Context) *logging.FileBodySource {

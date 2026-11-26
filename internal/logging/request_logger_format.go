@@ -230,6 +230,9 @@ func inferDownstreamTransport(headers map[string][]string, websocketTimeline []b
 }
 
 func inferUpstreamTransport(apiRequest []byte, apiRequestSource *FileBodySource, apiResponse []byte, apiResponseSource *FileBodySource, apiWebsocketTimeline []byte, apiWebsocketTimelineSource *FileBodySource, _ []*interfaces.ErrorMessage) string {
+	if transport, ok := recordedUpstreamTransport(apiWebsocketTimeline); ok {
+		return transport
+	}
 	hasHTTP := hasSectionPayload(apiRequest) || hasFileBodySourcePayload(apiRequestSource) || hasSectionPayload(apiResponse) || hasFileBodySourcePayload(apiResponseSource)
 	hasWS := hasSectionPayload(apiWebsocketTimeline) || hasFileBodySourcePayload(apiWebsocketTimelineSource)
 	switch {
@@ -717,4 +720,34 @@ func (l *FileRequestLogger) formatRequestInfo(url, method string, headers map[st
 	content.WriteString("\n\n")
 
 	return content.String()
+}
+
+// recordedUpstreamTransport reads the transports line the middleware puts first in the upstream
+// websocket timeline of a bridged request. Only the first line is read, so timeline content
+// such as a request body cannot imitate it.
+func recordedUpstreamTransport(apiWebsocketTimeline []byte) (string, bool) {
+	if !bytes.HasPrefix(apiWebsocketTimeline, []byte(UpstreamTransportsLinePrefix)) {
+		return "", false
+	}
+	line := apiWebsocketTimeline[len(UpstreamTransportsLinePrefix):]
+	if end := bytes.IndexByte(line, '\n'); end >= 0 {
+		line = line[:end]
+	}
+	hasWS, hasHTTP := false, false
+	for _, transport := range strings.Split(string(line), ",") {
+		switch strings.TrimSpace(transport) {
+		case "websocket":
+			hasWS = true
+		case "http":
+			hasHTTP = true
+		}
+	}
+	switch {
+	case hasWS && hasHTTP:
+		return "websocket+http", true
+	case hasWS:
+		return "websocket", true
+	default:
+		return "", false
+	}
 }
