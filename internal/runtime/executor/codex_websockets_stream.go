@@ -343,7 +343,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		sess.setMultiAgentV2Optimized(conn, optimizeMultiAgentV2 && !multiAgentV2Conflict)
 	}
 
-	buffering := e.cfg != nil && e.cfg.Codex.StreamBootstrapBuffering
+	holdBootstrap := e.cfg != nil && e.cfg.Codex.StreamBootstrapBuffering
+	// A bridged request always reads up to its first deliverable frame before returning, so an
+	// upstream 1009 is still seen while the handler waits on this call and can fall back to HTTP
+	// synchronously. Without holdBootstrap nothing is held back: the first deliverable frame
+	// releases the stream.
+	buffering := holdBootstrap || bridge
 	bootstrapReleaseReason := "unknown"
 	var bootstrapTimeout time.Duration
 	var bootstrapStart time.Time
@@ -473,9 +478,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, displayPayload)
 			payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
 			if bridgeDrop {
-				// Websocket-only frames never reach an HTTP downstream. They count against the
-				// bootstrap budgets like an empty frame but do not release the buffered stream.
-				if !windowOpen {
+				// Websocket-only frames never reach an HTTP downstream and do not release the
+				// stream. They do not use the frame budget either, so a bridged request keeps
+				// reading until it has something to deliver or the upstream rejects it (and can
+				// still fall back to HTTP); the time budget and the idle read deadline bound it.
+				bufferedFrames--
+				if timeoutReached {
 					break
 				}
 				continue
@@ -618,7 +626,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			// !isTerminalEvent is redundant against the closed allow-list, which admits no terminal
 			// type, and the empty-payload rule cannot fire on a payload already known non-empty. It
 			// stays as the guard a reader expects to find, and its SSE counterpart is !terminalSuccess.
-			if windowOpen && isCodexBootstrapBufferableEvent(eventType, payload) && !isTerminalEvent {
+			if holdBootstrap && windowOpen && isCodexBootstrapBufferableEvent(eventType, payload) && !isTerminalEvent {
 				frameBytes := codexBootstrapFrameBytes(len(payload), currentChunks)
 				if bufferedBytes+frameBytes <= codexBootstrapMaxBufferedBytes {
 					bufferedBytes += frameBytes
@@ -635,7 +643,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if isTerminalEvent && bootstrapReleaseReason == "unknown" {
 				bootstrapReleaseReason = "terminal"
 			}
-			cliproxyexecutor.ObserveCodexBootstrapRelease(bootstrapReleaseReason)
+			if holdBootstrap {
+				cliproxyexecutor.ObserveCodexBootstrapRelease(bootstrapReleaseReason)
+			}
 			initialChunks = currentChunks
 			if isTerminalEvent {
 				immediateTerminal = true
@@ -682,16 +692,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
 	}
 
-	// delivered reports whether the caller has been handed a non-empty payload. Until then a
-	// bridged request can still fall back to HTTP without the client seeing two responses.
-	delivered := false
-	for _, chunk := range bufferedChunks {
-		delivered = delivered || len(chunk) > 0
-	}
-	for _, chunk := range initialChunks {
-		delivered = delivered || len(chunk) > 0
-	}
-
 	bridgeCloseHandedOff = true
 	go func() {
 		terminateReason := "completed"
@@ -721,9 +721,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			select {
 			case out <- chunk:
-				if len(chunk.Payload) > 0 {
-					delivered = true
-				}
 				return true
 			case <-ctx.Done():
 				return false
@@ -749,11 +746,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				terminateReason = "read_error"
 				terminateErr = mappedErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "read", mappedErr)
-				if bridge && !delivered && isCodexWebsocketMessageTooBig(mappedErr) && ctx.Err() == nil {
-					terminateReason = "http_fallback"
-					e.forwardBridgeHTTPFallback(ctx, auth, req, opts, send)
-					return
-				}
 				reporter.PublishFailure(ctx, mappedErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: mappedErr})
 				return
@@ -930,41 +922,4 @@ func (e *CodexWebsocketsExecutor) bridgeHTTPFallback(ctx context.Context, auth *
 		result.Headers = nil
 	}
 	return result, err
-}
-
-// forwardBridgeHTTPFallback runs bridgeHTTPFallback from the stream goroutine and forwards its
-// chunks, or its error, through send.
-func (e *CodexWebsocketsExecutor) forwardBridgeHTTPFallback(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, send func(cliproxyexecutor.StreamChunk) bool) {
-	// This runs after ExecuteStream returned. Once the client is gone the conductor drains the
-	// stream asynchronously and the handler returns, so gin may hand the same context to the
-	// next request; the fallback must not record into it after that.
-	result, err := e.bridgeHTTPFallback(ginDetachedWhenDone{Context: ctx}, auth, req, opts)
-	if err != nil {
-		_ = send(cliproxyexecutor.StreamChunk{Err: err})
-		return
-	}
-	if result == nil || result.Chunks == nil {
-		return
-	}
-	for chunk := range result.Chunks {
-		if !send(chunk) {
-			// Drain so the HTTP stream goroutine can exit after the caller went away.
-			for range result.Chunks {
-			}
-			return
-		}
-	}
-}
-
-// ginDetachedWhenDone hides the gin context once ctx is done, so work that outlives the handler
-// cannot record request logs into a gin context that may already serve another request.
-type ginDetachedWhenDone struct {
-	context.Context
-}
-
-func (c ginDetachedWhenDone) Value(key any) any {
-	if key == "gin" && c.Context.Err() != nil {
-		return nil
-	}
-	return c.Context.Value(key)
 }

@@ -285,16 +285,3 @@ func TestCodexWebsocketBridgeCanceledBeforeMessageTooBigDoesNotFallBack(t *testi
 		t.Fatalf("posts = %d, want no fallback after cancellation", up.posts.Load())
 	}
 }
-
-func TestGinDetachedWhenDoneHidesGinAfterCancel(t *testing.T) {
-	ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	parent, cancel := context.WithCancel(context.WithValue(context.Background(), "gin", ginCtx))
-	ctx := ginDetachedWhenDone{Context: parent}
-	if ctx.Value("gin") != ginCtx {
-		t.Fatal("gin context hidden before the request finished")
-	}
-	cancel()
-	if ctx.Value("gin") != nil {
-		t.Fatal("gin context still visible after the request finished")
-	}
-}
