@@ -324,3 +324,73 @@ func TestNewUtlsHTTPClientCodexRouteSelection(t *testing.T) {
 		t.Errorf("proxy in key = %q, want http://127.0.0.1:1", key.proxyURL)
 	}
 }
+
+func TestNormalizeCodexProxyURLAddsDefaultSOCKS5Port(t *testing.T) {
+	cases := []struct {
+		raw       string
+		want      string
+		wantSOCKS bool
+	}{
+		{"socks5://proxy.example", "socks5://proxy.example:1080", true},
+		{"socks5h://user:pass@proxy.example", "socks5h://user:pass@proxy.example:1080", true},
+		{"socks5://proxy.example:9050", "socks5://proxy.example:9050", true},
+		{"http://proxy.example", "http://proxy.example", false},
+		{"direct", "direct", false},
+	}
+	for _, tc := range cases {
+		got, socks := normalizeCodexProxyURL(tc.raw)
+		if got != tc.want || socks != tc.wantSOCKS {
+			t.Errorf("normalizeCodexProxyURL(%q) = %q, %v; want %q, %v", tc.raw, got, socks, tc.want, tc.wantSOCKS)
+		}
+	}
+}
+
+func TestCodexStandardTransportSOCKS5WithoutPortDialsDefaultPort(t *testing.T) {
+	transport, err := buildCodexStandardTransport("socks5://127.0.0.1")
+	if err != nil {
+		t.Fatalf("buildCodexStandardTransport error = %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://chatgpt.com/backend-api/codex/responses", nil)
+	resp, err := transport.RoundTrip(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Skip("something answered on 127.0.0.1:1080; cannot observe the dial error")
+	}
+	if strings.Contains(err.Error(), "missing port") {
+		t.Fatalf("SOCKS5 proxy without port should dial the default port, got %v", err)
+	}
+}
+
+func TestCodexStandardTransportDropsDefaultCustomTLSDialer(t *testing.T) {
+	var customDials int64
+	original := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			atomic.AddInt64(&customDials, 1)
+			return nil, io.EOF
+		},
+	}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	for _, proxyURL := range []string{"", "direct", "socks5://127.0.0.1:1"} {
+		transport, err := buildCodexStandardTransport(proxyURL)
+		if err != nil {
+			t.Fatalf("buildCodexStandardTransport(%q) error = %v", proxyURL, err)
+		}
+		if transport.DialTLSContext != nil {
+			t.Errorf("proxy %q: a custom default TLS dialer must not be inherited", proxyURL)
+		}
+	}
+
+	transport, err := buildCodexStandardTransport("socks5://127.0.0.1:1")
+	if err != nil {
+		t.Fatalf("build error = %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://chatgpt.com/backend-api/codex/responses", nil)
+	if resp, errRT := transport.RoundTrip(req); errRT == nil {
+		_ = resp.Body.Close()
+	}
+	if got := atomic.LoadInt64(&customDials); got != 0 {
+		t.Fatalf("custom default TLS dialer called %d times, want 0 (SOCKS proxy bypassed)", got)
+	}
+}

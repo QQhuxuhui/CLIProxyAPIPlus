@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -76,19 +77,54 @@ func codexAccountIdentity(auth *cliproxyauth.Auth) string {
 	return ""
 }
 
+// codexSOCKS5DefaultPort matches golang.org/x/net/proxy.FromURL, which the Chrome path uses
+// through proxyutil.BuildDialer.
+const codexSOCKS5DefaultPort = "1080"
+
+// normalizeCodexProxyURL fills in the default SOCKS5 port that proxyutil.BuildHTTPTransport, unlike
+// the Chrome path's dialer, does not add on its own. It reports whether the proxy is SOCKS5.
+func normalizeCodexProxyURL(raw string) (string, bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == nil {
+		return raw, false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "socks5" && scheme != "socks5h" {
+		return raw, false
+	}
+	if parsed.Port() == "" && parsed.Hostname() != "" {
+		parsed.Host = net.JoinHostPort(parsed.Hostname(), codexSOCKS5DefaultPort)
+	}
+	return parsed.String(), true
+}
+
 func buildCodexStandardTransport(proxyURL string) (*http.Transport, error) {
 	var transport *http.Transport
+	// ownTLSDial is true when the transport is ours to dial TLS on: direct and SOCKS5 transports
+	// are cloned from the process default, whose custom TLS dialer would otherwise bypass the
+	// SOCKS dialer or change the fingerprint. An HTTPS proxy transport keeps the TLS dialer that
+	// proxyutil installs for the proxy hop.
+	ownTLSDial := true
 	if strings.TrimSpace(proxyURL) != "" {
-		built, _, errBuild := proxyutil.BuildHTTPTransport(proxyURL)
+		normalized, socks := normalizeCodexProxyURL(proxyURL)
+		built, _, errBuild := proxyutil.BuildHTTPTransport(normalized)
 		if errBuild != nil {
 			return nil, errBuild
 		}
 		transport = built
+		if transport != nil && !socks {
+			ownTLSDial = transport.Proxy == nil
+		}
 	}
 	if transport == nil {
 		// No proxy, or an inherit setting: dial directly without environment proxies, as the
 		// Chrome path did.
 		transport = proxyutil.NewDirectTransport()
+		ownTLSDial = true
+	}
+	if ownTLSDial {
+		transport.DialTLSContext = nil
+		transport.DialTLS = nil //nolint:staticcheck // cleared together with DialTLSContext
 	}
 	transport.ForceAttemptHTTP2 = true
 	transport.MaxIdleConns = codexTransportMaxIdleConns
