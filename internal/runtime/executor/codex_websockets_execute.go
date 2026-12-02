@@ -88,7 +88,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
 	reporter.SetHasImageInput(helps.CodexRequestHasImageInput(clientBody))
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, opts.Headers)
-	applyModelHeaderOverrides(wsHeaders, baseModel, e.cfg)
+	applyModelHeaderOverridesForAuth(wsHeaders, baseModel, e.cfg, auth)
 	applyCodexIdentityConfuseHeaders(wsHeaders, &identityState)
 
 	var authID, authLabel, authType, authValue string

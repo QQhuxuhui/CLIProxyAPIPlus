@@ -209,6 +209,9 @@ type CodexConfig struct {
 	// AccountConcurrency limits in-flight requests per Codex OAuth account.
 	AccountConcurrency CodexAccountConcurrencyConfig `yaml:"account-concurrency" json:"account-concurrency"`
 	IdentityConfuse    bool                          `yaml:"identity-confuse" json:"identity-confuse"`
+	// ChromeUpstreamTLS restores the Chrome TLS fingerprint with one connection per request for
+	// Codex inference requests. The default (false) uses standard TLS with per-credential reuse.
+	ChromeUpstreamTLS bool `yaml:"chrome-upstream-tls" json:"chrome-upstream-tls"`
 	// DisableCodexCloaking disables forcing the official Codex identity headers on HTTP/SSE and WebSocket requests.
 	DisableCodexCloaking bool `yaml:"disable-codex-cloaking" json:"disable-codex-cloaking"`
 	// CloakingUserAgent replaces the built-in Codex User-Agent forced by cloaking; the Originator

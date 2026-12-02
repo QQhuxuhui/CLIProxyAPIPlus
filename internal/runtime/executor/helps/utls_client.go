@@ -362,11 +362,16 @@ type fallbackRoundTripper struct {
 	anthropic http.RoundTripper
 	chrome    http.RoundTripper
 	fallback  http.RoundTripper
+	// codex, when set, carries Codex inference requests on chatgpt.com (codex_http_transport.go).
+	codex http.RoundTripper
 }
 
 func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if IsAnthropicUpstreamURL(req.URL) {
 		return f.anthropic.RoundTrip(req)
+	}
+	if f.codex != nil && IsCodexInferenceURL(req.URL) {
+		return f.codex.RoundTrip(req)
 	}
 	if req.URL.Scheme == "https" && strings.EqualFold(req.URL.Hostname(), "chatgpt.com") {
 		return f.chrome.RoundTrip(req)
@@ -399,13 +404,15 @@ func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyau
 		standardTransport = ctxRoundTripper
 	}
 
-	client := &http.Client{
-		Transport: &fallbackRoundTripper{
-			anthropic: anthropicRT,
-			chrome:    chromeRT,
-			fallback:  standardTransport,
-		},
+	roundTripper := &fallbackRoundTripper{
+		anthropic: anthropicRT,
+		chrome:    chromeRT,
+		fallback:  standardTransport,
 	}
+	if CodexStandardUpstreamEnabled(cfg) && !(proxyURL == "" && ctxRoundTripper != nil) {
+		roundTripper.codex = newCodexStandardRoundTripper(auth, proxyURL)
+	}
+	client := &http.Client{Transport: roundTripper}
 	if timeout > 0 {
 		client.Timeout = timeout
 	}
