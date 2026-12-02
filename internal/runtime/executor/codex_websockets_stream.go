@@ -99,7 +99,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
 	reporter.SetHasImageInput(helps.CodexRequestHasImageInput(clientBody))
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, opts.Headers)
-	applyModelHeaderOverrides(wsHeaders, baseModel, e.cfg)
+	applyModelHeaderOverridesForAuth(wsHeaders, baseModel, e.cfg, auth)
 	applyCodexIdentityConfuseHeaders(wsHeaders, &identityState)
 
 	var authID, authLabel, authType, authValue string

@@ -92,7 +92,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 		return nil, err
 	}
 	applyCodexHeaders(httpReq, auth, apiKey, true, e.cfg, opts.Headers)
-	applyModelHeaderOverrides(httpReq.Header, baseModel, e.cfg)
+	applyModelHeaderOverridesForAuth(httpReq.Header, baseModel, e.cfg, auth)
 	applyCodexIdentityConfuseHeaders(httpReq.Header, &identityState)
 	fastSessionState := applyCodexFastSessionHeader(e.cfg, httpReq.Header, reporter, identityState)
 	var authID, authLabel, authType, authValue string

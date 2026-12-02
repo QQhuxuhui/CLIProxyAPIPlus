@@ -379,6 +379,10 @@ codex:
   # Some superstitious users believe request tracking identifiers can be used
   # as evidence for TOS enforcement bans; this option only satisfies those odd concerns.
   identity-confuse: false
+  # Codex inference requests (https://chatgpt.com/backend-api/codex/...) use standard Go TLS with
+  # per-credential connection reuse by default. Set true to restore the Chrome TLS fingerprint
+  # with one connection per request.
+  # chrome-upstream-tls: false
   # Disable forcing the official Codex User-Agent and Originator headers on HTTP/SSE and WebSocket requests.
   disable-codex-cloaking: false
   # Optional: replace the built-in cloaking User-Agent (raise the client version without a release).

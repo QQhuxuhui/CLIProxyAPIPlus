@@ -53,7 +53,7 @@ func (e *CodexExecutor) ProbeFastSession(ctx context.Context, auth *cliproxyauth
 		return timing, err
 	}
 	applyCodexHeaders(httpReq, auth, apiKey, true, e.cfg, http.Header{})
-	applyModelHeaderOverrides(httpReq.Header, model, e.cfg)
+	applyModelHeaderOverridesForAuth(httpReq.Header, model, e.cfg, auth)
 	setCodexSessionHeaderCasePreserved(httpReq.Header, "Session-Id", sessionID)
 
 	start = time.Now()
