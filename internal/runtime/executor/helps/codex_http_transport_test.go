@@ -394,3 +394,43 @@ func TestCodexStandardTransportDropsDefaultCustomTLSDialer(t *testing.T) {
 		t.Fatalf("custom default TLS dialer called %d times, want 0 (SOCKS proxy bypassed)", got)
 	}
 }
+
+func TestCodexStandardTransportDropsInheritedProxyConnectHeader(t *testing.T) {
+	var connectAuth []string
+	var mu sync.Mutex
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		connectAuth = append(connectAuth, r.Header.Get("Proxy-Authorization"))
+		mu.Unlock()
+		http.Error(w, "no tunnel", http.StatusForbidden)
+	}))
+	t.Cleanup(proxyServer.Close)
+
+	original := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{
+		ProxyConnectHeader: http.Header{"Proxy-Authorization": {"Basic ZGVmYXVsdDpzZWNyZXQ="}},
+	}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	transport, err := buildCodexStandardTransport(proxyServer.URL)
+	if err != nil {
+		t.Fatalf("buildCodexStandardTransport error = %v", err)
+	}
+	if transport.ProxyConnectHeader != nil || transport.GetProxyConnectHeader != nil {
+		t.Fatal("inherited proxy CONNECT headers must be dropped")
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://chatgpt.com/backend-api/codex/responses", nil)
+	if resp, errRT := transport.RoundTrip(req); errRT == nil {
+		_ = resp.Body.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(connectAuth) == 0 {
+		t.Fatal("expected a CONNECT request at the credential proxy")
+	}
+	for _, value := range connectAuth {
+		if value != "" {
+			t.Fatalf("credential proxy received Proxy-Authorization %q from the default transport", value)
+		}
+	}
+}

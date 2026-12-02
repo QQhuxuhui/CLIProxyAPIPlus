@@ -126,6 +126,11 @@ func buildCodexStandardTransport(proxyURL string) (*http.Transport, error) {
 		transport.DialTLSContext = nil
 		transport.DialTLS = nil //nolint:staticcheck // cleared together with DialTLSContext
 	}
+	// Proxy credentials come only from the credential's own proxy URL, which net/http turns into
+	// Proxy-Authorization itself; headers inherited from the process default transport belong to
+	// another proxy and must not reach this one.
+	transport.ProxyConnectHeader = nil
+	transport.GetProxyConnectHeader = nil
 	transport.ForceAttemptHTTP2 = true
 	transport.MaxIdleConns = codexTransportMaxIdleConns
 	transport.MaxIdleConnsPerHost = codexTransportMaxIdlePerHost
