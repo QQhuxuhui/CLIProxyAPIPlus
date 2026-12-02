@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -460,5 +461,45 @@ func TestWithoutTransportReplayDropsGetBody(t *testing.T) {
 	}
 	if withoutTransportReplay(nil) != nil {
 		t.Fatal("nil request should stay nil")
+	}
+}
+
+func TestCodexStandardTransportClosesStalledProxyConnect(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen error = %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	closed := make(chan struct{}, 1)
+	go func() {
+		conn, errAccept := listener.Accept()
+		if errAccept != nil {
+			return
+		}
+		// Read the CONNECT request but never answer it; report when the client gives up.
+		_, _ = io.Copy(io.Discard, conn)
+		_ = conn.Close()
+		closed <- struct{}{}
+	}()
+
+	originalTimeout := codexProxyDialTimeout
+	codexProxyDialTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { codexProxyDialTimeout = originalTimeout })
+
+	transport, err := buildCodexStandardTransport("http://" + listener.Addr().String())
+	if err != nil {
+		t.Fatalf("buildCodexStandardTransport error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://chatgpt.com/backend-api/codex/responses", nil)
+	if resp, errRT := transport.RoundTrip(req); errRT == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected the stalled proxy request to fail")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stalled proxy connection was not closed after the dial deadline")
 	}
 }

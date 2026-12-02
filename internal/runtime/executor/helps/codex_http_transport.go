@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -32,6 +33,10 @@ const (
 	codexTransportIdleConnTimeout   = 90 * time.Second
 	codexAccountIdentityDigestBytes = 16
 )
+
+// codexProxyDialTimeout bounds the proxy hop (TCP connect, SOCKS handshake or CONNECT). Tests
+// shorten it.
+var codexProxyDialTimeout = 30 * time.Second
 
 type codexTransportKey struct {
 	authID          string
@@ -96,7 +101,14 @@ func buildCodexStandardTransport(proxyURL string) (*http.Transport, error) {
 			if !ok {
 				return nil, fmt.Errorf("proxy dialer does not support context cancellation")
 			}
-			dialContext = contextDialer.DialContext
+			// net/http dials with a context detached from request cancellation, so a proxy that
+			// accepts the connection but never answers CONNECT would hold the socket forever. The
+			// proxy dialers close their connection when the context ends; give them a deadline.
+			dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dialCtx, cancel := context.WithTimeout(ctx, codexProxyDialTimeout)
+				defer cancel()
+				return contextDialer.DialContext(dialCtx, network, addr)
+			}
 		}
 		// ModeDirect and ModeInherit dial directly, as the Chrome path does.
 	}
