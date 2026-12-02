@@ -13,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
+	"golang.org/x/net/proxy"
 )
 
 // Codex inference requests (https://chatgpt.com/backend-api/codex/...) leave through a standard
@@ -77,67 +78,37 @@ func codexAccountIdentity(auth *cliproxyauth.Auth) string {
 	return ""
 }
 
-// codexSOCKS5DefaultPort matches golang.org/x/net/proxy.FromURL, which the Chrome path uses
-// through proxyutil.BuildDialer.
-const codexSOCKS5DefaultPort = "1080"
-
-// normalizeCodexProxyURL fills in the default SOCKS5 port that proxyutil.BuildHTTPTransport, unlike
-// the Chrome path's dialer, does not add on its own. It reports whether the proxy is SOCKS5.
-func normalizeCodexProxyURL(raw string) (string, bool) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed == nil {
-		return raw, false
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "socks5" && scheme != "socks5h" {
-		return raw, false
-	}
-	if parsed.Port() == "" && parsed.Hostname() != "" {
-		parsed.Host = net.JoinHostPort(parsed.Hostname(), codexSOCKS5DefaultPort)
-	}
-	return parsed.String(), true
-}
-
+// buildCodexStandardTransport returns a fresh transport with net/http's default timeouts. It is
+// never cloned from http.DefaultTransport, so settings an SDK embedder placed on the process
+// default (dialers, proxy headers, protocol limits, timeouts) cannot leak into Codex traffic.
+// Proxies are dialed exactly like the Chrome path, through proxyutil.BuildDialer, so only the TLS
+// layer differs from it.
 func buildCodexStandardTransport(proxyURL string) (*http.Transport, error) {
-	var transport *http.Transport
-	// ownTLSDial is true when the transport is ours to dial TLS on: direct and SOCKS5 transports
-	// are cloned from the process default, whose custom TLS dialer would otherwise bypass the
-	// SOCKS dialer or change the fingerprint. An HTTPS proxy transport keeps the TLS dialer that
-	// proxyutil installs for the proxy hop.
-	ownTLSDial := true
+	baseDialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	dialContext := baseDialer.DialContext
 	if strings.TrimSpace(proxyURL) != "" {
-		normalized, socks := normalizeCodexProxyURL(proxyURL)
-		built, _, errBuild := proxyutil.BuildHTTPTransport(normalized)
+		proxyDialer, mode, errBuild := proxyutil.BuildDialer(proxyURL)
 		if errBuild != nil {
 			return nil, errBuild
 		}
-		transport = built
-		if transport != nil && !socks {
-			ownTLSDial = transport.Proxy == nil
+		if mode == proxyutil.ModeProxy && proxyDialer != nil {
+			contextDialer, ok := proxyDialer.(proxy.ContextDialer)
+			if !ok {
+				return nil, fmt.Errorf("proxy dialer does not support context cancellation")
+			}
+			dialContext = contextDialer.DialContext
 		}
+		// ModeDirect and ModeInherit dial directly, as the Chrome path does.
 	}
-	if transport == nil {
-		// No proxy, or an inherit setting: dial directly without environment proxies, as the
-		// Chrome path did.
-		transport = proxyutil.NewDirectTransport()
-		ownTLSDial = true
-	}
-	if ownTLSDial {
-		transport.DialTLSContext = nil
-		transport.DialTLS = nil //nolint:staticcheck // cleared together with DialTLSContext
-	}
-	// Proxy credentials come only from the credential's own proxy URL, which net/http turns into
-	// Proxy-Authorization itself; headers inherited from the process default transport belong to
-	// another proxy and must not reach this one.
-	transport.ProxyConnectHeader = nil
-	transport.GetProxyConnectHeader = nil
-	transport.ForceAttemptHTTP2 = true
-	transport.MaxIdleConns = codexTransportMaxIdleConns
-	transport.MaxIdleConnsPerHost = codexTransportMaxIdlePerHost
-	transport.IdleConnTimeout = codexTransportIdleConnTimeout
-	transport.MaxConnsPerHost = 0
-	transport.TLSClientConfig = nil
-	return transport, nil
+	return &http.Transport{
+		DialContext:           dialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          codexTransportMaxIdleConns,
+		MaxIdleConnsPerHost:   codexTransportMaxIdlePerHost,
+		IdleConnTimeout:       codexTransportIdleConnTimeout,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}, nil
 }
 
 // codexStandardRoundTripper sends one credential's Codex inference requests through its cached
@@ -157,7 +128,20 @@ func (t *codexStandardRoundTripper) RoundTrip(req *http.Request) (*http.Response
 		}
 		return nil, fmt.Errorf("codex upstream: invalid proxy %s: %w", proxyutil.Redact(t.key.proxyURL), err)
 	}
-	return transport.RoundTrip(req)
+	return transport.RoundTrip(withoutTransportReplay(req))
+}
+
+// withoutTransportReplay drops GetBody so net/http cannot replay the request on its own (for
+// example after an HTTP/2 REFUSED_STREAM): every upstream send then stays under the Codex retry
+// admission and call accounting, as with the Chrome path. Client-level redirects keep the
+// caller's GetBody because the client rewinds its own request, not this clone.
+func withoutTransportReplay(req *http.Request) *http.Request {
+	if req == nil || req.GetBody == nil {
+		return req
+	}
+	clone := req.Clone(req.Context())
+	clone.GetBody = nil
+	return clone
 }
 
 // newCodexStandardRoundTripper returns the standard-TLS round tripper for auth, or nil when the

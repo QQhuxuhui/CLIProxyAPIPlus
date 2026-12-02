@@ -2,6 +2,7 @@ package helps
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -325,26 +326,6 @@ func TestNewUtlsHTTPClientCodexRouteSelection(t *testing.T) {
 	}
 }
 
-func TestNormalizeCodexProxyURLAddsDefaultSOCKS5Port(t *testing.T) {
-	cases := []struct {
-		raw       string
-		want      string
-		wantSOCKS bool
-	}{
-		{"socks5://proxy.example", "socks5://proxy.example:1080", true},
-		{"socks5h://user:pass@proxy.example", "socks5h://user:pass@proxy.example:1080", true},
-		{"socks5://proxy.example:9050", "socks5://proxy.example:9050", true},
-		{"http://proxy.example", "http://proxy.example", false},
-		{"direct", "direct", false},
-	}
-	for _, tc := range cases {
-		got, socks := normalizeCodexProxyURL(tc.raw)
-		if got != tc.want || socks != tc.wantSOCKS {
-			t.Errorf("normalizeCodexProxyURL(%q) = %q, %v; want %q, %v", tc.raw, got, socks, tc.want, tc.wantSOCKS)
-		}
-	}
-}
-
 func TestCodexStandardTransportSOCKS5WithoutPortDialsDefaultPort(t *testing.T) {
 	transport, err := buildCodexStandardTransport("socks5://127.0.0.1")
 	if err != nil {
@@ -432,5 +413,52 @@ func TestCodexStandardTransportDropsInheritedProxyConnectHeader(t *testing.T) {
 		if value != "" {
 			t.Fatalf("credential proxy received Proxy-Authorization %q from the default transport", value)
 		}
+	}
+}
+
+func TestCodexStandardTransportExplicitDirectIgnoresDefaultDialer(t *testing.T) {
+	server, conns := countingServer(t)
+	var defaultDials int64
+	original := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			atomic.AddInt64(&defaultDials, 1)
+			return nil, io.EOF
+		},
+	}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	for i, proxyURL := range []string{"", "direct"} {
+		rt := newCodexStandardRoundTripper(codexAuth(fmt.Sprintf("direct-%d.json", i), fmt.Sprintf("acct-direct-%d", i), "tok"), proxyURL)
+		doOK(t, rt, server.URL+"/backend-api/codex/responses")
+	}
+	if got := atomic.LoadInt64(&defaultDials); got != 0 {
+		t.Fatalf("process default dialer used %d times, want 0", got)
+	}
+	if got := atomic.LoadInt64(conns); got != 2 {
+		t.Fatalf("direct connections = %d, want 2", got)
+	}
+}
+
+func TestWithoutTransportReplayDropsGetBody(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("NewRequest error = %v", err)
+	}
+	if req.GetBody == nil {
+		t.Fatal("precondition: strings.Reader body should set GetBody")
+	}
+	stripped := withoutTransportReplay(req)
+	if stripped.GetBody != nil {
+		t.Fatal("GetBody must be dropped so the transport cannot replay the request")
+	}
+	if req.GetBody == nil {
+		t.Fatal("the caller's request must keep GetBody for client-level redirects")
+	}
+	if stripped.Body != req.Body {
+		t.Fatal("the stripped request must send the same body")
+	}
+	if withoutTransportReplay(nil) != nil {
+		t.Fatal("nil request should stay nil")
 	}
 }
