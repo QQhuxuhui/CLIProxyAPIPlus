@@ -37,7 +37,7 @@ func translateCodexRequestPair(from, to sdktranslator.Format, model string, orig
 		if isCompat && from == sdktranslator.FormatClaude && to == sdktranslator.FormatCodex {
 			return helps.TranslateRequestWithAPIKeyModelCompatibility(context.Background(), nil, nil, from, to, model, raw, stream, true)
 		}
-		return sdktranslator.TranslateRequest(from, to, model, raw, stream)
+		return helps.RestoreCodexClientParallelToolCalls(from.String(), raw, sdktranslator.TranslateRequest(from, to, model, raw, stream))
 	}
 	if bytes.Equal(originalPayload, payload) {
 		body := translate(payload)

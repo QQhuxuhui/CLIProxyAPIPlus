@@ -73,7 +73,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if bridge {
 		body = prepareCodexWebsocketBridgeBody(body, auth, opts.Headers)
 	} else {
-		body = normalizeCodexWebsocketParallelToolCalls(body, opts.Headers)
+		body = helps.NormalizeCodexParallelToolCalls(body, opts.Headers, codexAuthUsesAPIKey(auth))
 	}
 	body = helps.NormalizeCodexToolSchemas(body)
 	multiAgentV2Conflict := helps.HasCodexMultiAgentV2NamespaceConflict(body)
@@ -99,7 +99,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
 	reporter.SetHasImageInput(helps.CodexRequestHasImageInput(clientBody))
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, opts.Headers)
-	applyModelHeaderOverridesForAuth(wsHeaders, baseModel, e.cfg, auth)
+	applyModelHeaderOverridesForAuth(wsHeaders, baseModel, e.cfg, auth, upstreamBody)
 	applyCodexIdentityConfuseHeaders(wsHeaders, &identityState)
 
 	var authID, authLabel, authType, authValue string
