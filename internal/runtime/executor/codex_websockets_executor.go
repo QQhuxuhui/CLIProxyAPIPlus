@@ -237,7 +237,7 @@ func shouldBridgeCodexStreamToWebsocket(ctx context.Context, cfg *config.Config,
 func prepareCodexWebsocketBridgeBody(body []byte, auth *cliproxyauth.Auth, headers http.Header) []byte {
 	body = applyCodexAuthServiceTier(body, auth)
 	body = helps.CleanCodexBridgeResponsesBody(body)
-	return normalizeCodexParallelToolCalls(body, headers)
+	return helps.NormalizeCodexParallelToolCalls(body, headers, codexAuthUsesAPIKey(auth))
 }
 
 // parseCodexWebsocketStreamError parses an upstream websocket error frame. On the bridge the

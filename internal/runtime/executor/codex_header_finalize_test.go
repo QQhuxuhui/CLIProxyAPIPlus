@@ -45,7 +45,7 @@ func TestApplyModelHeaderOverridesForAuthSyncsVersionForOAuth(t *testing.T) {
 
 		req := newVersionTestRequest(t)
 		applyCodexHeaders(req, auth, "oauth-token", true, cfg, http.Header{})
-		applyModelHeaderOverridesForAuth(req.Header, "gpt-5.6-luna", cfg, auth)
+		applyModelHeaderOverridesForAuth(req.Header, "gpt-5.6-luna", cfg, auth, nil)
 		if got := req.Header.Get("Version"); got != "0.172.0" {
 			t.Errorf("account_id=%v: missing Version should be filled from UA, got %q", withAccountID, got)
 		}
@@ -54,7 +54,7 @@ func TestApplyModelHeaderOverridesForAuthSyncsVersionForOAuth(t *testing.T) {
 		client := http.Header{}
 		client.Set("Version", "0.150.0")
 		applyCodexHeaders(req, auth, "oauth-token", true, cfg, client)
-		applyModelHeaderOverridesForAuth(req.Header, "gpt-5.6-luna", cfg, auth)
+		applyModelHeaderOverridesForAuth(req.Header, "gpt-5.6-luna", cfg, auth, nil)
 		if got := req.Header.Get("Version"); got != "0.172.0" {
 			t.Errorf("account_id=%v: client Version should be rewritten to the UA version, got %q", withAccountID, got)
 		}
@@ -70,13 +70,13 @@ func TestApplyModelHeaderOverridesForAuthUsesFinalModelUserAgent(t *testing.T) {
 
 	req := newVersionTestRequest(t)
 	applyCodexHeaders(req, auth, "oauth-token", true, cfg, http.Header{})
-	applyModelHeaderOverridesForAuth(req.Header, "version-test-model-ua", cfg, auth)
+	applyModelHeaderOverridesForAuth(req.Header, "version-test-model-ua", cfg, auth, nil)
 	if ua, version := req.Header.Get("User-Agent"), req.Header.Get("Version"); version != "0.199.0" {
 		t.Fatalf("HTTP Version = %q for UA %q, want 0.199.0", version, ua)
 	}
 
 	ws := applyCodexWebsocketHeaders(req.Context(), http.Header{}, auth, "oauth-token", cfg, false, http.Header{})
-	applyModelHeaderOverridesForAuth(ws, "version-test-model-ua", cfg, auth)
+	applyModelHeaderOverridesForAuth(ws, "version-test-model-ua", cfg, auth, nil)
 	if ua, version := ws.Get("User-Agent"), ws.Get("Version"); version != "0.199.0" {
 		t.Fatalf("WS Version = %q for UA %q, want 0.199.0", version, ua)
 	}
@@ -93,7 +93,7 @@ func TestApplyModelHeaderOverridesForAuthKeepsClientVersionForVersionlessUA(t *t
 	client := http.Header{}
 	client.Set("Version", "0.150.0")
 	applyCodexHeaders(req, auth, "oauth-token", true, cfg, client)
-	applyModelHeaderOverridesForAuth(req.Header, "version-test-model-bare", cfg, auth)
+	applyModelHeaderOverridesForAuth(req.Header, "version-test-model-bare", cfg, auth, nil)
 	if got := req.Header.Get("Version"); got != "0.150.0" {
 		t.Fatalf("Version = %q, want the client value 0.150.0 when the final UA has no version", got)
 	}
@@ -115,7 +115,7 @@ func TestApplyModelHeaderOverridesForAuthLeavesAPIKeyVersion(t *testing.T) {
 	client := http.Header{}
 	client.Set("Version", "0.150.0")
 	applyCodexHeaders(req, auth, "sk-test", true, cfg, client)
-	applyModelHeaderOverridesForAuth(req.Header, "version-test-model-apikey", cfg, auth)
+	applyModelHeaderOverridesForAuth(req.Header, "version-test-model-apikey", cfg, auth, nil)
 	if got := req.Header.Get("Version"); got != "0.150.0" {
 		t.Fatalf("API key Version = %q, want unchanged 0.150.0", got)
 	}
@@ -131,7 +131,7 @@ func TestApplyModelHeaderOverridesForAuthRespectsDisabledCloaking(t *testing.T) 
 	client.Set("Version", "0.150.0")
 	client.Set("User-Agent", "codex_cli_rs/0.172.0")
 	applyCodexHeaders(req, auth, "oauth-token", true, cfg, client)
-	applyModelHeaderOverridesForAuth(req.Header, "gpt-5.6-luna", cfg, auth)
+	applyModelHeaderOverridesForAuth(req.Header, "gpt-5.6-luna", cfg, auth, nil)
 	if got := req.Header.Get("Version"); got != "0.150.0" {
 		t.Fatalf("Version with cloaking disabled = %q, want 0.150.0", got)
 	}
