@@ -213,3 +213,10 @@ func TestDecoderE14Evidence(t *testing.T) {
 		}
 	}
 }
+
+func TestDecoderReplaceNonPrefixReportsReplacement(t *testing.T) {
+	events := decodeAll(assistantMsg("m1", "abc", ""), jsonLine(map[string]any{"p": visiblePartPath, "o": "replace", "v": "xyz"}), assistantMsg("m1", "xyz!", ""))
+	if len(events) != 4 || events[2].Kind != EventReplaceText || events[2].Text != "xyz" || events[3].Kind != EventTextDelta || events[3].Text != "!" {
+		t.Fatalf("events = %+v", events)
+	}
+}

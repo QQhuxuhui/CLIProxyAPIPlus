@@ -79,6 +79,9 @@ type ProcessorOptions struct {
 	CandidateModel string
 	// NewCallID generates call ids for emitted function/custom calls (nil = random).
 	NewCallID func() string
+	// Buffered holds every operation until Finish (non-stream requests), so
+	// upstream text replacements can still be applied.
+	Buffered bool
 }
 
 // Processor turns decoded web events into ordered output operations,
@@ -95,7 +98,12 @@ type Processor struct {
 
 	queue     []Op
 	committed bool
+	delivered bool
 	finished  bool
+
+	// texts is the raw text of each visible (non-echo) message, kept to
+	// rebuild the output when upstream replaces a message before delivery.
+	texts []messageText
 
 	// current upstream message
 	curID      string
@@ -119,6 +127,15 @@ type Processor struct {
 	visSlugSet bool
 	callSlug   string
 }
+
+type messageText struct {
+	slug string
+	text strings.Builder
+}
+
+// CodeUpstreamContentReplaced reports that upstream replaced text that was
+// already delivered to the client.
+const CodeUpstreamContentReplaced = "upstream_content_replaced"
 
 // NewProcessor creates a processor for one request.
 func NewProcessor(opts ProcessorOptions) *Processor {
@@ -170,9 +187,16 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 				text = "\n\n" + text
 			}
 			p.anyText = true
+			p.texts = append(p.texts, messageText{slug: p.curSlug})
 		}
+		p.texts[len(p.texts)-1].text.WriteString(ev.Text)
 		p.observeEcho(ev.Text)
 		p.feed(text)
+	case EventReplaceText:
+		if p.curEcho || ev.MsgID != p.curID {
+			break
+		}
+		p.replaceCurrent(ev.Text)
 	case EventBuiltinToolCall:
 		p.counters.BuiltinToolCalls++
 	case EventStreamError:
@@ -185,7 +209,57 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		p.upstream = true
 		p.finished = true
 	}
-	return p.release(), p.finished
+	return p.release(false), p.finished
+}
+
+// replaceCurrent applies a full replacement of the current message text.
+// Before any operation was delivered the output is rebuilt from the raw
+// message texts; afterwards the request fails, because delivered text cannot
+// be taken back and must not end in a success terminal.
+func (p *Processor) replaceCurrent(text string) {
+	if p.delivered {
+		p.streamErr = &Event{Kind: EventStreamError, MsgID: p.curID, Code: CodeUpstreamContentReplaced, Message: "upstream replaced already delivered text"}
+		p.finished = true
+		return
+	}
+	if p.curStarted {
+		p.texts = p.texts[:len(p.texts)-1]
+	}
+	p.curStarted = text != ""
+	if p.curStarted {
+		p.texts = append(p.texts, messageText{slug: p.curSlug})
+		p.texts[len(p.texts)-1].text.WriteString(text)
+	}
+	p.curRaw.Reset()
+	p.curRaw.WriteString(text)
+
+	// Reset the pipeline and replay every message from scratch.
+	curSlug := p.curSlug
+	p.seg = toolSegmenter{}
+	p.ui = uiCleaner{}
+	p.queue = nil
+	p.committed = false
+	p.stopHold = ""
+	p.emitted.Reset()
+	p.visible, p.invalid = false, false
+	p.calls = 0
+	p.visSlug, p.visSlugSet, p.callSlug = "", false, ""
+	p.counters.MalformedToolCall = 0
+	p.counters.ExtraToolCallDropped = 0
+	p.counters.UITagsRemoved = 0
+	p.anyText = len(p.texts) > 0
+	for i := range p.texts {
+		if p.proxyEnd != EndNone {
+			break
+		}
+		p.curSlug = p.texts[i].slug
+		replay := p.texts[i].text.String()
+		if i > 0 {
+			replay = "\n\n" + replay
+		}
+		p.feed(replay)
+	}
+	p.curSlug = curSlug
 }
 
 func (p *Processor) historyIDs() map[string]struct{} {
@@ -379,12 +453,13 @@ func (p *Processor) end(reason EndReason) {
 	}
 }
 
-func (p *Processor) release() []Op {
-	if !p.committed || len(p.queue) == 0 {
+func (p *Processor) release(final bool) []Op {
+	if !p.committed || len(p.queue) == 0 || (p.opts.Buffered && !final) {
 		return nil
 	}
 	ops := p.queue
 	p.queue = nil
+	p.delivered = true
 	return ops
 }
 
@@ -453,5 +528,5 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 		outcome.ModelSlug = p.callSlug
 	}
 	outcome.ModelUnknown = outcome.ModelSlug == ""
-	return p.release(), outcome, nil
+	return p.release(true), outcome, nil
 }

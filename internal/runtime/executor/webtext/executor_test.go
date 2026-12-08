@@ -1104,3 +1104,25 @@ func TestThinkingEffortForwarding(t *testing.T) {
 		t.Fatalf("candidate without thinking-effort -> %v", got)
 	}
 }
+
+func TestReplacedContentNonStreamAndStream(t *testing.T) {
+	h := newHarness(t, webTextConfig(defaultCandidate()))
+	h.web.reply = func(_ int, model string) fakeReply {
+		return fakeReply{body: sseBody(assistantMsg("m1", "Stale A", model), jsonLine(map[string]any{"p": visiblePartPath, "o": "replace", "v": "Fresh B"}))}
+	}
+	resp, err := h.execute(t, sdktranslator.FormatOpenAIResponse, responsesHello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gjson.GetBytes(resp.Payload, "output.0.content.0.text").String(); got != "Fresh B" {
+		t.Fatalf("non-stream text = %q", got)
+	}
+	text, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responsesHello)
+	var inStream *inStreamError
+	if !errors.As(err, &inStream) {
+		t.Fatalf("expected in-stream error, got %v\n%s", err, text)
+	}
+	if strings.Contains(text, "response.completed") || strings.Contains(text, "Fresh B") {
+		t.Fatalf("stream must not complete with replaced text:\n%s", text)
+	}
+}

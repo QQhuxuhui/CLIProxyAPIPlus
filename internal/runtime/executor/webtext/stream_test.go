@@ -408,3 +408,112 @@ func TestPipelineModelSlugFromCallMessage(t *testing.T) {
 		t.Fatalf("missing slug must be unknown: %+v", res.outcome)
 	}
 }
+
+func TestPipelineFenceVariantsExampleKept(t *testing.T) {
+	call := "<tool_call>{\"name\":\"get\",\"arguments\":{\"k\":\"x\"}}</tool_call>"
+	cases := map[string]string{
+		"tilde":            "Example:\n~~~\n" + call + "\n~~~\nand `<tool_call>` inline.",
+		"tilde info":       "Example:\n~~~xml\n" + call + "\n```\n" + call + "\n~~~\ndone",
+		"four backticks":   "Example:\n````md\n```\n" + call + "\n```\n" + call + "\n````\ndone",
+		"long tilde":       "Example:\n~~~~\n~~~\n" + call + "\n~~~~\ndone",
+		"indented":         "Example:\n   ~~~\n" + call + "\n   ~~~\ndone",
+		"inline triple":    "Use ```" + call + "``` inline.",
+		"tilde not fence":  "a ~~~ b " + call,
+		"backticks closer": "Example:\n````\n" + call + "\n`````\n" + call,
+	}
+	wantCalls := map[string]int{"tilde not fence": 1, "backticks closer": 1}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Feed one byte per chunk so fences and tags are split across chunks.
+			lines := []string{assistantMsg("m1", "", "")}
+			for i := 0; i < len(text); i++ {
+				lines = append(lines, contLine(text[i:i+1]))
+			}
+			lines[1] = appendLine(text[:1])
+			lines = append(lines, `data: [DONE]`)
+			for _, ls := range [][]string{lines, {assistantMsg("m1", "", ""), appendLine(text), `data: [DONE]`}} {
+				res := run(reqFor(t, toolsAuto), nil, ls...)
+				want := wantCalls[name]
+				if res.err != nil || len(res.calls()) != want {
+					t.Fatalf("calls=%d want %d err=%v text=%q", len(res.calls()), want, res.err, res.text())
+				}
+				if want == 0 && res.text() != text {
+					t.Fatalf("text=%q want %q", res.text(), text)
+				}
+			}
+		})
+	}
+}
+
+func TestPipelineUICleanInsideTildeFenceKept(t *testing.T) {
+	req := reqFor(t, `{"input":"hi"}`)
+	text := "x\n~~~\n<badge type=\"x\">v</badge>\n~~~\n<icon name=\"a\"/>y"
+	res := run(req, nil, assistantMsg("m1", "", ""), appendLine(text[:4]), contLine(text[4:]), `data: [DONE]`)
+	want := "x\n~~~\n<badge type=\"x\">v</badge>\n~~~\ny"
+	if res.err != nil || res.text() != want {
+		t.Fatalf("text=%q err=%v", res.text(), res.err)
+	}
+}
+
+func replaceLine(text string) string {
+	return jsonLine(map[string]any{"p": visiblePartPath, "o": "replace", "v": text})
+}
+
+func TestPipelineReplaceBeforeCommitRebuilds(t *testing.T) {
+	// Forced tool choice: text is held until the call commits.
+	req := reqFor(t, `{"input":"hi","tool_choice":"required","tools":[{"type":"function","name":"get","strict":false,"parameters":{"type":"object","properties":{"k":{"type":"string"}},"required":["k"]}}]}`)
+	res := run(req, nil,
+		assistantMsg("m1", "", ""),
+		appendLine("stale <tool_call>{\"name\":\"get\",\"arguments\":{\"k\":\"old\"}"),
+		replaceLine("fresh "),
+		contLine("<tool_call>{\"name\":\"get\",\"arguments\":{\"k\":\"new\"}}</tool_call>"),
+		`data: [DONE]`,
+	)
+	calls := res.calls()
+	if res.err != nil || len(calls) != 1 || calls[0].Arguments != `{"k":"new"}` || res.text() != "fresh " {
+		t.Fatalf("text=%q calls=%+v err=%v", res.text(), calls, res.err)
+	}
+}
+
+func TestPipelineReplaceAfterDeliveryFails(t *testing.T) {
+	req := reqFor(t, `{"input":"hi"}`)
+	res := run(req, nil, assistantMsg("m1", "", ""), appendLine("Stale answer"), replaceLine("Corrected"), appendLine(" more"), `data: [DONE]`)
+	if res.err == nil {
+		t.Fatalf("expected error, text=%q", res.text())
+	}
+	if strings.Contains(res.text(), "Corrected") || strings.Contains(res.text(), "more") {
+		t.Fatalf("replaced text delivered: %q", res.text())
+	}
+}
+
+func TestPipelineReplaceBufferedRebuilds(t *testing.T) {
+	req := reqFor(t, `{"input":"hi"}`)
+	for _, ls := range [][]string{
+		{assistantMsg("m1", "", ""), appendLine("Stale answer"), replaceLine("Corrected"), appendLine(" more"), `data: [DONE]`},
+		// Full re-add of the same message id with different content.
+		{assistantMsg("m1", "", ""), appendLine("Stale answer"), assistantMsg("m1", "Corrected", ""), appendLine(" more"), `data: [DONE]`},
+	} {
+		p := NewProcessor(ProcessorOptions{Request: req, GatewayStatus: 529, Buffered: true})
+		d := NewDecoder()
+		var ops []Op
+		for _, line := range ls {
+			for _, ev := range d.FeedLine(line) {
+				released, _ := p.Handle(ev)
+				ops = append(ops, released...)
+			}
+		}
+		more, _, err := p.Finish(nil)
+		res := runResult{ops: append(ops, more...)}
+		if err != nil || res.text() != "Corrected more" {
+			t.Fatalf("text=%q err=%v", res.text(), err)
+		}
+	}
+}
+
+func TestPipelineReplaceWithPrefixAppends(t *testing.T) {
+	req := reqFor(t, `{"input":"hi"}`)
+	res := run(req, nil, assistantMsg("m1", "", ""), appendLine("Hello"), replaceLine("Hello world"), assistantMsg("m1", "Hello world!", ""), `data: [DONE]`)
+	if res.err != nil || res.text() != "Hello world!" {
+		t.Fatalf("text=%q err=%v", res.text(), res.err)
+	}
+}

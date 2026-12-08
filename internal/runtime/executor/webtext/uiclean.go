@@ -7,35 +7,68 @@ import (
 	"unicode/utf8"
 )
 
-// codeState tracks ``` fences and `inline code` so markup inside code is kept.
+// codeState tracks Markdown fenced code blocks and `inline code` so markup
+// inside code is kept. A fence is a run of >= 3 backticks or tildes at the
+// start of a line (after optional indentation; deeper indentation is accepted
+// so fences nested in list items are recognized). It closes only at the start
+// of a line with a run of the same character at least as long as the opener.
+// The state persists across streaming chunks.
 type codeState struct {
-	fence  bool
-	inline bool
+	fenceChar byte // 0 = not in a fence
+	fenceLen  int
+	// openLine is true while still on the line that opened a backtick fence;
+	// a closing backtick run there means it was an inline code span instead.
+	openLine bool
+	inline   bool
+	// midLine is true once a non-indentation character was seen on the line.
+	midLine bool
 }
 
-func (c *codeState) inCode() bool { return c.fence || c.inline }
+func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline }
 
-// backticks applies one run of n backticks.
-func (c *codeState) backticks(n int) {
+// isMarkRun reports whether ch starts a backtick or tilde run.
+func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
+
+// run applies one run of n backticks or tildes.
+func (c *codeState) run(ch byte, n int) {
+	atStart := !c.midLine
+	c.midLine = true
 	switch {
-	case c.fence:
-		if n >= 3 {
-			c.fence = false
+	case c.fenceChar != 0:
+		if ch != c.fenceChar {
+			return
+		}
+		if (atStart && n >= c.fenceLen) || (c.openLine && ch == '`') {
+			c.fenceChar, c.fenceLen, c.openLine = 0, 0, false
 		}
 	case c.inline:
-		c.inline = false
-	case n >= 3:
-		c.fence = true
-	default:
+		if ch == '`' {
+			c.inline = false
+		}
+	case atStart && n >= 3:
+		c.fenceChar, c.fenceLen, c.openLine = ch, n, ch == '`'
+	case ch == '`':
 		c.inline = true
 	}
 }
 
-func (c *codeState) newline() { c.inline = false }
+// char records one ordinary character for line-start tracking.
+func (c *codeState) char(ch byte) {
+	if ch != ' ' && ch != '\t' {
+		c.midLine = true
+	}
+}
 
-func backtickRun(s string, i int) int {
+func (c *codeState) newline() {
+	c.inline = false
+	c.openLine = false
+	c.midLine = false
+}
+
+// markRun returns the length of the run of s[i] starting at i.
+func markRun(s string, i int) int {
 	n := 0
-	for i+n < len(s) && s[i+n] == '`' {
+	for i+n < len(s) && s[i+n] == s[i] {
 		n++
 	}
 	return n
@@ -124,13 +157,13 @@ func (u *uiCleaner) run(s string, final bool) string {
 	for i < len(buf) {
 		c := buf[i]
 		switch {
-		case c == '`':
-			n := backtickRun(buf, i)
+		case isMarkRun(c):
+			n := markRun(buf, i)
 			if i+n == len(buf) && !final {
 				u.pending = buf[i:]
 				return out.String()
 			}
-			u.code.backticks(n)
+			u.code.run(c, n)
 			emit(buf[i : i+n])
 			i += n
 		case c == '\n':
@@ -155,6 +188,7 @@ func (u *uiCleaner) run(s string, final bool) string {
 					u.pending = buf[i:]
 					return out.String()
 				}
+				u.code.char(c)
 				emit("<")
 				i++
 				continue
@@ -165,9 +199,11 @@ func (u *uiCleaner) run(s string, final bool) string {
 				i = end + 1
 				continue
 			}
+			u.code.char(c)
 			emit("<")
 			i++
 		default:
+			u.code.char(c)
 			_, size := utf8.DecodeRuneInString(buf[i:])
 			emit(buf[i : i+size])
 			i += size
@@ -261,13 +297,13 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 			held := false
 			for i < len(buf) {
 				c := buf[i]
-				if c == '`' {
-					n := backtickRun(buf, i)
+				if isMarkRun(c) {
+					n := markRun(buf, i)
 					if i+n == len(buf) && !final {
 						held = true
 						break
 					}
-					t.code.backticks(n)
+					t.code.run(c, n)
 					i += n
 					continue
 				}
@@ -283,6 +319,7 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 							held = true
 							break
 						}
+						t.code.char(c)
 						i++
 						continue
 					}
@@ -293,10 +330,12 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 							t.pending = buf[i:]
 							t.state = stOpenTag
 							t.pos = len(toolOpenTag)
+							t.code.char(c)
 							break
 						}
 					}
 				}
+				t.code.char(c)
 				i++
 			}
 			if t.state != stText {

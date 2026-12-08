@@ -317,7 +317,7 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 	defer at.closeBody()
 
 	dec := NewDecoder()
-	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model})
+	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true})
 	reader := bufio.NewReader(at.resp.Body)
 	var ops []Op
 	var readErr error

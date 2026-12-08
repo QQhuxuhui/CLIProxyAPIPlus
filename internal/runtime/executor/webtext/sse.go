@@ -23,6 +23,10 @@ const (
 	EventStreamComplete
 	// EventDone reports the [DONE] sentinel.
 	EventDone
+	// EventReplaceText reports that upstream replaced the full text of the
+	// current visible assistant message with content that does not extend
+	// the text seen so far. Text is the complete new content.
+	EventReplaceText
 )
 
 // Event is one decoded stream event.
@@ -32,7 +36,8 @@ type Event struct {
 	MsgID string
 	// Slug is metadata.model_slug (or resolved_model_slug) of a new message.
 	Slug string
-	// Text is the delta text, or the recipient for EventBuiltinToolCall.
+	// Text is the delta text, the full new text for EventReplaceText, or the
+	// recipient for EventBuiltinToolCall.
 	Text string
 	// Error fields.
 	Code           string
@@ -221,22 +226,33 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 		if !d.cur.visible() {
 			return nil
 		}
-		delta := value
 		if operation == "replace" {
-			if !strings.HasPrefix(value, d.cur.text) {
-				d.cur.text = value
-				return nil
-			}
-			delta = value[len(d.cur.text):]
+			return d.setText(value)
 		}
-		if delta == "" {
+		if value == "" {
 			return nil
 		}
-		d.cur.text += delta
-		return []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: delta}}
+		d.cur.text += value
+		return []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: value}}
 	default:
 		return nil
 	}
+}
+
+// setText sets the full text of the current visible message: content that
+// extends the text seen so far is an append of the suffix, anything else is
+// reported as EventReplaceText.
+func (d *Decoder) setText(value string) []Event {
+	if strings.HasPrefix(value, d.cur.text) {
+		delta := value[len(d.cur.text):]
+		if delta == "" {
+			return nil
+		}
+		d.cur.text = value
+		return []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: delta}}
+	}
+	d.cur.text = value
+	return []Event{{Kind: EventReplaceText, MsgID: d.cur.id, Text: value}}
 }
 
 func (d *Decoder) statusEvent() []Event {
@@ -273,17 +289,33 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 			m.slug, _ = metadata["resolved_model_slug"].(string)
 		}
 	}
+	var first string
+	if parts, ok := content["parts"].([]any); ok && len(parts) > 0 {
+		first, _ = parts[0].(string)
+	}
+	if prev := d.cur; m.visible() && prev.visible() && m.id != "" && prev.id == m.id {
+		// The same visible message sent again in full: an update of its
+		// content, not a new message. An empty part keeps the text seen.
+		m.text = prev.text
+		if m.slug == "" {
+			m.slug = prev.slug
+		}
+		d.cur = m
+		var out []Event
+		if first != "" {
+			out = d.setText(first)
+		}
+		return append(out, d.statusEvent()...)
+	}
 	d.cur = m
 
 	var out []Event
 	switch {
 	case m.visible():
 		out = append(out, Event{Kind: EventNewAssistantMessage, MsgID: m.id, Slug: m.slug})
-		if parts, ok := content["parts"].([]any); ok && len(parts) > 0 {
-			if first, ok := parts[0].(string); ok && first != "" {
-				m.text = first
-				out = append(out, Event{Kind: EventTextDelta, MsgID: m.id, Text: first})
-			}
+		if first != "" {
+			m.text = first
+			out = append(out, Event{Kind: EventTextDelta, MsgID: m.id, Text: first})
 		}
 	case m.role == RoleAssistant && m.recipient != "all":
 		out = append(out, Event{Kind: EventBuiltinToolCall, MsgID: m.id, Slug: m.slug, Text: m.recipient})
