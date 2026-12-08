@@ -477,10 +477,12 @@ func Build(opts BuildOptions) (*Request, error) {
 	}
 
 	texts := renderFragments(frags)
-	texts = injectToolPrompt(texts, tools)
 	if len(texts) == 0 || texts[len(texts)-1].role != RoleUser {
 		texts = append(texts, roleText{role: RoleUser, text: continuePrompt})
 	}
+	// The prepare request carries the client's own last user text.
+	promptForPrepare := texts[len(texts)-1].text
+	texts = injectToolPrompt(texts, tools)
 
 	req := &Request{
 		Tools:           tools,
@@ -501,10 +503,8 @@ func Build(opts BuildOptions) (*Request, error) {
 		if t.role == RoleAssistant && strings.TrimSpace(t.text) != "" {
 			req.HistoryAssistantTexts = append(req.HistoryAssistantTexts, t.text)
 		}
-		if t.role == RoleUser {
-			req.PromptForPrepare = t.text
-		}
 	}
+	req.PromptForPrepare = promptForPrepare
 	return req, nil
 }
 
@@ -623,24 +623,57 @@ func escapeAttr(s string) string {
 	return strings.ReplaceAll(s, ">", "&gt;")
 }
 
-// injectToolPrompt appends the tool list and protocol rules to the first
-// system message (creating one when missing).
+// toolSystemNote is the only tool-related text in the system message. The
+// web model treats tool lists in the system message (headings such as
+// "# Tools") as its own native tools and calls them through its built-in
+// tool channel instead of writing <tool_call> text, so the declarations and
+// the call protocol go into the last user message (live A/B 2026-12-08:
+// valid text calls 11/12 there vs 0/12 with "# Tools" in system and 3-4/12
+// with neutral system headings).
+const toolSystemNote = "The client application may attach callable client-side functions and their call format to the user's message; follow those instructions."
+
+// Delimiters of the tool block prepended to the last user message.
+const (
+	toolBlockOpen  = "<client_functions>"
+	toolBlockClose = "</client_functions>"
+)
+
+// injectToolPrompt adds the neutral note to the first system message
+// (creating one when missing) and prepends the tool block to the last
+// message, which the caller guarantees is a user message. A forced tool
+// choice also appends a reminder after the client text: without it the web
+// model answered a greeting under tool_choice=required in plain text (live
+// 2026-12-08: 0/5 without, 5/5 with the trailing reminder).
 func injectToolPrompt(texts []roleText, tools *ToolSet) []roleText {
-	if !tools.Active() {
+	if !tools.Active() || len(texts) == 0 {
 		return texts
 	}
-	prompt := ToolPrompt(tools)
-	if len(texts) > 0 && texts[0].role == RoleSystem {
-		texts[0].text = strings.TrimRight(texts[0].text, "\n") + "\n\n" + prompt
+	last := &texts[len(texts)-1]
+	last.text = ToolPrompt(tools) + "\n\n" + last.text + forcedToolReminder(tools)
+	if texts[0].role == RoleSystem {
+		texts[0].text = strings.TrimRight(texts[0].text, "\n") + "\n\n" + toolSystemNote
 		return texts
 	}
-	return append([]roleText{{role: RoleSystem, text: prompt}}, texts...)
+	return append([]roleText{{role: RoleSystem, text: toolSystemNote}}, texts...)
 }
 
-// ToolPrompt renders the tool declarations and call protocol for the model.
+// forcedToolReminder returns the reminder appended after the client text of
+// the last user message for a forced tool choice ("" otherwise).
+func forcedToolReminder(tools *ToolSet) string {
+	switch tools.Mode {
+	case ChoiceRequired:
+		return "\n\n(The client requires a function call for this message: reply with a <tool_call> block.)"
+	case ChoiceSpecific:
+		return fmt.Sprintf("\n\n(The client requires a call to the function `%s` for this message: reply with a <tool_call> block.)", tools.Specific.PromptName)
+	}
+	return ""
+}
+
+// ToolPrompt renders the delimited block with the tool declarations and the
+// call protocol. It avoids headings that read as a native tool list.
 func ToolPrompt(tools *ToolSet) string {
 	var b strings.Builder
-	b.WriteString("# Tools\n\nThe client application can run the following tools for you. Each line is one tool declaration:\n<tools>\n")
+	b.WriteString(toolBlockOpen + "\nClient-side functions (run by the client application, called with text tags). Each line is one function declaration:\n<tools>\n")
 	for _, d := range tools.Allowed {
 		entry := map[string]any{"name": d.PromptName, "type": d.Type}
 		if d.Description != "" {
@@ -660,7 +693,7 @@ func ToolPrompt(tools *ToolSet) string {
 		b.Write(line)
 		b.WriteString("\n")
 	}
-	b.WriteString("</tools>\n\n# Tool call protocol\n")
+	b.WriteString("</tools>\n\nCall format:\n")
 	b.WriteString("- To call a function tool, output exactly: <tool_call>{\"name\":\"TOOL_NAME\",\"arguments\":{...}}</tool_call> where arguments is a JSON object matching the tool parameters.\n")
 	b.WriteString("- To call a custom tool, output exactly: <tool_call>{\"name\":\"TOOL_NAME\",\"input\":\"RAW INPUT\"}</tool_call> where input is a JSON string.\n")
 	b.WriteString("- When you call tools, output only the <tool_call>...</tool_call> block(s) for the calls; never wrap them in code blocks.\n")
@@ -673,11 +706,12 @@ func ToolPrompt(tools *ToolSet) string {
 	}
 	switch tools.Mode {
 	case ChoiceRequired:
-		b.WriteString("- In this reply you must call at least one of the tools above.\n")
+		b.WriteString("- In this reply you must call at least one of the tools above; a reply without a <tool_call> block is invalid.\n")
 	case ChoiceSpecific:
-		fmt.Fprintf(&b, "- In this reply you must call the tool `%s`.\n", tools.Specific.PromptName)
+		fmt.Fprintf(&b, "- In this reply you must call the tool `%s`; a reply without a <tool_call> block for it is invalid.\n", tools.Specific.PromptName)
 	default:
 		b.WriteString("- Call a tool only when it is needed; otherwise answer normally.\n")
 	}
-	return strings.TrimRight(b.String(), "\n")
+	b.WriteString(toolBlockClose)
+	return b.String()
 }

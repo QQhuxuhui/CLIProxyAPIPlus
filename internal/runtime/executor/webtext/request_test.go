@@ -221,11 +221,16 @@ func TestBuildToolHistoryPairing(t *testing.T) {
 	if req.Messages[4].Text != `<tool_call>{"name":"apply_patch","call_id":"c3","input":"*** patch"}</tool_call>` {
 		t.Fatalf("custom call = %q", req.Messages[4].Text)
 	}
-	if req.Messages[5].Text != `<tool_result name="apply_patch" call_id="c3">done</tool_result>` {
+	// The last user message carries the tool block before the client text.
+	lastResult := `<tool_result name="apply_patch" call_id="c3">done</tool_result>`
+	if req.Messages[5].Text != ToolPrompt(req.Tools)+"\n\n"+lastResult {
 		t.Fatalf("custom result = %q", req.Messages[5].Text)
 	}
-	if req.PromptForPrepare != req.Messages[len(req.Messages)-1].Text {
-		t.Fatalf("prompt for prepare mismatch")
+	if req.Messages[0].Role != RoleSystem || req.Messages[0].Text != toolSystemNote {
+		t.Fatalf("system = %+v", req.Messages[0])
+	}
+	if req.PromptForPrepare != lastResult {
+		t.Fatalf("prompt for prepare = %q", req.PromptForPrepare)
 	}
 	if len(req.HistoryIDs) != len(req.Messages) {
 		t.Fatalf("history ids not recorded")
@@ -266,8 +271,8 @@ func TestBuildAdditionalToolsNamespaces(t *testing.T) {
 	if req.Tools.Mode != ChoiceSpecific || req.Tools.Specific.PromptName != "code.lookup" {
 		t.Fatalf("specific = %+v", req.Tools.Specific)
 	}
-	if !strings.Contains(req.Messages[0].Text, "`code.lookup`") || strings.Contains(req.Messages[0].Text, `"name":"docs.lookup"`) {
-		t.Fatalf("prompt = %s", req.Messages[0].Text)
+	if last := req.Messages[len(req.Messages)-1].Text; !strings.Contains(last, "`code.lookup`") || strings.Contains(last, `"name":"docs.lookup"`) || !strings.HasSuffix(last, "\n\nnext"+forcedToolReminder(req.Tools)) || !strings.Contains(last, "function `code.lookup` for this message") {
+		t.Fatalf("prompt = %s", last)
 	}
 	if !strings.Contains(req.Messages[1].Text, `"name":"code.lookup","call_id":"c1"`) || !strings.Contains(req.Messages[2].Text, `name="code.lookup"`) {
 		t.Fatalf("history = %+v", req.Messages)
@@ -291,8 +296,8 @@ func TestBuildAllowedToolsSubset(t *testing.T) {
 	if !req.Tools.IsAllowed("a") || req.Tools.IsAllowed("b") {
 		t.Fatalf("allowed set wrong")
 	}
-	if !strings.Contains(req.Messages[0].Text, "must call at least one") {
-		t.Fatalf("prompt = %s", req.Messages[0].Text)
+	if last := req.Messages[len(req.Messages)-1].Text; !strings.Contains(last, "must call at least one") {
+		t.Fatalf("prompt = %s", last)
 	}
 }
 
@@ -333,8 +338,8 @@ func TestBuildToolChoiceModes(t *testing.T) {
 		if req.Tools.Mode != tc.mode {
 			t.Fatalf("%s: mode=%v", tc.choice, req.Tools.Mode)
 		}
-		hasPrompt := strings.Contains(req.Messages[0].Text, "<tools>")
-		if hasPrompt != tc.inject {
+		hasPrompt := strings.Contains(req.Messages[len(req.Messages)-1].Text, "<tools>")
+		if hasPrompt != tc.inject || strings.Contains(req.Messages[0].Text, "<tools>") {
 			t.Fatalf("%s: inject=%v", tc.choice, hasPrompt)
 		}
 	}
@@ -351,8 +356,8 @@ func TestBuildToolChoiceModes(t *testing.T) {
 func TestBuildParallelFalsePrompt(t *testing.T) {
 	body := `{"input":"hi","parallel_tool_calls":false,"tools":[{"type":"function","name":"f","strict":false}]}`
 	req := mustBuild(t, formatResponses, body, body)
-	if req.Tools.Parallel || !strings.Contains(req.Messages[0].Text, "at most one tool") {
-		t.Fatalf("prompt = %s", req.Messages[0].Text)
+	if last := req.Messages[len(req.Messages)-1].Text; req.Tools.Parallel || !strings.Contains(last, "at most one tool") {
+		t.Fatalf("prompt = %s", last)
 	}
 	if !ParallelToolCalls([]byte(`{}`)) {
 		t.Fatalf("missing parallel_tool_calls must default to true")
@@ -503,5 +508,68 @@ func TestWebMessagesShape(t *testing.T) {
 	}
 	if msgs[0]["create_time"].(float64) >= msgs[1]["create_time"].(float64) {
 		t.Fatalf("create_time must increase")
+	}
+}
+
+// The tool declarations and the call protocol go into a delimited block at
+// the start of the last user message; the system message only gets a neutral
+// note. Headings such as "# Tools" in the system message make the web model
+// call the tools through its native tool channel (live capture 2026-12-08).
+func TestBuildToolPromptPlacement(t *testing.T) {
+	body := `{"instructions":"Be brief.","input":[{"role":"user","content":"weather?"}],"tools":[{"type":"function","name":"get_weather","description":"Query weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}`
+	req := mustBuild(t, formatResponses, body, body)
+	if len(req.Messages) != 2 {
+		t.Fatalf("messages = %+v", req.Messages)
+	}
+	sys, user := req.Messages[0], req.Messages[1]
+	if sys.Role != RoleSystem || sys.Text != "Be brief.\n\n"+toolSystemNote {
+		t.Fatalf("system = %q", sys.Text)
+	}
+	for _, banned := range []string{"# Tools", "Tool call protocol", "<tools>", "get_weather"} {
+		if strings.Contains(sys.Text, banned) {
+			t.Fatalf("system message contains %q", banned)
+		}
+	}
+	want := toolBlockOpen + "\nClient-side functions (run by the client application, called with text tags). Each line is one function declaration:\n<tools>\n" +
+		`{"description":"Query weather","name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]},"type":"function"}` + "\n</tools>\n\nCall format:\n"
+	if user.Role != RoleUser || !strings.HasPrefix(user.Text, want) || !strings.HasSuffix(user.Text, toolBlockClose+"\n\nweather?") {
+		t.Fatalf("user = %q", user.Text)
+	}
+	if strings.Contains(user.Text, "# ") {
+		t.Fatalf("tool block must not use Markdown headings: %q", user.Text)
+	}
+	if req.PromptForPrepare != "weather?" {
+		t.Fatalf("prompt for prepare = %q", req.PromptForPrepare)
+	}
+	// A trailing assistant turn gets the continue prompt, which carries the block.
+	body = `{"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}],"tools":[{"type":"function","name":"f","strict":false}]}`
+	req = mustBuild(t, formatResponses, body, body)
+	last := req.Messages[len(req.Messages)-1]
+	if req.Messages[0].Text != toolSystemNote || last.Role != RoleUser || last.Text != ToolPrompt(req.Tools)+"\n\n"+continuePrompt || req.PromptForPrepare != continuePrompt {
+		t.Fatalf("messages = %+v", req.Messages)
+	}
+}
+
+// A forced tool choice repeats the requirement after the client text.
+func TestBuildForcedToolChoiceReminder(t *testing.T) {
+	tools := `"tools":[{"type":"function","name":"f","strict":false}]`
+	cases := []struct {
+		choice string
+		suffix string
+	}{
+		{`,"tool_choice":"required"`, "\n\nhi\n\n(The client requires a function call for this message: reply with a <tool_call> block.)"},
+		{`,"tool_choice":{"type":"function","name":"f"}`, "\n\nhi\n\n(The client requires a call to the function `f` for this message: reply with a <tool_call> block.)"},
+		{``, "\n\nhi"},
+	}
+	for _, tc := range cases {
+		body := `{"input":"hi",` + tools + tc.choice + `}`
+		req := mustBuild(t, formatResponses, body, body)
+		last := req.Messages[len(req.Messages)-1].Text
+		if !strings.HasSuffix(last, toolBlockClose+tc.suffix) {
+			t.Fatalf("%s: last = %q", tc.choice, last)
+		}
+		if req.PromptForPrepare != "hi" {
+			t.Fatalf("%s: prompt for prepare = %q", tc.choice, req.PromptForPrepare)
+		}
 	}
 }

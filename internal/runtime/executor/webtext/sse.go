@@ -65,20 +65,51 @@ type messageState struct {
 	// text accumulates the visible text; appends grow it in place.
 	text   []byte
 	failed bool
+	// fragment is true for a message with metadata.is_message_fragment: a
+	// piece of the answer whose text is also streamed into the merged
+	// answer message (metadata.is_merged_message), so it is not visible.
+	fragment bool
 }
 
 func (m *messageState) visible() bool {
-	return m != nil && m.role == RoleAssistant && m.recipient == "all" && m.contentType == "text"
+	return m != nil && m.role == RoleAssistant && m.recipient == "all" && m.contentType == "text" && !m.fragment
 }
 
 // Decoder decodes the ChatGPT web v1 delta SSE stream.
+//
+// Every message added to the stream carries an index "c"; a later frame with
+// "c" addresses the message with that index (and frames without "c" keep
+// addressing it). When the model calls a built-in tool in the middle of an
+// answer, upstream streams the answer as fragment messages plus a merged
+// answer message and alternates frames between them, each text piece once
+// per message.
 type Decoder struct {
 	cur      *messageState
 	lastPath string
+	byIndex  map[int64]*messageState
 }
 
 // NewDecoder returns a decoder for one conversation stream.
-func NewDecoder() *Decoder { return &Decoder{} }
+func NewDecoder() *Decoder { return &Decoder{byIndex: map[int64]*messageState{}} }
+
+// frameIndex returns the message index "c" of a frame.
+func frameIndex(obj map[string]any) (int64, bool) {
+	c, ok := obj["c"].(float64)
+	if !ok || c < 0 || c != float64(int64(c)) {
+		return 0, false
+	}
+	return int64(c), true
+}
+
+// isAddFrame reports whether a frame adds a message.
+func isAddFrame(obj map[string]any) bool {
+	v, ok := obj["v"].(map[string]any)
+	if !ok {
+		return false
+	}
+	_, ok = v["message"].(map[string]any)
+	return ok
+}
 
 // FeedLine decodes one SSE line. Lines other than "data:" are ignored.
 func (d *Decoder) FeedLine(line string) []Event {
@@ -118,7 +149,20 @@ func (d *Decoder) FeedData(data []byte) []Event {
 			return nil
 		}
 	}
-	return d.applyOp(obj, true)
+	idx, hasIdx := frameIndex(obj)
+	add := isAddFrame(obj)
+	if hasIdx {
+		// Address the message with this index; an unknown index keeps the
+		// current message.
+		if m := d.byIndex[idx]; m != nil {
+			d.cur = m
+		}
+	}
+	events := d.applyOp(obj, true)
+	if hasIdx && add && d.cur != nil {
+		d.byIndex[idx] = d.cur
+	}
+	return events
 }
 
 // errorFrame detects {"type":"error"} frames and non-empty top-level error/error_code.
@@ -203,6 +247,10 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 	}
 }
 
+// isPatchList reports whether a list value is a batch of patch operations.
+// An operation carries "p", "o" or "v"; a "remove" operation has no "v", so a
+// batch containing one is still a batch (dropping it would lose the text
+// appends it carries).
 func isPatchList(list []any) bool {
 	if len(list) == 0 {
 		return false
@@ -212,7 +260,10 @@ func isPatchList(list []any) bool {
 		if !ok {
 			return false
 		}
-		if _, hasV := m["v"]; !hasV {
+		_, hasP := m["p"]
+		_, hasO := m["o"]
+		_, hasV := m["v"]
+		if !hasP && !hasO && !hasV {
 			return false
 		}
 	}
@@ -290,6 +341,7 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 	m.contentType, _ = content["content_type"].(string)
 	m.status, _ = msg["status"].(string)
 	if metadata != nil {
+		m.fragment, _ = metadata["is_message_fragment"].(bool)
 		m.slug, _ = metadata["model_slug"].(string)
 		if m.slug == "" {
 			m.slug, _ = metadata["resolved_model_slug"].(string)

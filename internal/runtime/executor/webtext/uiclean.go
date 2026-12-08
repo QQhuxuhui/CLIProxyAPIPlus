@@ -551,10 +551,14 @@ func markRun(s string, i int) int {
 	return n
 }
 
-// uiKnownTags are ChatGPT UI elements that are always removed.
+// uiKnownTags are ChatGPT UI elements that are always removed outside code
+// (fences and inline code), with or without attributes. The list comes from
+// live captures of the web line (weather, stock and search answers).
 var uiKnownTags = map[string]struct{}{
 	"badge": {}, "title": {}, "escape": {}, "writingblock": {}, "cite": {},
 	"box": {}, "text": {}, "icon": {}, "row": {}, "divider": {},
+	"grid": {}, "grid-item": {}, "entity": {}, "asyncimagegroup": {}, "stockchart": {},
+	"weatherlivesource": {},
 }
 
 // htmlTags are common HTML element names left untouched in prose.
@@ -573,43 +577,101 @@ polyline polygon`
 }()
 
 var (
-	uiTagRe  = regexp.MustCompile(`^<(/?)([A-Za-z][\w.:-]*)((?:\s+[^<>]*?)?)\s*(/?)>$`)
-	uiAttrKV = regexp.MustCompile(`[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+)`)
+	uiTagRe     = regexp.MustCompile(`^<(/?)([A-Za-z][\w.:-]*)((?:\s+[^<>]*?)?)\s*(/?)>$`)
+	uiAttrKV    = regexp.MustCompile(`[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+)`)
+	uiValueAttr = regexp.MustCompile(`(?:^|\s)value\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 )
 
-// maxPendingTag bounds how long an unclosed "<" is held back.
-const maxPendingTag = 256
+// maxPendingTag bounds how long an unclosed "<" is held back (bytes). UI
+// components carry JSON-like attributes (image queries, citation lists), so
+// the bound is larger than a plain HTML tag needs.
+const maxPendingTag = 1024
 
-// isUITag decides whether a complete "<...>" candidate is UI markup. Unlike
-// the prototype, paired unknown tags are kept to avoid deleting prose.
-func isUITag(tag string, prev rune) bool {
-	m := uiTagRe.FindStringSubmatch(tag)
-	if m == nil {
-		return false
-	}
-	closing, name, attrs, selfClose := m[1] != "", strings.ToLower(m[2]), m[3], m[4] != ""
-	if !closing && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
-		return false
-	}
-	if _, ok := uiKnownTags[name]; ok {
-		return true
-	}
-	if strings.Contains(strings.ReplaceAll(attrs, " ", ""), "={") {
-		return true
-	}
-	if _, ok := htmlTags[name]; ok {
-		return false
-	}
-	return selfClose || uiAttrKV.MatchString(attrs)
+// maxPendingDirective bounds how long a template directive line
+// ("{#each ...}") inside a UI block is held back (bytes).
+const maxPendingDirective = 4096
+
+// uiTag is the classification of a complete "<...>" candidate.
+type uiTag struct {
+	remove bool
+	// known is true for a name in uiKnownTags.
+	known   bool
+	closing bool
+	self    bool
+	// replace is the visible text that replaces the tag (an <Entity value="..."/>).
+	replace string
 }
 
+// classifyUITag decides whether a complete "<...>" candidate is UI markup.
+// Unlike the prototype, paired unknown tags are kept to avoid deleting prose.
+// A bare opening tag (no attributes, not self-closing) right after a letter,
+// digit or '_' is kept as prose (List<Text>); a tag with attributes is UI
+// markup wherever it starts.
+func classifyUITag(tag string, prev rune) uiTag {
+	m := uiTagRe.FindStringSubmatch(tag)
+	if m == nil {
+		return uiTag{}
+	}
+	closing, name, attrs, selfClose := m[1] != "", strings.ToLower(m[2]), m[3], m[4] != ""
+	bare := strings.TrimSpace(attrs) == "" && !selfClose
+	if !closing && bare && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
+		return uiTag{}
+	}
+	out := uiTag{closing: closing, self: selfClose}
+	if _, ok := uiKnownTags[name]; ok {
+		out.remove, out.known = true, true
+		if name == "entity" && !closing {
+			if v := uiValueAttr.FindStringSubmatch(attrs); v != nil {
+				out.replace = v[1] + v[2]
+			}
+		}
+		return out
+	}
+	if !closing && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
+		return uiTag{}
+	}
+	if strings.Contains(strings.ReplaceAll(attrs, " ", ""), "={") {
+		out.remove = true
+		return out
+	}
+	if _, ok := htmlTags[name]; ok {
+		return uiTag{}
+	}
+	out.remove = selfClose || uiAttrKV.MatchString(attrs)
+	return out
+}
+
+// isUITag reports whether a complete "<...>" candidate is UI markup.
+func isUITag(tag string, prev rune) bool { return classifyUITag(tag, prev).remove }
+
 // uiCleaner removes ChatGPT UI tags from plain text outside code, holding
-// back an unclosed "<" until ">", a newline or 256 bytes.
+// back an unclosed "<" until ">", a newline or maxPendingTag bytes.
+//
+// ChatGPT UI components are nested blocks ("<box>" containing "<row>"
+// containing "<text>"...), indented by nesting depth. Inside a removed known
+// component (depth > 0) the leading indentation of each line is dropped, so
+// the nested lines are not taken for an indented code block, and template
+// directive lines ({#each ...}, {/each}, {#if ...}, {:else}, {/if}) are
+// dropped, together with the body of an {#each} loop (its lines only hold
+// placeholders such as {h.t}). A line that held only removed tags is dropped with its line break.
+// A blank source line ends every open component (like an HTML block).
 type uiCleaner struct {
 	code    codeState
 	pending string
 	prev    rune
 	Removed int
+
+	// depth counts the open known UI components.
+	depth int
+	// lead holds the leading spaces and tabs of the current line until the
+	// line's first other character decides whether they are emitted.
+	lead string
+	// lineContent is true once the current line emitted a non-indentation
+	// character; lineTag is true when a UI tag was removed before that.
+	lineContent bool
+	lineTag     bool
+	// skip counts the open {#each} template loops whose body lines are dropped.
+	skip int
 }
 
 // settledOutsideCode reports whether a '<' at the current position is outside code.
@@ -618,11 +680,46 @@ func (u *uiCleaner) settledOutsideCode() bool {
 	return !u.code.inCode()
 }
 
+// leadPhase reports whether the cleaner is reading the leading indentation
+// of a line outside fences and inline code.
+func (u *uiCleaner) leadPhase() bool {
+	return !u.lineContent && u.code.fenceChar == 0 && u.code.inline == 0
+}
+
+// leadInCode reports whether a '<' right after the held indentation would be
+// inside code (an indented code line), without consuming the indentation.
+func (u *uiCleaner) leadInCode() bool {
+	if u.depth > 0 {
+		return false
+	}
+	tmp := u.code
+	tmp.lists = append([]int(nil), u.code.lists...)
+	for i := 0; i < len(u.lead); i++ {
+		tmp.char(u.lead[i])
+	}
+	tmp.settle()
+	return tmp.inCode()
+}
+
 // Push feeds text and returns the cleaned text that can be emitted.
 func (u *uiCleaner) Push(s string) string { return u.run(s, false) }
 
 // Flush returns everything still held back.
 func (u *uiCleaner) Flush() string { return u.run("", true) }
+
+// tagEnd finds the '>' closing the tag candidate at buf[i]. It returns -1
+// with hold=true when more input may still complete it.
+func tagEnd(buf string, i int, final bool) (end int, hold bool) {
+	for j := i + 1; j < len(buf) && j-i <= maxPendingTag; j++ {
+		if buf[j] == '>' {
+			return j, false
+		}
+		if buf[j] == '\n' || buf[j] == '<' {
+			return -1, false
+		}
+	}
+	return -1, !final && len(buf)-i <= maxPendingTag
+}
 
 func (u *uiCleaner) run(s string, final bool) string {
 	buf := u.pending + s
@@ -636,9 +733,134 @@ func (u *uiCleaner) run(s string, final bool) string {
 		r, _ := utf8.DecodeLastRuneInString(t)
 		u.prev = r
 	}
+	// endLead ends the indentation phase of the line: the held indentation is
+	// dropped inside a UI component and emitted otherwise.
+	endLead := func() {
+		u.lineContent = true
+		lead := u.lead
+		u.lead = ""
+		if u.depth > 0 || lead == "" {
+			return
+		}
+		for k := 0; k < len(lead); k++ {
+			u.code.char(lead[k])
+		}
+		emit(lead)
+	}
+	// removed applies a removed tag: depth tracking and replacement text.
+	removed := func(t uiTag) {
+		u.Removed++
+		if t.known && !t.self {
+			if t.closing {
+				if u.depth > 0 {
+					u.depth--
+				}
+			} else {
+				u.depth++
+			}
+		}
+		if t.replace != "" {
+			if !u.lineContent {
+				endLead()
+			}
+			for k := 0; k < len(t.replace); k++ {
+				u.code.char(t.replace[k])
+			}
+			emit(t.replace)
+		} else if !u.lineContent {
+			u.lineTag = true
+		}
+	}
 	i := 0
 	for i < len(buf) {
 		c := buf[i]
+		if u.leadPhase() && u.skip > 0 && c != '\n' && c != ' ' && c != '\t' {
+			// Inside a template loop: the body lines are placeholders such as
+			// {h.t}; drop whole lines until the matching {/each}.
+			nl := strings.IndexByte(buf[i:], '\n')
+			if nl < 0 && !final && len(buf)-i <= maxPendingDirective {
+				u.pending = buf[i:]
+				return out.String()
+			}
+			line := buf[i:]
+			if nl >= 0 {
+				line = buf[i : i+nl]
+			}
+			switch {
+			case strings.HasPrefix(line, "{#each"):
+				u.skip++
+			case strings.HasPrefix(line, "{/each"):
+				u.skip--
+			}
+			u.Removed++
+			u.lead = ""
+			if nl < 0 {
+				i = len(buf)
+			} else {
+				i += nl + 1
+			}
+			continue
+		}
+		if u.leadPhase() {
+			switch {
+			case c == ' ' || c == '\t':
+				u.lead += string(c)
+				i++
+				continue
+			case c == '\n':
+				if u.lineTag {
+					// A line that held only removed tags disappears.
+					u.lead, u.lineTag = "", false
+					i++
+					continue
+				}
+				// A blank source line ends every open UI component.
+				u.depth, u.skip = 0, 0
+				endLead()
+				u.code.newline()
+				emit("\n")
+				u.lineContent = false
+				i++
+				continue
+			case c == '{' && u.depth > 0:
+				if i+1 == len(buf) && !final {
+					u.pending = buf[i:]
+					return out.String()
+				}
+				if i+1 < len(buf) && strings.IndexByte("#/:", buf[i+1]) >= 0 {
+					nl := strings.IndexByte(buf[i:], '\n')
+					if nl < 0 && !final && len(buf)-i <= maxPendingDirective {
+						u.pending = buf[i:]
+						return out.String()
+					}
+					if strings.HasPrefix(buf[i:], "{#each") {
+						u.skip = 1
+					}
+					u.Removed++
+					u.lead = ""
+					if nl < 0 {
+						i = len(buf)
+					} else {
+						i += nl + 1
+					}
+					continue
+				}
+			case c == '<' && !u.leadInCode():
+				end, hold := tagEnd(buf, i, final)
+				if end < 0 && hold {
+					u.pending = buf[i:]
+					return out.String()
+				}
+				if end >= 0 {
+					if t := classifyUITag(buf[i:end+1], u.prev); t.remove {
+						removed(t)
+						i = end + 1
+						continue
+					}
+				}
+			}
+			endLead()
+		}
 		switch {
 		case isMarkRun(c):
 			n := markRun(buf, i)
@@ -652,22 +874,12 @@ func (u *uiCleaner) run(s string, final bool) string {
 		case c == '\n':
 			u.code.newline()
 			emit("\n")
+			u.lineContent, u.lineTag, u.lead = false, false, ""
 			i++
 		case c == '<' && u.settledOutsideCode():
-			end := -1
-			stop := false
-			for j := i + 1; j < len(buf) && j-i <= maxPendingTag; j++ {
-				if buf[j] == '>' {
-					end = j
-					break
-				}
-				if buf[j] == '\n' || buf[j] == '<' {
-					stop = true
-					break
-				}
-			}
+			end, hold := tagEnd(buf, i, final)
 			if end < 0 {
-				if !stop && !final && len(buf)-i <= maxPendingTag {
+				if hold {
 					u.pending = buf[i:]
 					return out.String()
 				}
@@ -676,9 +888,8 @@ func (u *uiCleaner) run(s string, final bool) string {
 				i++
 				continue
 			}
-			tag := buf[i : end+1]
-			if isUITag(tag, u.prev) {
-				u.Removed++
+			if t := classifyUITag(buf[i:end+1], u.prev); t.remove {
+				removed(t)
 				i = end + 1
 				continue
 			}
@@ -690,6 +901,13 @@ func (u *uiCleaner) run(s string, final bool) string {
 			_, size := utf8.DecodeRuneInString(buf[i:])
 			emit(buf[i : i+size])
 			i += size
+		}
+	}
+	if final && u.lead != "" {
+		if u.lineTag {
+			u.lead = ""
+		} else {
+			endLead()
 		}
 	}
 	return out.String()
