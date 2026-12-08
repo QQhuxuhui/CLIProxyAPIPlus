@@ -31,3 +31,33 @@ func SwitchRequestLogToMetadataOnly(c *gin.Context) {
 		hook()
 	}
 }
+
+// requestLogBodyCaptureAtEntryContextKey marks requests whose request-log body
+// capture (in memory or spooled to disk) was enabled at request entry.
+const requestLogBodyCaptureAtEntryContextKey = "REQUEST_LOG_BODY_CAPTURE_AT_ENTRY"
+
+// MarkRequestLogBodyCaptureAtEntry records that the request log of c captured or
+// spooled the request body at entry, i.e. the request was not classified as
+// metadata only when it arrived.
+func MarkRequestLogBodyCaptureAtEntry(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(requestLogBodyCaptureAtEntryContextKey, true)
+}
+
+// RequestLogBodyCaptureActiveAtEntry reports whether the request log of c
+// captured or spooled the request body at entry. Requests that must never have
+// their bodies persisted cannot be served once this is true: the body may already
+// have reached disk before the switch to metadata only.
+func RequestLogBodyCaptureActiveAtEntry(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	raw, exists := c.Get(requestLogBodyCaptureAtEntryContextKey)
+	if !exists {
+		return false
+	}
+	active, ok := raw.(bool)
+	return ok && active
+}

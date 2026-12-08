@@ -290,10 +290,19 @@ func readLine(r *bufio.Reader) (string, error) {
 }
 
 // feed decodes one line and hands its events to the processor. It returns the
-// released operations and whether reading must stop.
+// released operations and whether reading must stop. An error (for example a
+// failed message status) decoded from the frame takes precedence over the rest
+// of the frame: its text is not released, so a stop sequence or budget end in
+// that text cannot turn the failed frame into a success terminal.
 func feed(dec *Decoder, proc *Processor, line string) ([]Op, bool) {
+	events := dec.FeedLine(line)
+	for _, ev := range events {
+		if ev.Kind == EventStreamError {
+			return proc.Handle(ev)
+		}
+	}
 	var ops []Op
-	for _, ev := range dec.FeedLine(line) {
+	for _, ev := range events {
 		released, stop := proc.Handle(ev)
 		ops = append(ops, released...)
 		if stop {

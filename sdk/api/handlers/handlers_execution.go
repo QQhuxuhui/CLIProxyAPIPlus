@@ -94,7 +94,9 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 		return h.executeWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
-	markWebTextRequestLog(ctx, normalizedModel)
+	if errWebText := markWebTextRequestLog(ctx, normalizedModel); errMsg == nil {
+		errMsg = errWebText
+	}
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
@@ -192,7 +194,9 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions)
-	markWebTextRequestLog(ctx, normalizedModel)
+	if errWebText := markWebTextRequestLog(ctx, normalizedModel); errMsg == nil {
+		errMsg = errWebText
+	}
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}

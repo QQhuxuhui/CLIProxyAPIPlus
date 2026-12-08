@@ -24,6 +24,11 @@ import (
 // for later paragraphs, and a fence at line start interrupts it. The state
 // persists across streaming chunks.
 //
+// Outside code, a backslash escapes the next character (CommonMark): a backtick
+// or tilde preceded by an odd number of backslashes is a literal character and
+// opens or closes no span or fence. Inside code spans and fences backslashes
+// are literal. The backslash parity persists across streaming chunks.
+//
 // Blockquote markers ('>' plus one optional following space or tab column,
 // possibly nested) before the first other character of a line are a container
 // prefix: a fence may open or close after them, and a line with only the
@@ -66,6 +71,9 @@ type codeState struct {
 	openLine bool
 	// inline is the backtick run length that opened the inline code span (0 = none).
 	inline int
+	// escaped is true right after an odd number of backslashes outside code:
+	// the next character is literal.
+	escaped bool
 	// midLine is true once a non-indentation character was seen on the line.
 	midLine bool
 	// closing is true after a closing-fence candidate run on the current line;
@@ -219,6 +227,15 @@ func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
 
 // run applies one run of n backticks or tildes.
 func (c *codeState) run(ch byte, n int) {
+	if c.escaped {
+		// The first character of the run is escaped: it is literal text, and the
+		// rest of the run (if any) is a shorter run.
+		c.char(ch)
+		if n > 1 {
+			c.run(ch, n-1)
+		}
+		return
+	}
 	if c.scan.state == scanActive {
 		for k := 0; k < n; k++ {
 			c.feed(ch)
@@ -272,8 +289,15 @@ func (c *codeState) run(ch byte, n int) {
 	}
 }
 
-// char records one ordinary character for line-start tracking.
+// char records one ordinary character for line-start tracking and tracks
+// backslash escapes outside code.
 func (c *codeState) char(ch byte) {
+	c.lineChar(ch)
+	c.escaped = ch == '\\' && !c.escaped && !c.inCode()
+}
+
+// lineChar records one ordinary character for line-start tracking.
+func (c *codeState) lineChar(ch byte) {
 	if c.scan.state == scanActive {
 		c.feed(ch)
 	}
@@ -500,6 +524,7 @@ func (c *codeState) newline() {
 		c.inline = 0
 	}
 	c.openLine = false
+	c.escaped = false
 	c.midLine = false
 	c.quote = 0
 	c.marker, c.markerDigits = markerNone, 0

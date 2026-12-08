@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/middleware"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -23,8 +25,15 @@ import (
 
 const webTextRaceBodyMarker = "WEBTEXT-RACE-SECRET-91c2"
 
-// webTextGatewayErrorExecutor fails every request with a web-text gateway status.
-type webTextGatewayErrorExecutor struct{}
+// webTextGatewayErrorExecutor fails every request with a web-text gateway status
+// and counts the calls it receives.
+type webTextGatewayErrorExecutor struct{ calls *atomic.Int64 }
+
+func (e webTextGatewayErrorExecutor) record() {
+	if e.calls != nil {
+		e.calls.Add(1)
+	}
+}
 
 type webTextGatewayTestError struct{}
 
@@ -36,16 +45,19 @@ func (webTextGatewayTestError) IsRequestScoped() bool { return true }
 func (webTextGatewayTestError) IsLocalTerminal() bool { return true }
 
 func (webTextGatewayErrorExecutor) Identifier() string { return "codex" }
-func (webTextGatewayErrorExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+func (e webTextGatewayErrorExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+	e.record()
 	return coreexecutor.Response{}, webTextGatewayTestError{}
 }
-func (webTextGatewayErrorExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+func (e webTextGatewayErrorExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+	e.record()
 	return nil, webTextGatewayTestError{}
 }
 func (webTextGatewayErrorExecutor) Refresh(_ context.Context, auth *coreauth.Auth) (*coreauth.Auth, error) {
 	return auth, nil
 }
-func (webTextGatewayErrorExecutor) CountTokens(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+func (e webTextGatewayErrorExecutor) CountTokens(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+	e.record()
 	return coreexecutor.Response{}, webTextGatewayTestError{}
 }
 func (webTextGatewayErrorExecutor) HttpRequest(context.Context, *coreauth.Auth, *http.Request) (*http.Response, error) {
@@ -121,30 +133,39 @@ func readRequestErrorLogs(t *testing.T, dir string) [][]byte {
 	return logs
 }
 
-// TestWebTextAliasPublishedAfterLoggingDecisionLogsMetadataOnly covers the hot-reload
+// TestWebTextAliasPublishedAfterLoggingDecisionRejectsRequest covers the hot-reload
 // race: the request-log middleware classifies the request while no web-text alias is
-// published, a reload publishes the alias before routing, and the request then runs
-// on the web line and fails. The error log must hold metadata only (G33).
-func TestWebTextAliasPublishedAfterLoggingDecisionLogsMetadataOnly(t *testing.T) {
+// published (so its body is captured or spooled for error logs), and a reload
+// publishes the alias before routing. The request must not run on the web line: it
+// fails locally with web_text_config_changed, and no body reaches disk afterwards nor
+// the error log (G33).
+func TestWebTextAliasPublishedAfterLoggingDecisionRejectsRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	const gatewayStatus = 531
+	SetWebTextErrorStatus(gatewayStatus)
+	t.Cleanup(func() { SetWebTextErrorStatus(0) })
 	for _, tc := range []struct {
 		name    string
 		large   bool
 		chunked bool
 		stream  bool
+		count   bool
 	}{
 		{name: "small-known-length"},
 		{name: "small-known-length-stream", stream: true},
+		{name: "small-known-length-count", count: true},
 		{name: "large-known-length", large: true},
 		{name: "large-chunked", large: true, chunked: true},
 		{name: "small-chunked", chunked: true},
 		{name: "large-chunked-stream", large: true, chunked: true, stream: true},
+		{name: "large-chunked-count", large: true, chunked: true, count: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			coreauth.SetCodexWebTextModels(nil)
 			t.Cleanup(func() { coreauth.SetCodexWebTextModels(nil) })
 			manager := coreauth.NewManager(nil, nil, nil)
-			manager.RegisterExecutor(webTextGatewayErrorExecutor{})
+			var calls atomic.Int64
+			manager.RegisterExecutor(webTextGatewayErrorExecutor{calls: &calls})
 			auth := &coreauth.Auth{ID: "web-text-race-codex-" + tc.name, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{coreauth.AttributeAuthKind: coreauth.AuthKindOAuth}}
 			if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
 				t.Fatalf("register: %v", errRegister)
@@ -159,6 +180,8 @@ func TestWebTextAliasPublishedAfterLoggingDecisionLogsMetadataOnly(t *testing.T)
 			}
 			payload = append(payload, `"}`...)
 			split := len(payload) / 2
+			// Bodies that are not read whole into memory at entry are spooled to disk.
+			spooled := tc.large || tc.chunked
 
 			logsDir := t.TempDir()
 			logger := logging.NewFileRequestLogger(false, logsDir, "", 10)
@@ -188,7 +211,12 @@ func TestWebTextAliasPublishedAfterLoggingDecisionLogsMetadataOnly(t *testing.T)
 					}
 					return
 				}
-				_, _, errMsg := handler.ExecuteWithAuthManager(ctx, "openai-response", "web-a", body, "")
+				var errMsg *interfaces.ErrorMessage
+				if tc.count {
+					_, _, errMsg = handler.ExecuteCountWithAuthManager(ctx, "openai-response", "web-a", body, "")
+				} else {
+					_, _, errMsg = handler.ExecuteWithAuthManager(ctx, "openai-response", "web-a", body, "")
+				}
 				partsAfterSwitch = countRequestLogTempParts(t, logsDir)
 				if errMsg == nil {
 					t.Errorf("expected a web gateway error")
@@ -213,14 +241,29 @@ func TestWebTextAliasPublishedAfterLoggingDecisionLogsMetadataOnly(t *testing.T)
 				router.ServeHTTP(response, request)
 			}()
 			<-gated.reachedGap
-			// The middleware already classified the request; publish the alias while the
-			// body read is paused, then resume.
+			// The middleware already classified the request and enabled body capture:
+			// spooled bodies have a temp part on disk, in-memory captures do not.
+			partsAtGap := countRequestLogTempParts(t, logsDir)
+			wantPartsAtGap := 0
+			if spooled {
+				wantPartsAtGap = 1
+			}
+			if partsAtGap != wantPartsAtGap {
+				t.Errorf("temp part dirs at the body gap = %d, want %d", partsAtGap, wantPartsAtGap)
+			}
+			// Publish the alias while the body read is paused, then resume.
 			coreauth.SetCodexWebTextModels([]string{"web-a"})
 			close(gated.release)
 			<-done
 
-			if response.Code != 529 {
-				t.Fatalf("status = %d, want 529 (body %s)", response.Code, response.Body.String())
+			if got := calls.Load(); got != 0 {
+				t.Fatalf("web executor calls = %d, want 0", got)
+			}
+			if response.Code != gatewayStatus {
+				t.Fatalf("status = %d, want %d (body %s)", response.Code, gatewayStatus, response.Body.String())
+			}
+			if !strings.Contains(response.Body.String(), "web_text_config_changed") {
+				t.Fatalf("response body lacks web_text_config_changed: %s", response.Body.String())
 			}
 			if partsAfterSwitch != 0 {
 				t.Fatalf("temp part dirs after routing to the web line = %d, want 0", partsAfterSwitch)
@@ -238,9 +281,57 @@ func TestWebTextAliasPublishedAfterLoggingDecisionLogsMetadataOnly(t *testing.T)
 			if bytes.Contains(logs[0], []byte("previous_response_id")) {
 				t.Fatalf("error log contains request or response body text:\n%.2000s", logs[0])
 			}
-			if !bytes.Contains(logs[0], []byte("/v1/responses")) || !bytes.Contains(logs[0], []byte("529")) {
+			if !bytes.Contains(logs[0], []byte("/v1/responses")) || !bytes.Contains(logs[0], []byte("531")) {
 				t.Fatalf("error log is missing metadata:\n%.2000s", logs[0])
 			}
 		})
+	}
+}
+
+// TestWebTextAliasPublishedBeforeEntryStillExecutes checks that a request that
+// entered with the alias already published (metadata only at entry) still runs
+// on the web line.
+func TestWebTextAliasPublishedBeforeEntryStillExecutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	coreauth.SetCodexWebTextModels([]string{"web-a"})
+	t.Cleanup(func() { coreauth.SetCodexWebTextModels(nil) })
+	for _, chunked := range []bool{false, true} {
+		manager := coreauth.NewManager(nil, nil, nil)
+		var calls atomic.Int64
+		manager.RegisterExecutor(webTextGatewayErrorExecutor{calls: &calls})
+		auth := &coreauth.Auth{ID: "web-text-entry-codex", Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{coreauth.AttributeAuthKind: coreauth.AuthKindOAuth}}
+		if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+			t.Fatalf("register: %v", errRegister)
+		}
+		registry.GetGlobalRegistry().RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: "web-a"}})
+		handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
+		payload := []byte(`{"model":"web-a","input":"` + webTextRaceBodyMarker + `"}`)
+		logsDir := t.TempDir()
+		router := gin.New()
+		router.Use(middleware.RequestLoggingMiddleware(logging.NewFileRequestLogger(false, logsDir, "", 10)))
+		router.POST("/v1/responses", func(c *gin.Context) {
+			body, _ := io.ReadAll(c.Request.Body)
+			ctx := context.WithValue(context.Background(), "gin", c)
+			_, _, errMsg := handler.ExecuteWithAuthManager(ctx, "openai-response", "web-a", body, "")
+			if errMsg == nil {
+				c.Status(http.StatusOK)
+				return
+			}
+			handler.WriteErrorResponse(c, errMsg)
+		})
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(payload))
+		request.Header.Set("Content-Type", "application/json")
+		if chunked {
+			request.ContentLength = -1
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		registry.GetGlobalRegistry().UnregisterClient(auth.ID)
+		if calls.Load() != 1 || response.Code != 529 {
+			t.Fatalf("chunked=%v: calls = %d status = %d, want 1 call and the executor status 529", chunked, calls.Load(), response.Code)
+		}
+		if parts := countRequestLogTempParts(t, logsDir); parts != 0 {
+			t.Fatalf("chunked=%v: temp part dirs = %d, want 0", chunked, parts)
+		}
 	}
 }

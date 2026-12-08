@@ -93,12 +93,16 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		wrapper.metadataOnly = metadataOnly
 		c.Writer = wrapper
 		attachRequestLogSources(c, logger, loggerEnabled)
-		attachDeferredRequestBodyCapture(c.Request, logger, requestInfo, loggerEnabled, captureBody || metadataOnly)
+		deferredCapture := attachDeferredRequestBodyCapture(c.Request, logger, requestInfo, loggerEnabled, captureBody || metadataOnly)
 		if !loggerEnabled && !metadataOnly {
 			// A config reload may publish a web-text alias after the classification
 			// above; the handler then switches the log to metadata only when it routes
-			// the request to the web line.
+			// the request to the web line, and rejects the request when its body was
+			// already captured or spooled here.
 			logging.SetRequestLogMetadataOnlyHook(c, wrapper.switchToMetadataOnly)
+			if captureBody || deferredCapture != nil {
+				logging.MarkRequestLogBodyCaptureAtEntry(c)
+			}
 		}
 
 		// Finalize logging after request processing. It is deferred so a handler panic
