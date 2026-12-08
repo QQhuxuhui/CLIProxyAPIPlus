@@ -27,10 +27,15 @@ func bytePerChunkBody(text string) string {
 // the number of function calls.
 func runTextModes(t *testing.T, text string, check func(mode string, gotText string, calls []gjson.Result)) {
 	t.Helper()
-	bodies := map[string]string{
+	runTextBodies(t, map[string]string{
 		"one chunk":      sseBody(assistantMsg("m1", text, "gpt-6-t-mini")),
 		"byte per chunk": bytePerChunkBody(text),
-	}
+	}, check)
+}
+
+// runTextBodies runs each SSE body as the upstream answer, non-stream and stream.
+func runTextBodies(t *testing.T, bodies map[string]string, check func(mode string, gotText string, calls []gjson.Result)) {
+	t.Helper()
 	for mode, body := range bodies {
 		h := newHarness(t, webTextConfig(defaultCandidate()))
 		h.web.reply = func(int, string) fakeReply { return fakeReply{body: body} }

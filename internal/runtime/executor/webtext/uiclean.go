@@ -26,6 +26,12 @@ import (
 // close after them, and a line with only the prefix and whitespace is blank.
 // A fence closes only on a line with the same quote depth as its opener; a
 // line with fewer markers ends the blockquote and with it the fence.
+//
+// Outside a fence, list item markers in the line prefix ("-", "*" or "+", or
+// 1-9 digits followed by "." or ")", each followed by a space or tab) are a
+// container prefix too, alone or combined with blockquote markers, so a fence
+// may open after them. Such a fence closes on a later line with a matching
+// run after any indentation.
 type codeState struct {
 	fenceChar byte // 0 = not in a fence
 	fenceLen  int
@@ -43,6 +49,29 @@ type codeState struct {
 	// closing is true after a closing-fence candidate run on the current line;
 	// the fence closes at the end of the line unless other text follows.
 	closing bool
+	// marker tracks a list item marker being read in the line prefix.
+	marker listMarkerState
+	// markerDigits counts the digits of an ordered list marker.
+	markerDigits int
+}
+
+// listMarkerState is the progress of a list item marker in the line prefix.
+type listMarkerState uint8
+
+const (
+	markerNone   listMarkerState = iota
+	markerDigit                  // reading the digits of an ordered marker
+	markerNeedWS                 // marker complete; a space or tab must follow
+)
+
+// listMarkerText ends an unconfirmed list marker: its characters were text.
+func (c *codeState) listMarkerText() {
+	if c.marker != markerNone {
+		c.marker, c.markerDigits = markerNone, 0
+		c.endPrefix()
+		c.midLine = true
+		c.closing = false
+	}
 }
 
 func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline > 0 }
@@ -52,6 +81,7 @@ func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
 
 // run applies one run of n backticks or tildes.
 func (c *codeState) run(ch byte, n int) {
+	c.listMarkerText()
 	atStart := !c.midLine
 	if atStart {
 		c.endPrefix()
@@ -96,11 +126,45 @@ func (c *codeState) run(ch byte, n int) {
 // char records one ordinary character for line-start tracking.
 func (c *codeState) char(ch byte) {
 	if ch == ' ' || ch == '\t' || ch == '\r' {
+		switch c.marker {
+		case markerNeedWS:
+			// The list item marker is confirmed; the prefix continues.
+			c.marker, c.markerDigits = markerNone, 0
+		case markerDigit:
+			c.listMarkerText()
+		}
 		return
 	}
 	if !c.midLine {
-		if ch == '>' {
-			c.quote++
+		switch c.marker {
+		case markerNone:
+			if ch == '>' {
+				c.quote++
+				return
+			}
+			if c.fenceChar == 0 {
+				switch {
+				case ch == '-' || ch == '*' || ch == '+':
+					c.marker = markerNeedWS
+					return
+				case ch >= '0' && ch <= '9':
+					c.marker, c.markerDigits = markerDigit, 1
+					return
+				}
+			}
+		case markerDigit:
+			switch {
+			case ch >= '0' && ch <= '9' && c.markerDigits < 9:
+				c.markerDigits++
+				return
+			case ch == '.' || ch == ')':
+				c.marker = markerNeedWS
+				return
+			}
+			c.listMarkerText()
+			return
+		default:
+			c.listMarkerText()
 			return
 		}
 		c.endPrefix()
@@ -121,6 +185,8 @@ func (c *codeState) endPrefix() {
 // newline ends a line. An inline code span continues over a soft line break
 // but ends at a blank (whitespace-only) line, which closes the paragraph.
 func (c *codeState) newline() {
+	// An unconfirmed list marker ("-", "12.") alone on a line is text.
+	c.listMarkerText()
 	if c.closing {
 		c.fenceChar, c.fenceLen, c.fenceQuote, c.closing = 0, 0, 0, false
 	}
@@ -131,6 +197,7 @@ func (c *codeState) newline() {
 	c.openLine = false
 	c.midLine = false
 	c.quote = 0
+	c.marker, c.markerDigits = markerNone, 0
 }
 
 // markRun returns the length of the run of s[i] starting at i.

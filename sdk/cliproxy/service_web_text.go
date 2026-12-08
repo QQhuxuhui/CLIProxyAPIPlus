@@ -44,11 +44,19 @@ var (
 	webTextPublishAliases    = webtext.SetEffectiveAliases
 	webTextSetInactiveReason = webtext.SetInactiveReason
 	webTextRunDiscovery      = webtext.RunDiscovery
+	// webTextBeforeRegistrationWrite runs right before a model registration
+	// carrying web-text aliases is written; tests pause there.
+	webTextBeforeRegistrationWrite = func(string) {}
 )
 
 // webTextState is the service-owned state of the web text line.
 type webTextState struct {
 	mu sync.Mutex
+	// publishMu serializes publication of the activation and alias set, so a
+	// computation made stale by a concurrent config reload is never published
+	// after the newer one. Codex OAuth registry writes also hold it, so they
+	// always carry the alias set published at the moment of writing.
+	publishMu sync.Mutex
 	// active and aliases are the last published activation and effective alias set.
 	active    bool
 	published bool
@@ -193,6 +201,28 @@ func (s *Service) computeWebTextAliases(cfg *config.Config) (aliases []string, d
 	return aliases, dropped
 }
 
+// webTextPublication is the web-text activation and alias set computed for a config.
+type webTextPublication struct {
+	active  bool
+	reason  string
+	aliases []string
+	dropped map[string]string
+}
+
+// computeWebTextPublication computes the web-text activation and effective
+// alias set for cfg without publishing anything.
+func (s *Service) computeWebTextPublication(cfg *config.Config) webTextPublication {
+	active, reason := internalconfig.WebTextActive(cfg)
+	pub := webTextPublication{active: active, reason: reason}
+	if active {
+		pub.aliases, pub.dropped = s.computeWebTextAliases(cfg)
+	}
+	if !active && !cfg.WebText.Enabled {
+		pub.reason = "web-text.enabled is false"
+	}
+	return pub
+}
+
 // applyWebTextConfig recomputes the web-text activation and effective alias set
 // for cfg and publishes them to the webtext executor, the scheduler quota domain
 // and the handlers. It reports whether the published alias set or activation
@@ -201,34 +231,67 @@ func (s *Service) applyWebTextConfig(cfg *config.Config) bool {
 	if s == nil || cfg == nil {
 		return false
 	}
-	active, reason := internalconfig.WebTextActive(cfg)
-	var aliases []string
+	pub := s.computeWebTextPublication(cfg)
+	st := s.webText()
+	st.publishMu.Lock()
+	defer st.publishMu.Unlock()
+	return s.publishWebText(cfg, pub)
+}
+
+// applyCurrentWebTextConfig is applyWebTextConfig for the latest committed
+// config. Callbacks that are not part of a config reload (model catalog
+// refresh, plugin model changes) use it: a computation whose config was
+// replaced before publication is discarded and redone from the new config.
+func (s *Service) applyCurrentWebTextConfig() bool {
+	if s == nil {
+		return false
+	}
+	st := s.webText()
+	for {
+		cfg := s.currentConfig()
+		pub := s.computeWebTextPublication(cfg)
+		st.publishMu.Lock()
+		if !s.isCurrentConfig(cfg) {
+			st.publishMu.Unlock()
+			continue
+		}
+		changed := s.publishWebText(cfg, pub)
+		st.publishMu.Unlock()
+		return changed
+	}
+}
+
+// isCurrentConfig reports whether cfg is still the committed config.
+func (s *Service) isCurrentConfig(cfg *config.Config) bool {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg == nil || s.cfg == cfg
+}
+
+// publishWebText publishes pub; the caller holds publishMu.
+func (s *Service) publishWebText(cfg *config.Config, pub webTextPublication) bool {
+	active, aliases := pub.active, pub.aliases
 	if active {
-		var dropped map[string]string
-		aliases, dropped = s.computeWebTextAliases(cfg)
-		names := make([]string, 0, len(dropped))
-		for alias := range dropped {
+		names := make([]string, 0, len(pub.dropped))
+		for alias := range pub.dropped {
 			names = append(names, alias)
 		}
 		sort.Strings(names)
 		for _, alias := range names {
-			log.Warnf("web-text: alias %q dropped: it conflicts with a %s", alias, dropped[alias])
+			log.Warnf("web-text: alias %q dropped: it conflicts with a %s", alias, pub.dropped[alias])
 		}
 		if cfg.RequestLog {
 			log.Warn("web-text: request-log is enabled; web text conversation content will be written to request logs")
 		}
 	} else if cfg.WebText.Enabled {
-		log.Warnf("web-text: line inactive: %s", reason)
-	}
-	if !active && !cfg.WebText.Enabled {
-		reason = "web-text.enabled is false"
+		log.Warnf("web-text: line inactive: %s", pub.reason)
 	}
 
 	handlers.SetWebTextErrorStatus(cfg.WebText.ErrorStatus)
 	if active {
 		webTextSetInactiveReason("")
 	} else {
-		webTextSetInactiveReason(reason)
+		webTextSetInactiveReason(pub.reason)
 	}
 	webTextPublishAliases(cfg.WebText, aliases)
 	coreauth.SetCodexWebTextModels(aliases)
@@ -262,7 +325,7 @@ func equalFoldStringSlices(a, b []string) bool {
 // aliases after excluded patterns are applied. Only codex OAuth credentials
 // carry them, always under the base alias (no account prefix forms).
 func (s *Service) webTextAliasModels(provider, authKind string, excluded []string) []*ModelInfo {
-	if s == nil || !strings.EqualFold(strings.TrimSpace(provider), "codex") || authKind != coreauth.AuthKindOAuth {
+	if s == nil || !webTextAuthCarriesAliases(provider, authKind) {
 		return nil
 	}
 	aliases := s.effectiveWebTextAliases()
@@ -281,6 +344,36 @@ func (s *Service) webTextAliasModels(provider, authKind string, excluded []strin
 		})
 	}
 	return applyExcludedModels(models, excluded)
+}
+
+// webTextAuthCarriesAliases reports whether credentials of provider and
+// authKind carry the web-text aliases (codex OAuth only).
+func webTextAuthCarriesAliases(provider, authKind string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), "codex") && authKind == coreauth.AuthKindOAuth
+}
+
+// writeModelRegistrationWithWebText writes the model registration of a:
+// models plus, for codex OAuth credentials, the effective web-text aliases.
+// For those credentials the alias set is read and the registry written while
+// holding publishMu, so a write always carries the alias set published at that
+// moment; a later publication that changes the set re-registers them. Lock
+// order is publishMu -> webTextState.mu / registry; publication never takes
+// the registry lock and registry hooks run asynchronously. It reports whether
+// a registration was written (false: the client was unregistered).
+func (s *Service) writeModelRegistrationWithWebText(a *coreauth.Auth, key, provider, authKind string, excluded []string, models []*ModelInfo) bool {
+	webTextBeforeRegistrationWrite(a.ID)
+	if webTextAuthCarriesAliases(provider, authKind) {
+		st := s.webText()
+		st.publishMu.Lock()
+		defer st.publishMu.Unlock()
+	}
+	webTextModels := s.webTextAliasModels(provider, authKind, excluded)
+	if len(models) > 0 || len(webTextModels) > 0 {
+		s.registerResolvedModelsForAuth(a, key, appendWebTextAliasModels(models, webTextModels))
+		return true
+	}
+	GlobalModelRegistry().UnregisterClient(a.ID)
+	return false
 }
 
 // appendWebTextAliasModels appends web alias models that are not already present.
@@ -372,7 +465,7 @@ func (s *Service) noteWebTextPluginAPIKeyModels(authID string, models []*ModelIn
 	}
 	st.pluginAPIKeyModels[authID] = ids
 	st.mu.Unlock()
-	if s.applyWebTextConfig(s.currentConfig()) {
+	if s.applyCurrentWebTextConfig() {
 		go s.refreshCodexOAuthModelRegistrations(context.Background())
 	}
 }
@@ -393,7 +486,7 @@ func (s *Service) forgetWebTextPluginAPIKeyModels(authID string) {
 	}
 	delete(st.pluginAPIKeyModels, authID)
 	st.mu.Unlock()
-	if s.applyWebTextConfig(s.currentConfig()) {
+	if s.applyCurrentWebTextConfig() {
 		go s.refreshCodexOAuthModelRegistrations(context.Background())
 	}
 }

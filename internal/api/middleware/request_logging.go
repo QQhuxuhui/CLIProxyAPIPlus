@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
+	claudemodels "github.com/router-for-me/CLIProxyAPI/v7/internal/client/claude/models"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -63,7 +64,7 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 				// When the model cannot be determined within the peek bound (for example a
 				// large body whose "model" key comes after the messages), stay conservative
 				// and keep the body off disk: it may belong to a web-text alias.
-				metadataOnly = !determined || coreauth.IsCodexWebTextModel(model)
+				metadataOnly = !determined || isWebTextRequestModel(path, model)
 			}
 		}
 
@@ -76,7 +77,7 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 			return
 		}
 		if checkWebText && !metadataOnly && captureBody {
-			metadataOnly = coreauth.IsCodexWebTextModel(gjson.GetBytes(requestInfo.Body, "model").String())
+			metadataOnly = isWebTextRequestModel(path, gjson.GetBytes(requestInfo.Body, "model").String())
 		}
 		if metadataOnly {
 			// The raw bytes stay on the context for handler reuse (memory only).
@@ -104,6 +105,22 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		// Process the request
 		c.Next()
 	}
+}
+
+// isWebTextRequestModel reports whether the body model of a request to path is an
+// effective web-text alias. On the Claude messages and count-tokens routes the model
+// is decoded from its Claude catalog ID first, exactly as the Claude handlers do.
+func isWebTextRequestModel(path, model string) bool {
+	if isClaudeMessagesPath(path) {
+		model = claudemodels.ResolveClaudeModelIDPrefix(model)
+	}
+	return coreauth.IsCodexWebTextModel(model)
+}
+
+// isClaudeMessagesPath reports whether path is served by the Claude messages handlers.
+func isClaudeMessagesPath(path string) bool {
+	path = strings.TrimSuffix(path, "/")
+	return strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens")
 }
 
 // modelFromRequestPath returns the model named in a Gemini-style URL path

@@ -299,16 +299,10 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 	models = s.appendPluginModels(key, models)
 	// Web-text aliases go on codex OAuth credentials under their base name only,
 	// after prefixes, so force-model-prefix never hides them.
-	webTextModels := s.webTextAliasModels(provider, authKind, excluded)
-	if len(models) > 0 || len(webTextModels) > 0 {
-		s.registerResolvedModelsForAuth(a, key, appendWebTextAliasModels(applyModelPrefixes(models, a.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix), webTextModels))
-		if strings.EqualFold(strings.TrimSpace(a.Provider), "antigravity") {
-			s.asyncProbeAntigravityCapabilities(ctx, a, key)
-		}
-		return
+	if s.writeModelRegistrationWithWebText(a, key, provider, authKind, excluded, applyModelPrefixes(models, a.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix)) &&
+		strings.EqualFold(strings.TrimSpace(a.Provider), "antigravity") {
+		s.asyncProbeAntigravityCapabilities(ctx, a, key)
 	}
-
-	GlobalModelRegistry().UnregisterClient(a.ID)
 }
 
 // refreshModelRegistrationForAuth re-applies the latest model registration for

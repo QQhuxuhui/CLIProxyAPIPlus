@@ -644,12 +644,7 @@ func (s *Service) registerPluginCatalogModels(activeAuth *coreauth.Auth, provide
 	}
 	// Codex OAuth credentials served by a model-catalog plugin still carry the
 	// web-text aliases, with the same exclusion rules as the built-in catalog.
-	webTextModels := s.webTextAliasModels(providerKey, activeAuthKind, activeExcluded)
-	if len(models) > 0 || len(webTextModels) > 0 {
-		s.registerResolvedModelsForAuth(activeAuth, providerKey, appendWebTextAliasModels(models, webTextModels))
-		return
-	}
-	GlobalModelRegistry().UnregisterClient(activeAuth.ID)
+	s.writeModelRegistrationWithWebText(activeAuth, providerKey, providerKey, activeAuthKind, activeExcluded, models)
 }
 
 type nativeExecutorBinding struct {

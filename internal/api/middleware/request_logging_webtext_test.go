@@ -338,3 +338,54 @@ func TestRequestLoggingWebTextChunkedZstdModelLastStaysOffDisk(t *testing.T) {
 		t.Fatalf("small zstd peek = (%q, %v), want (\"\", true)", model, determined)
 	}
 }
+
+// The Claude models catalog lists non-Claude aliases under an encoded ID
+// ("claude-fable-5-dd-" + reversed alias) that the Claude handlers decode before
+// execution, so the middleware must decode it the same way.
+func TestRequestLoggingWebTextClaudeCatalogIDSmallErrorLogsMetadataOnly(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+		for _, model := range []string{"claude-fable-5-dd-a-bew", "claude-fable-5-dd-a-bew(high)"} {
+			payload := []byte(`{"messages":"` + webTextBodyMarker + `","model":"` + model + `"}`)
+			logsDir, during := runWebTextRequest(t, webTextCase{path: path, payload: payload, status: 529})
+			if during != 0 {
+				t.Fatalf("%s %s: %d temp part dirs during processing, want 0", path, model, during)
+			}
+			logs := readErrorLogs(t, logsDir)
+			if len(logs) != 1 || bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+				t.Fatalf("%s %s: want one error log without body marker, got %d logs", path, model, len(logs))
+			}
+		}
+	}
+}
+
+func TestRequestLoggingWebTextClaudeCatalogIDLargeStaysOffDisk(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+		for _, chunked := range []bool{false, true} {
+			payload := largeWebTextPayload("claude-fable-5-dd-a-bew")
+			logsDir, during := runWebTextRequest(t, webTextCase{path: path, payload: payload, status: 529, chunked: chunked})
+			if during != 0 {
+				t.Fatalf("%s chunked=%v: %d temp part dirs during processing, want 0", path, chunked, during)
+			}
+			logs := readErrorLogs(t, logsDir)
+			if len(logs) != 1 || bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+				t.Fatalf("%s chunked=%v: want one error log without body marker, got %d logs", path, chunked, len(logs))
+			}
+		}
+	}
+}
+
+// An encoded catalog ID that decodes to a non web-text model keeps the normal behavior.
+func TestRequestLoggingClaudeCatalogIDNonWebTextKeepsBody(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	payload := largeWebTextPayload("claude-fable-5-dd-5-tpg")
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/messages", payload: payload, status: 529})
+	if during == 0 {
+		t.Fatal("non web-text large body was not spooled")
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 || !bytes.Contains(logs[0], payload) {
+		t.Fatal("error log does not contain the non web-text request body")
+	}
+}
