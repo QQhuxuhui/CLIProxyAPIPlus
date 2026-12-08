@@ -152,7 +152,7 @@ func (e *Executor) OpenConversation(ctx context.Context, creds Credentials, req 
 		if errContext := preserveContextError(errDo); errContext != nil {
 			return nil, errContext
 		}
-		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: "conversation", Msg: "web conversation transport failed"}
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: "conversation", Msg: "web conversation transport failed", RequestSent: true}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		errUpstream := newUpstreamError("conversation", response)
@@ -236,7 +236,7 @@ func (e *Executor) doRaw(ctx context.Context, session *Session, creds Credential
 		if errContext := preserveContextError(errDo); errContext != nil {
 			return nil, nil, errContext
 		}
-		return nil, nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: stage, Msg: "web conversation upstream transport failed"}
+		return nil, nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: stage, Msg: "web conversation upstream transport failed", RequestSent: true}
 	}
 	defer func() {
 		_ = response.Body.Close()
@@ -252,26 +252,28 @@ func (e *Executor) doRaw(ctx context.Context, session *Session, creds Credential
 		if errContext := preserveContextError(errRead); errContext != nil {
 			return nil, nil, errContext
 		}
-		return nil, nil, &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: stage, Msg: "web conversation upstream response read failed"}
+		return nil, nil, &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: stage, Msg: "web conversation upstream response read failed", RequestSent: true}
 	}
 	if len(data) > maxProtocolResponseBytes {
-		return nil, nil, &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindOversize, Stage: stage, Msg: "web conversation upstream response exceeded limit"}
+		return nil, nil, &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindOversize, Stage: stage, Msg: "web conversation upstream response exceeded limit", RequestSent: true}
 	}
 	return response.Header.Clone(), data, nil
 }
 
 // newUpstreamError reads the error body once, extracts the business code and
 // hands the same bytes to classifyHTTPError so its semantics stay unchanged.
+// The original body is left in place for the caller to close.
 func newUpstreamError(stage string, response *http.Response) *UpstreamError {
 	data, _ := io.ReadAll(io.LimitReader(response.Body, maxUpstreamErrorBodyBytes))
-	response.Body = io.NopCloser(bytes.NewReader(data))
+	buffered := *response
+	buffered.Body = io.NopCloser(bytes.NewReader(data))
 	code, modelNotFound := upstreamBusinessCode(data)
 	return &UpstreamError{
 		Stage:         stage,
 		Status:        response.StatusCode,
 		Code:          code,
 		ModelNotFound: modelNotFound,
-		Err:           classifyHTTPError(stage, response),
+		Err:           classifyHTTPError(stage, &buffered),
 	}
 }
 

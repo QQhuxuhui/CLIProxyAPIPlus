@@ -170,6 +170,12 @@ func (s *Service) computeWebTextAliases(cfg *config.Config) (aliases []string, d
 		if key == "" || len(model.Candidates) == 0 {
 			continue
 		}
+		if thinking.ParseSuffix(alias).HasSuffix {
+			// Normalize drops these; guard configs that bypassed it so every
+			// level indexes the same plain base name.
+			dropped[alias] = "thinking suffix (aliases must be plain base names)"
+			continue
+		}
 		if _, exists := seen[key]; exists {
 			continue
 		}
@@ -365,6 +371,27 @@ func (s *Service) noteWebTextPluginAPIKeyModels(authID string, models []*ModelIn
 		st.pluginAPIKeyModels = make(map[string][]string)
 	}
 	st.pluginAPIKeyModels[authID] = ids
+	st.mu.Unlock()
+	if s.applyWebTextConfig(s.currentConfig()) {
+		go s.refreshCodexOAuthModelRegistrations(context.Background())
+	}
+}
+
+// forgetWebTextPluginAPIKeyModels drops the plugin-published model record of
+// authID (auth removed, disabled, or no longer served by a model-catalog
+// plugin) and, when one existed, recomputes the effective alias set and
+// re-registers codex OAuth models if it changed.
+func (s *Service) forgetWebTextPluginAPIKeyModels(authID string) {
+	if s == nil || authID == "" {
+		return
+	}
+	st := s.webText()
+	st.mu.Lock()
+	if _, exists := st.pluginAPIKeyModels[authID]; !exists {
+		st.mu.Unlock()
+		return
+	}
+	delete(st.pluginAPIKeyModels, authID)
 	st.mu.Unlock()
 	if s.applyWebTextConfig(s.currentConfig()) {
 		go s.refreshCodexOAuthModelRegistrations(context.Background())

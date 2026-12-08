@@ -30,6 +30,9 @@ type fakeReply struct {
 	// hold, when set, writes the first line, then waits until it is closed
 	// (or the client goes away) before writing the rest.
 	hold chan struct{}
+	// drop closes the connection after reading the request, before any
+	// response headers.
+	drop bool
 }
 
 type fakeWeb struct {
@@ -88,6 +91,15 @@ func (f *fakeWeb) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		f.started <- struct{}{}
+		if rep.drop {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, errHijack := hj.Hijack(); errHijack == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			panic(http.ErrAbortHandler)
+		}
 		if rep.status != 0 && rep.status != http.StatusOK {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(rep.status)

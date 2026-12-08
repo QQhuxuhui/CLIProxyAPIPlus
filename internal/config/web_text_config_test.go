@@ -217,3 +217,26 @@ func TestWebTextNormalizeDropsAliasWithSlash(t *testing.T) {
 		t.Fatalf("warnings = %q, want 2 slash warnings", warnings)
 	}
 }
+
+func TestWebTextNormalizeDropsAliasWithThinkingSuffix(t *testing.T) {
+	c := WebTextConfig{
+		Models: []WebTextModel{
+			{Alias: "web-a(high)", Candidates: []WebTextCandidate{{Model: "m1"}}},
+			{Alias: " web-b(8192) ", Candidates: []WebTextCandidate{{Model: "m2"}}},
+			{Alias: "web-c", Candidates: []WebTextCandidate{{Model: "m3"}}},
+		},
+	}
+	warnings := c.Normalize()
+	if len(c.Models) != 1 || c.Models[0].Alias != "web-c" {
+		t.Fatalf("Models = %#v, want only web-c", c.Models)
+	}
+	suffixWarnings := 0
+	for _, warning := range warnings {
+		if strings.Contains(warning, "thinking suffix") {
+			suffixWarnings++
+		}
+	}
+	if suffixWarnings != 2 {
+		t.Fatalf("thinking suffix warnings = %d (%v), want 2", suffixWarnings, warnings)
+	}
+}

@@ -38,6 +38,17 @@ type StatusError struct {
 	// healthy but already at its slot limit, so the conductor should rotate to
 	// another credential without penalising this one.
 	Busy bool
+	// RequestSent marks a failure after the request was handed to the HTTP
+	// transport (connection drop, read failure), as opposed to failures
+	// before anything was sent (session, request construction).
+	RequestSent bool
+}
+
+// RequestSent reports whether err is a StatusError raised after its request
+// was handed to the HTTP transport.
+func RequestSent(err error) bool {
+	var statusErr *StatusError
+	return errors.As(err, &statusErr) && statusErr != nil && statusErr.RequestSent
 }
 
 func (e *StatusError) Error() string {

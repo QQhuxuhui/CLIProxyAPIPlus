@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/sjson"
 
 	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
@@ -295,9 +296,15 @@ type modelRouteDecision struct {
 
 // webTextRouteDecision drops any model-router decision for an effective
 // web-text alias, so the plugin executor branches and provider overrides are
-// skipped and the request resolves to the codex provider.
+// skipped and the request resolves to the codex provider. It also drops a
+// decision whose target model is an effective web-text alias: web-text
+// aliases are reachable only by their own client name (G29), so a router can
+// never redirect another model into the web line.
 func webTextRouteDecision(modelName string, decision modelRouteDecision) modelRouteDecision {
 	if IsWebTextModel(modelName) {
+		return modelRouteDecision{}
+	}
+	if IsWebTextModel(thinking.ParseSuffix(decision.Model).ModelName) {
 		return modelRouteDecision{}
 	}
 	return decision
@@ -370,6 +377,10 @@ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, mode
 	case pluginapi.ModelRouteTargetProvider:
 		decision.Provider = strings.ToLower(strings.TrimSpace(resp.Target))
 		decision.Model = strings.TrimSpace(resp.TargetModel)
+	}
+	if filtered := webTextRouteDecision(modelName, decision); filtered != decision {
+		log.Warnf("model router redirect of %q to web-text alias %q ignored; web-text aliases are only reachable by their own name", modelName, decision.Model)
+		return filtered
 	}
 	return decision
 }

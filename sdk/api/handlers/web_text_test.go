@@ -26,6 +26,7 @@ type webTextTestExecutor struct {
 	calls       int
 	payloads    [][]byte
 	clientBodys [][]byte
+	models      []string
 }
 
 func (e *webTextTestExecutor) Identifier() string { return e.provider }
@@ -36,6 +37,13 @@ func (e *webTextTestExecutor) record(req coreexecutor.Request, opts coreexecutor
 	e.calls++
 	e.payloads = append(e.payloads, bytes.Clone(req.Payload))
 	e.clientBodys = append(e.clientBodys, bytes.Clone(opts.ClientRequestBody))
+	e.models = append(e.models, req.Model)
+}
+
+func (e *webTextTestExecutor) modelsSnapshot() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.models...)
 }
 
 func (e *webTextTestExecutor) Execute(_ context.Context, _ *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (coreexecutor.Response, error) {
@@ -100,6 +108,8 @@ func newWebTextHandlerFixture(t *testing.T, cfg *sdkconfig.SDKConfig) *webTextHa
 		models := []*registry.ModelInfo{{ID: "web-a"}}
 		if auth.Provider == "codex" {
 			models = append(models, &registry.ModelInfo{ID: "plain-model"})
+		} else {
+			models = append(models, &registry.ModelInfo{ID: "support"})
 		}
 		registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, models)
 		authID := auth.ID
@@ -157,6 +167,44 @@ func TestWebTextAliasBypassesModelRouterAndOtherProviders(t *testing.T) {
 			}
 			if host.lastPluginID != "" {
 				t.Fatalf("plugin executor %q received a web-text request", host.lastPluginID)
+			}
+		})
+	}
+}
+
+// TestModelRouterCannotRedirectIntoWebTextAlias checks that a model-router
+// decision targeting an effective web-text alias under another client model
+// name is ignored (G29): the request follows normal routing and the codex web
+// line never sees it.
+func TestModelRouterCannotRedirectIntoWebTextAlias(t *testing.T) {
+	for _, target := range []string{"web-a", "WEB-A(high)"} {
+		t.Run(target, func(t *testing.T) {
+			fixture := newWebTextHandlerFixture(t, &sdkconfig.SDKConfig{})
+			host := &handlerDirectExecutorRouteHost{}
+			host.hasRouters = true
+			host.route = func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, bool) {
+				return pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetProvider, Target: "codex", TargetModel: target}, true
+			}
+			fixture.handler.SetModelRouterHost(host)
+			body := []byte(`{"model":"support","input":"hi"}`)
+
+			if _, _, errMsg := fixture.handler.ExecuteWithAuthManager(context.Background(), "openai-response", "support", body, ""); errMsg != nil {
+				t.Fatalf("non-stream: %v", errMsg.Error)
+			}
+			data, _, errs := fixture.handler.ExecuteStreamWithAuthManager(context.Background(), "openai-response", "support", body, "")
+			drainStream(t, data, errs)
+			preparedCtx, _ := fixture.handler.PrepareStreamModelRoute(context.Background(), "openai-response", "support", body)
+			data, _, errs = fixture.handler.ExecuteStreamWithAuthManager(preparedCtx, "openai-response", "support", body, "")
+			drainStream(t, data, errs)
+			if _, _, errMsg := fixture.handler.ExecuteCountWithAuthManager(context.Background(), "openai-response", "support", body, ""); errMsg != nil {
+				t.Fatalf("count: %v", errMsg.Error)
+			}
+
+			if models := fixture.codex.modelsSnapshot(); len(models) != 0 {
+				t.Fatalf("codex executor received %v, want no calls", models)
+			}
+			if calls, _, _ := fixture.claude.snapshot(); calls != 4 {
+				t.Fatalf("claude calls = %d, want 4 (normal routing for support)", calls)
 			}
 		})
 	}

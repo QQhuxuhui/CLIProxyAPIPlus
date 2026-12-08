@@ -10,6 +10,7 @@ import (
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	internalregistry "github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webimage"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webtext"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
@@ -616,5 +617,114 @@ web-text:
 	}
 	if _, ok := models["web-ok"]; !ok {
 		t.Fatalf("web-ok must stay registered: %v", models)
+	}
+}
+
+// TestWebTextPluginAPIKeyConflictClearedWhenSourceGoes checks that a plugin
+// conflict record of a codex API-key auth stops dropping web-a once that auth
+// is removed, disabled or falls back to the built-in catalog, and that codex
+// OAuth registrations get web-a back without a restart.
+func TestWebTextPluginAPIKeyConflictClearedWhenSourceGoes(t *testing.T) {
+	for _, path := range []string{"removed", "disabled", "builtin-catalog"} {
+		t.Run(path, func(t *testing.T) {
+			stubWebTextHooks(t)
+			cfg := webTextTestConfig("web-a")
+			cfg.CodexKey = []config.CodexKey{{APIKey: "k1"}}
+			manager := coreauth.NewManager(nil, nil, nil)
+			service := &Service{cfg: cfg, coreManager: manager}
+			service.applyWebTextConfig(cfg)
+
+			oauth := codexOAuthTestAuth("wt-m2-oauth-" + path)
+			apiKey := &coreauth.Auth{
+				ID:       "wt-m2-key-" + path,
+				Provider: "codex",
+				Status:   coreauth.StatusActive,
+				Attributes: map[string]string{
+					coreauth.AttributeAPIKey:      "k1",
+					coreauth.AttributeConfigIndex: "0",
+					coreauth.AttributeSource:      "config:codex:test",
+				},
+			}
+			reg := internalregistry.GetGlobalRegistry()
+			for _, auth := range []*coreauth.Auth{oauth, apiKey} {
+				if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+					t.Fatalf("register %s: %v", auth.ID, errRegister)
+				}
+				authID := auth.ID
+				t.Cleanup(func() { reg.UnregisterClient(authID) })
+			}
+
+			// A model-catalog plugin publishes web-a to the codex API key.
+			service.registerPluginCatalogModels(apiKey, "codex", coreauth.AuthKindAPIKey, nil, []*ModelInfo{{ID: "web-a"}})
+			if coreauth.IsCodexWebTextModel("web-a") {
+				t.Fatal("web-a must be dropped while the plugin publishes it to a codex API key")
+			}
+			service.registerModelsForAuth(context.Background(), oauth)
+			if _, ok := registeredModels(t, oauth.ID)["web-a"]; ok {
+				t.Fatal("web-a must not be registered on codex OAuth while dropped")
+			}
+
+			switch path {
+			case "removed":
+				service.applyCoreAuthRemoval(context.Background(), apiKey.ID)
+			case "disabled":
+				disabled := apiKey.Clone()
+				disabled.Disabled = true
+				disabled.Status = coreauth.StatusDisabled
+				if _, errUpdate := manager.Update(context.Background(), disabled); errUpdate != nil {
+					t.Fatalf("disable: %v", errUpdate)
+				}
+				service.registerModelsForAuth(context.Background(), disabled)
+			case "builtin-catalog":
+				// No plugin handles the catalog any more (pluginHost is nil).
+				service.registerModelsForAuth(context.Background(), apiKey)
+			}
+
+			if !coreauth.IsCodexWebTextModel("web-a") {
+				t.Fatal("web-a must become effective again once its last conflicting source is gone")
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, ok := registeredModels(t, oauth.ID)["web-a"]; ok {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("codex OAuth registration was not refreshed with web-a")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// TestWebTextSuffixAliasConsistentAcrossLevels checks that routing/quota
+// (coreauth) and the web executor (webtext) agree on which names are web-text
+// aliases: a configured "web-a(high)" is dropped everywhere, while a configured
+// "web-a" requested as "web-a(high)" is web at both levels.
+func TestWebTextSuffixAliasConsistentAcrossLevels(t *testing.T) {
+	stubWebTextHooks(t)
+	webTextPublishAliases = webtext.SetEffectiveAliases
+	t.Cleanup(func() { webtext.SetEffectiveAliases(internalconfig.WebTextConfig{}, nil) })
+
+	suffixed := webTextTestConfig("web-a(high)")
+	suffixed.NormalizeWebTextConfig()
+	service := &Service{cfg: suffixed}
+	service.applyWebTextConfig(suffixed)
+	for _, name := range []string{"web-a", "web-a(high)"} {
+		if coreauth.IsCodexWebTextModel(name) || webtext.IsEffectiveAlias(name) {
+			t.Fatalf("%q: coreauth=%v webtext=%v, want both false for a suffixed configured alias",
+				name, coreauth.IsCodexWebTextModel(name), webtext.IsEffectiveAlias(name))
+		}
+	}
+
+	plain := webTextTestConfig("web-a")
+	plain.NormalizeWebTextConfig()
+	service = &Service{cfg: plain}
+	service.applyWebTextConfig(plain)
+	for _, name := range []string{"web-a", "web-a(high)", "WEB-A(low)"} {
+		if !coreauth.IsCodexWebTextModel(name) || !webtext.IsEffectiveAlias(name) || !handlers.IsWebTextModel(name) {
+			t.Fatalf("%q: coreauth=%v webtext=%v handlers=%v, want all true",
+				name, coreauth.IsCodexWebTextModel(name), webtext.IsEffectiveAlias(name), handlers.IsWebTextModel(name))
+		}
 	}
 }

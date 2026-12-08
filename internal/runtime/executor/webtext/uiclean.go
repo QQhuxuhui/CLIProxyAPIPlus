@@ -20,9 +20,19 @@ import (
 // whitespace-only line) ends it, so an unmatched backtick stays literal text
 // for later paragraphs, and a fence at line start interrupts it. The state
 // persists across streaming chunks.
+//
+// Blockquote markers ('>' with optional spaces, possibly nested) before the
+// first other character of a line are a container prefix: a fence may open or
+// close after them, and a line with only the prefix and whitespace is blank.
+// A fence closes only on a line with the same quote depth as its opener; a
+// line with fewer markers ends the blockquote and with it the fence.
 type codeState struct {
 	fenceChar byte // 0 = not in a fence
 	fenceLen  int
+	// fenceQuote is the blockquote depth of the line that opened the fence.
+	fenceQuote int
+	// quote counts the blockquote markers in the current line prefix.
+	quote int
 	// openLine is true while still on the line that opened a backtick fence;
 	// a closing backtick run there means it was an inline code span instead.
 	openLine bool
@@ -43,6 +53,9 @@ func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
 // run applies one run of n backticks or tildes.
 func (c *codeState) run(ch byte, n int) {
 	atStart := !c.midLine
+	if atStart {
+		c.endPrefix()
+	}
 	c.midLine = true
 	if c.closing {
 		// Text after a closing-fence candidate makes the line fence content.
@@ -64,13 +77,13 @@ func (c *codeState) run(ch byte, n int) {
 			}
 			return
 		}
-		if atStart && n >= c.fenceLen {
+		if atStart && n >= c.fenceLen && c.quote == c.fenceQuote {
 			c.closing = true
 		}
 	case atStart && n >= 3:
 		// A fence interrupts the paragraph, so an open inline span was unmatched.
 		c.inline = 0
-		c.fenceChar, c.fenceLen, c.openLine = ch, n, ch == '`'
+		c.fenceChar, c.fenceLen, c.openLine, c.fenceQuote = ch, n, ch == '`', c.quote
 	case c.inline > 0:
 		if ch == '`' && n == c.inline {
 			c.inline = 0
@@ -82,9 +95,26 @@ func (c *codeState) run(ch byte, n int) {
 
 // char records one ordinary character for line-start tracking.
 func (c *codeState) char(ch byte) {
-	if ch != ' ' && ch != '\t' && ch != '\r' {
-		c.midLine = true
-		c.closing = false
+	if ch == ' ' || ch == '\t' || ch == '\r' {
+		return
+	}
+	if !c.midLine {
+		if ch == '>' {
+			c.quote++
+			return
+		}
+		c.endPrefix()
+	}
+	c.midLine = true
+	c.closing = false
+}
+
+// endPrefix runs when the container prefix of a line is complete: a line with
+// fewer blockquote markers than the fence opener ends the blockquote and the
+// fence inside it.
+func (c *codeState) endPrefix() {
+	if c.fenceChar != 0 && c.quote < c.fenceQuote {
+		c.fenceChar, c.fenceLen, c.fenceQuote, c.openLine, c.closing = 0, 0, 0, false, false
 	}
 }
 
@@ -92,13 +122,15 @@ func (c *codeState) char(ch byte) {
 // but ends at a blank (whitespace-only) line, which closes the paragraph.
 func (c *codeState) newline() {
 	if c.closing {
-		c.fenceChar, c.fenceLen, c.closing = 0, 0, false
+		c.fenceChar, c.fenceLen, c.fenceQuote, c.closing = 0, 0, 0, false
 	}
 	if !c.midLine {
+		c.endPrefix()
 		c.inline = 0
 	}
 	c.openLine = false
 	c.midLine = false
+	c.quote = 0
 }
 
 // markRun returns the length of the run of s[i] starting at i.

@@ -380,6 +380,7 @@ func (s *Service) prepareCoreAuthForModelRegistration(ctx context.Context, auth 
 		current, ok := s.coreManager.GetByID(auth.ID)
 		if !ok || current.Disabled {
 			GlobalModelRegistry().UnregisterClient(auth.ID)
+			s.forgetWebTextPluginAPIKeyModels(auth.ID)
 			return nil
 		}
 		auth = current
@@ -526,6 +527,7 @@ func (s *Service) applyCoreAuthRemoval(ctx context.Context, id string) {
 	}
 	GlobalModelRegistry().UnregisterClient(id)
 	s.coreManager.Remove(ctx, id)
+	s.forgetWebTextPluginAPIKeyModels(id)
 	if strings.EqualFold(provider, "codex") {
 		executor.CloseCodexWebsocketSessionsForAuthID(id, "auth_removed")
 	}

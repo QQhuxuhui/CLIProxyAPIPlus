@@ -35,6 +35,7 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 			}
 		}
 		GlobalModelRegistry().UnregisterClient(a.ID)
+		s.forgetWebTextPluginAPIKeyModels(a.ID)
 		return
 	}
 	if s != nil && s.coreManager != nil {
@@ -70,6 +71,8 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 	if ctx.Err() != nil {
 		return
 	}
+	// The built-in catalog serves this auth: drop any plugin-published record.
+	s.forgetWebTextPluginAPIKeyModels(a.ID)
 	var models []*ModelInfo
 	switch provider {
 	case constant.Gemini:

@@ -130,16 +130,27 @@ func ValidateOriginal(source string, original []byte, gatewayStatus int) error {
 	case formatGemini:
 		return validateGeminiAttachments(root)
 	case formatResponses:
-		if id := root.Get("previous_response_id"); id.Exists() && strings.TrimSpace(id.String()) != "" {
-			return NewUnsupportedHistory(gatewayStatus, "previous_response_id is not supported")
-		}
-		if hasConversationReference(root.Get("conversation")) {
-			return NewUnsupportedHistory(gatewayStatus, "conversation references are not supported")
+		if errRef := validateSessionReferences(root, gatewayStatus); errRef != nil {
+			return errRef
 		}
 		return validateResponsesInput(root.Get("input"), gatewayStatus)
 	default:
 		return nil
 	}
+}
+
+// validateSessionReferences rejects top-level previous_response_id and
+// conversation references of a Responses body. It runs on the client request
+// and again on the final body, where interceptors or payload rules may have
+// added them.
+func validateSessionReferences(root gjson.Result, gatewayStatus int) error {
+	if id := root.Get("previous_response_id"); id.Exists() && strings.TrimSpace(id.String()) != "" {
+		return NewUnsupportedHistory(gatewayStatus, "previous_response_id is not supported")
+	}
+	if hasConversationReference(root.Get("conversation")) {
+		return NewUnsupportedHistory(gatewayStatus, "conversation references are not supported")
+	}
+	return nil
 }
 
 func hasConversationReference(conv gjson.Result) bool {
@@ -222,33 +233,42 @@ func validateClaudeAttachments(root gjson.Result) error {
 	return nil
 }
 
+// geminiMediaKeys are the Gemini Part fields that carry media.
+var geminiMediaKeys = []string{"inlineData", "inline_data", "fileData", "file_data"}
+
+// validateGeminiAttachments rejects media at Gemini Part level only:
+// contents[].parts[] and the parts of a functionResponse. Fields with the same
+// names inside functionCall.args or functionResponse.response are business
+// JSON and are not inspected.
 func validateGeminiAttachments(root gjson.Result) error {
-	var found string
-	var walk func(v gjson.Result)
-	walk = func(v gjson.Result) {
-		if found != "" {
-			return
-		}
-		switch {
-		case v.IsObject():
-			v.ForEach(func(key, child gjson.Result) bool {
-				switch key.String() {
-				case "inlineData", "inline_data", "fileData", "file_data":
-					found = key.String()
-					return false
+	mediaKey := func(parts gjson.Result) string {
+		for _, part := range parts.Array() {
+			for _, key := range geminiMediaKeys {
+				if part.Get(key).Exists() {
+					return key
 				}
-				walk(child)
-				return found == ""
-			})
-		case v.IsArray():
-			for _, child := range v.Array() {
-				walk(child)
 			}
 		}
+		return ""
 	}
-	walk(root.Get("contents"))
-	if found != "" {
-		return NewUnsupportedInput(found + " content")
+	for _, content := range root.Get("contents").Array() {
+		parts := content.Get("parts")
+		found := mediaKey(parts)
+		if found == "" {
+			for _, part := range parts.Array() {
+				for _, name := range []string{"functionResponse", "function_response"} {
+					if found = mediaKey(part.Get(name).Get("parts")); found != "" {
+						break
+					}
+				}
+				if found != "" {
+					break
+				}
+			}
+		}
+		if found != "" {
+			return NewUnsupportedInput(found + " content")
+		}
 	}
 	return nil
 }
@@ -424,6 +444,9 @@ func Build(opts BuildOptions) (*Request, error) {
 		newID = opts.NewID
 	}
 	root := gjson.ParseBytes(body)
+	if errRef := validateSessionReferences(root, opts.GatewayStatus); errRef != nil {
+		return nil, errRef
+	}
 
 	tools := collectToolDecls(root)
 	tools.Parallel = opts.Parallel

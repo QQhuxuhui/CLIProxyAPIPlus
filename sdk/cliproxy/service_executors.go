@@ -639,6 +639,8 @@ func (s *Service) registerPluginCatalogModels(activeAuth *coreauth.Auth, provide
 		// Models plugins publish to codex API keys (final IDs, prefix forms
 		// included) take precedence over web-text aliases.
 		s.noteWebTextPluginAPIKeyModels(activeAuth.ID, models)
+	} else {
+		s.forgetWebTextPluginAPIKeyModels(activeAuth.ID)
 	}
 	// Codex OAuth credentials served by a model-catalog plugin still carry the
 	// web-text aliases, with the same exclusion rules as the built-in catalog.

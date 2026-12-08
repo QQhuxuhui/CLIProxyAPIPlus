@@ -58,8 +58,9 @@ type messageState struct {
 	contentType string
 	status      string
 	slug        string
-	text        string
-	failed      bool
+	// text accumulates the visible text; appends grow it in place.
+	text   []byte
+	failed bool
 }
 
 func (m *messageState) visible() bool {
@@ -232,7 +233,7 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 		if value == "" {
 			return nil
 		}
-		d.cur.text += value
+		d.cur.text = append(d.cur.text, value...)
 		return []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: value}}
 	default:
 		return nil
@@ -243,15 +244,16 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 // extends the text seen so far is an append of the suffix, anything else is
 // reported as EventReplaceText.
 func (d *Decoder) setText(value string) []Event {
-	if strings.HasPrefix(value, d.cur.text) {
-		delta := value[len(d.cur.text):]
+	seen := d.cur.text
+	if len(value) >= len(seen) && value[:len(seen)] == string(seen) {
+		delta := value[len(seen):]
 		if delta == "" {
 			return nil
 		}
-		d.cur.text = value
+		d.cur.text = append(d.cur.text, delta...)
 		return []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: delta}}
 	}
-	d.cur.text = value
+	d.cur.text = append(d.cur.text[:0], value...)
 	return []Event{{Kind: EventReplaceText, MsgID: d.cur.id, Text: value}}
 }
 
@@ -314,7 +316,7 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 	case m.visible():
 		out = append(out, Event{Kind: EventNewAssistantMessage, MsgID: m.id, Slug: m.slug})
 		if first != "" {
-			m.text = first
+			m.text = []byte(first)
 			out = append(out, Event{Kind: EventTextDelta, MsgID: m.id, Text: first})
 		}
 	case m.role == RoleAssistant && m.recipient != "all":

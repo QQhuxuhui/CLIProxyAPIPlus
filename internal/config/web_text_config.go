@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -52,7 +53,7 @@ type WebTextConfig struct {
 }
 
 // Normalize trims values, drops empty aliases and candidates, drops aliases
-// containing '/', removes duplicate aliases (first wins, case-insensitive) and
+// containing '/' or carrying a thinking suffix, removes duplicate aliases (first wins, case-insensitive) and
 // repairs invalid limits. It returns human-readable warnings describing every
 // repair that changed a configured value.
 func (c *WebTextConfig) Normalize() []string {
@@ -97,6 +98,12 @@ func (c *WebTextConfig) Normalize() []string {
 			// Web aliases are accessed only by their plain base name; a '/' would
 			// collide with provider/account prefix routing.
 			warnings = append(warnings, fmt.Sprintf("web-text.models[%d] alias %q contains '/'; dropped", i, alias))
+			continue
+		}
+		if thinking.ParseSuffix(alias).HasSuffix {
+			// Web aliases are accessed only by their plain base name; clients
+			// append a thinking suffix at request time instead.
+			warnings = append(warnings, fmt.Sprintf("web-text.models[%d] alias %q carries a thinking suffix; dropped", i, alias))
 			continue
 		}
 		key := strings.ToLower(alias)

@@ -97,8 +97,9 @@ type prepared struct {
 }
 
 // prepare runs every local check and builds the web conversation in the
-// order of spec §5: original-request validation, translation, thinking,
-// payload rules, output budget and parallel tool calls, web message build.
+// order of spec §5: original-request validation, translation with the client
+// output budget and parallel tool calls restored, thinking, payload rules,
+// parallel tool call normalization, web message build.
 func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*prepared, error) {
 	status := e.gatewayStatus()
 	if cliproxyexecutor.DownstreamWebsocket(ctx) {
@@ -124,11 +125,15 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if len(opts.OriginalRequest) > 0 {
 		originalPayload = opts.OriginalRequest
 	}
-	body := sdktranslator.TranslateRequest(from, to, alias, req.Payload, opts.Stream)
+	// Client values are restored before thinking and payload rules, as on the
+	// codex line (translateCodexRequestPair, restoreCodexMaxOutputTokens), so
+	// admin payload rules win over them.
+	body := helps.RestoreCodexClientParallelToolCalls(from.String(), original, sdktranslator.TranslateRequest(from, to, alias, req.Payload, opts.Stream))
 	originalTranslated := body
 	if !bytes.Equal(originalPayload, req.Payload) {
-		originalTranslated = sdktranslator.TranslateRequest(from, to, alias, originalPayload, opts.Stream)
+		originalTranslated = helps.RestoreCodexClientParallelToolCalls(from.String(), original, sdktranslator.TranslateRequest(from, to, alias, originalPayload, opts.Stream))
 	}
+	body = helps.RestoreCodexMaxOutputTokens(body, from, original)
 	body, errThinking := helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if errThinking != nil {
 		return nil, errThinking
@@ -136,8 +141,6 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	requestPath := helps.PayloadRequestPath(opts)
 	body = helps.ApplyPayloadConfigWithRequest(e.cfg, alias, to.String(), from.String(), "", body, originalTranslated, requestedModel, requestPath, opts.Headers)
-	body = helps.RestoreCodexMaxOutputTokens(body, from, original)
-	body = helps.RestoreCodexClientParallelToolCalls(from.String(), original, body)
 	body = helps.NormalizeCodexParallelToolCalls(body, opts.Headers, false)
 	web, errBuild := Build(BuildOptions{
 		SourceFormat:  from.String(),
@@ -220,6 +223,12 @@ func (e *Executor) mapOpenError(ctx context.Context, sel *selection, err error) 
 	}
 	var upstream *webimage.UpstreamError
 	if !errors.As(err, &upstream) || upstream == nil {
+		if webimage.RequestSent(err) {
+			// The prepare or conversation request reached the transport and
+			// then failed (for example a dropped connection): a failed probe.
+			sel.finish(resultNeutral, "")
+			return err
+		}
 		// Session, bootstrap or Sentinel failures say nothing about the model.
 		sel.finish(resultNoEvidence, "")
 		return err
