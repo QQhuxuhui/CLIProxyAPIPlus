@@ -173,6 +173,9 @@ func TestOpenConversationReturnsStream(t *testing.T) {
 	if encodings := mustJSON(t, conv["supported_encodings"]); encodings != `["v1"]` {
 		t.Fatalf("supported_encodings = %s", encodings)
 	}
+	if prep["supports_dil_v2"] != false || conv["supports_dil_v2"] != false {
+		t.Fatalf("supports_dil_v2 must be false: prepare %#v conversation %#v", prep["supports_dil_v2"], conv["supports_dil_v2"])
+	}
 	if strings.Contains(mustJSON(t, conv), "picture_v2") || strings.Contains(mustJSON(t, prep), "picture_v2") {
 		t.Fatal("text bodies must not contain picture_v2")
 	}

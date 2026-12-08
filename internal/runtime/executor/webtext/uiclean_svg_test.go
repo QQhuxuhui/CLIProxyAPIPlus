@@ -172,3 +172,47 @@ func TestTagStatsAggregateBounded(t *testing.T) {
 		t.Fatalf("removed=%v unknown size=%d other=%d", removed, len(unknown), unknown["(other)"])
 	}
 }
+
+// dilOffAnswer mirrors an answer with DIL markup off (supports_dil_v2=false):
+// private-use markers and a :::writing block holding unfenced HTML.
+const dilOffAnswer = "The **entity[\"point_of_interest\",\"Eiffel Tower\",\"Paris, France\"]** is famous.citeturn1search0turn1search3\n\n" +
+	"image_group{\"layout\":\"carousel\",\"query\":[\"Eiffel Tower\"]}\n\n" +
+	"Tickets: urlOfficial Sitehttps://www.toureiffel.paris/en and urlReportturn1search2\n\n" +
+	":::writing{variant=\"document\" title=\"Email\" id=\"58321\"}\n" +
+	"<html><head><title>Order</title></head>\n" +
+	"<body><table><tr><td><box>x</box></td></tr></table></body></html>\n" +
+	":::\n\n" +
+	"HTML 中的 <title> 标签定义网页标题。"
+
+const dilOffClean = "The **Eiffel Tower** is famous.\n\n" +
+	"\n\n" +
+	"Tickets: [Official Site](https://www.toureiffel.paris/en) and Report\n\n" +
+	"<html><head><title>Order</title></head>\n" +
+	"<body><table><tr><td><box>x</box></td></tr></table></body></html>\n" +
+	"\n" +
+	"HTML 中的 <title> 标签定义网页标题。"
+
+func TestUICleanDILOffMarkersAndWritingBlocks(t *testing.T) {
+	if got, _ := cleanChunks(dilOffAnswer); got != dilOffClean {
+		t.Fatalf("\n got %q\nwant %q", got, dilOffClean)
+	}
+	for cut := 1; cut < len(dilOffAnswer); cut++ {
+		if got, _ := cleanChunks(dilOffAnswer[:cut], dilOffAnswer[cut:]); got != dilOffClean {
+			t.Fatalf("cut %d\n got %q\nwant %q", cut, got, dilOffClean)
+		}
+	}
+}
+
+func TestUICleanGenericNamesNeedAttributesOrComponent(t *testing.T) {
+	cases := map[string]string{
+		"1. **<title> 标签**":                       "1. **<title> 标签**",
+		"see <cite>Book</cite>":                   "see <cite>Book</cite>",
+		"a <title size=\"2xl\">Weather</title> b": "a Weather b",
+		"<badge>v</badge>":                        "v",
+	}
+	for in, want := range cases {
+		if got, _ := cleanChunks(in); got != want {
+			t.Errorf("%q\n got %q\nwant %q", in, got, want)
+		}
+	}
+}

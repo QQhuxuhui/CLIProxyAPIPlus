@@ -323,6 +323,10 @@ func buildTextPrepareBody(parentMessageID, model string, req ConversationRequest
 		},
 		"supports_buffering":  true,
 		"supported_encodings": []any{"v1"},
+		// API clients cannot render ChatGPT's model-written UI markup (DIL:
+		// <box>, <CodeBlock>, widgets); turning it off makes code come back
+		// in Markdown fences.
+		"supports_dil_v2": false,
 		"client_contextual_info": map[string]any{
 			"app_name": "chatgpt.com",
 		},
@@ -354,6 +358,7 @@ func buildTextConversationBody(parentMessageID, model string, req ConversationRe
 		"system_hints":                         []any{},
 		"local_function_names":                 []any{},
 		"history_and_training_disabled":        true,
+		"supports_dil_v2":                      false,
 		"client_contextual_info": map[string]any{
 			"app_name":          "chatgpt.com",
 			"is_dark_mode":      false,

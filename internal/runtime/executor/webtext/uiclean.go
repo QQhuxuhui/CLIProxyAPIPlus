@@ -1,6 +1,7 @@
 package webtext
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
@@ -561,6 +562,14 @@ var uiKnownTags = map[string]struct{}{
 	"weatherlivesource": {},
 }
 
+// uiGenericTags are UI component names that are also common words or
+// HTML/SVG/XML element names. They are removed only with attributes or
+// inside an open UI component, never as a bare tag in prose.
+var uiGenericTags = map[string]struct{}{
+	"title": {}, "text": {}, "box": {}, "row": {}, "icon": {}, "divider": {},
+	"grid": {}, "cite": {}, "escape": {},
+}
+
 var (
 	uiTagRe     = regexp.MustCompile(`^<(/?)([A-Za-z][\w.:-]*)((?:\s+[^<>]*?)?)\s*(/?)>$`)
 	uiValueAttr = regexp.MustCompile(`(?:^|\s)value\s*=\s*(?:"([^"]*)"|'([^']*)')`)
@@ -581,6 +590,8 @@ type uiTag struct {
 	// or is a bare generic like List<Text>).
 	name   string
 	remove bool
+	// bare is true for an opening tag without attributes.
+	bare bool
 	// known is true for a name in uiKnownTags.
 	known   bool
 	closing bool
@@ -604,7 +615,7 @@ func classifyUITag(tag string, prev rune) uiTag {
 	if !closing && bare && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
 		return uiTag{}
 	}
-	out := uiTag{name: name, closing: closing, self: selfClose}
+	out := uiTag{name: name, closing: closing, self: selfClose, bare: bare}
 	if _, ok := uiKnownTags[name]; ok {
 		out.remove, out.known = true, true
 		if name == "entity" && !closing {
@@ -667,6 +678,60 @@ type uiCleaner struct {
 	// are not UI components, so operators can spot new components.
 	Tags    map[string]int
 	Unknown map[string]int
+
+	// writing is true inside a ":::writing{...}" document block (sent when
+	// DIL markup is off); its lines are emitted unchanged. writingMid is true
+	// when the current block line was partly emitted already.
+	writing    bool
+	writingMid bool
+}
+
+// Private-use markers ChatGPT puts in answer text when DIL markup is off:
+// \ue200<type>\ue202<arg>[\ue202<arg>...]\ue201 (citations, image groups,
+// entities, links, widgets).
+const (
+	markerStart = "\ue200"
+	markerSep   = "\ue202"
+	markerEnd   = "\ue201"
+	// maxPendingMarker bounds how long an unclosed marker is held back.
+	maxPendingMarker = 4096
+	writingOpen      = ":::writing"
+)
+
+// markerText returns the visible replacement for a complete marker body
+// ("<type>\ue202<args...>"): an entity's display name, a link as Markdown,
+// nothing for citations, images and widgets.
+func markerText(body string) string {
+	parts := strings.Split(body, markerSep)
+	switch parts[0] {
+	case "entity":
+		if len(parts) > 1 {
+			var fields []any
+			if json.Unmarshal([]byte(parts[1]), &fields) == nil && len(fields) > 1 {
+				if name, ok := fields[1].(string); ok {
+					return name
+				}
+			}
+		}
+	case "url":
+		if len(parts) > 2 {
+			title, target := strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+				return "[" + title + "](" + target + ")"
+			}
+			return title
+		}
+		if len(parts) > 1 {
+			return strings.TrimSpace(parts[1])
+		}
+	}
+	return ""
+}
+
+// atLineStart reports whether nothing of the current output line was emitted
+// and the scan is outside code.
+func (u *uiCleaner) atLineStart() bool {
+	return !u.lineContent && u.lead == "" && (u.prev == 0 || u.prev == '\n') && u.settledOutsideCode()
 }
 
 // maxUnknownTagNames bounds the distinct unknown tag names one cleaner records.
@@ -724,6 +789,13 @@ func (u *uiCleaner) classify(tag string) uiTag {
 		return uiTag{}
 	}
 	t := classifyUITag(tag, u.prev)
+	if t.remove && u.depth == 0 && (t.bare || t.closing) {
+		if _, generic := uiGenericTags[t.name]; generic {
+			// A generic name (title, text, box...) outside any UI component
+			// and without attributes is prose or user markup: "<title> 标签".
+			t = uiTag{name: t.name, closing: t.closing, self: t.self, bare: t.bare}
+		}
+	}
 	if !t.closing {
 		if t.remove {
 			countTag(&u.Tags, t.name, 0)
@@ -910,6 +982,93 @@ func (u *uiCleaner) run(s string, final bool) string {
 	}
 	i := 0
 	for i < len(buf) {
+		if u.writing {
+			rest := buf[i:]
+			nl := strings.IndexByte(rest, '\n')
+			if !u.writingMid {
+				line := rest
+				if nl >= 0 {
+					line = rest[:nl]
+				}
+				trimmed := strings.TrimSpace(line)
+				if nl < 0 && !final && strings.HasPrefix(":::", trimmed) {
+					// Could still become the closing ":::" line.
+					u.pending = rest
+					return out.String()
+				}
+				if trimmed == ":::" {
+					u.writing = false
+					u.Removed++
+					if nl < 0 {
+						i = len(buf)
+					} else {
+						i += nl + 1
+					}
+					continue
+				}
+			}
+			if nl < 0 {
+				emit(rest)
+				u.writingMid = true
+				i = len(buf)
+				continue
+			}
+			emit(rest[:nl+1])
+			u.writingMid, u.lineContent = false, false
+			i += nl + 1
+			continue
+		}
+		if !final && len(buf)-i < len(markerStart) && strings.HasPrefix(markerStart, buf[i:]) {
+			// The chunk ends inside the marker start character.
+			u.pending = buf[i:]
+			return out.String()
+		}
+		if strings.HasPrefix(buf[i:], markerStart) {
+			end := strings.Index(buf[i:], markerEnd)
+			if end < 0 && !final && len(buf)-i <= maxPendingMarker {
+				u.pending = buf[i:]
+				return out.String()
+			}
+			u.Removed++
+			if end < 0 {
+				// Unterminated marker: drop only its start character.
+				i += len(markerStart)
+				continue
+			}
+			body := buf[i+len(markerStart) : i+end]
+			countTag(&u.Tags, "marker:"+strings.SplitN(body, markerSep, 2)[0], 0)
+			if text := markerText(body); text != "" {
+				endLead()
+				emit(text)
+				u.lineContent = true
+			}
+			i += end + len(markerEnd)
+			continue
+		}
+		if buf[i] == ':' && u.atLineStart() {
+			rest := buf[i:]
+			if len(rest) <= len(writingOpen) && !final && strings.HasPrefix(writingOpen+"{", rest) {
+				u.pending = rest
+				return out.String()
+			}
+			if strings.HasPrefix(rest, writingOpen+"{") {
+				nl := strings.IndexByte(rest, '\n')
+				if nl < 0 && !final && len(rest) <= maxPendingTag {
+					u.pending = rest
+					return out.String()
+				}
+				// Drop the header line; the block content follows unchanged.
+				u.writing, u.writingMid = true, false
+				u.Removed++
+				countTag(&u.Tags, "writing", 0)
+				if nl < 0 {
+					i = len(buf)
+				} else {
+					i += nl + 1
+				}
+				continue
+			}
+		}
 		if u.codeBlock {
 			rest := buf[i:]
 			idx := strings.Index(strings.ToLower(rest), codeBlockClose)

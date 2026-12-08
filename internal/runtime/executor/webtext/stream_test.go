@@ -138,11 +138,13 @@ func TestPipelineUITagsAcrossChunks(t *testing.T) {
 		contLine("x</cite>"),
 		`data: [DONE]`,
 	)
-	want := "Hello new <div>keep</div> <file>  `<badge>` <foo>paired</foo> x"
+	// A bare <cite> in prose is a generic HTML element name and is kept;
+	// with attributes or inside a UI component it would be removed.
+	want := "Hello new <div>keep</div> <file>  `<badge>` <foo>paired</foo> <cite>x</cite>"
 	if res.err != nil || res.text() != want {
 		t.Fatalf("text=%q err=%v", res.text(), res.err)
 	}
-	if res.outcome.Counters.UITagsRemoved != 5 {
+	if res.outcome.Counters.UITagsRemoved != 3 {
 		t.Fatalf("removed = %d", res.outcome.Counters.UITagsRemoved)
 	}
 }
