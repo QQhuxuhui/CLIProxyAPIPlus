@@ -244,23 +244,26 @@ func writeConfigFileAtomic(path string, data []byte) error {
 		}
 		return nil
 	}
-	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data)
-	if errTemp == nil {
-		// The temp file stays 0600 until its owner, group and ACL are known to
-		// match the target; only then does it get the target's permission bits.
-		errAccess := webTextMatchAccess(tmpName, target)
-		if errAccess == nil {
-			errAccess = os.Chmod(tmpName, perm)
+	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data, func(name string) error {
+		// Checked on the still empty 0600 temp file, before any config byte
+		// is written: owner, group, ACL and SELinux label must match the
+		// target, otherwise the copy could be readable by more principals.
+		return webTextMatchAccess(name, target)
+	})
+	var accessErr *configAccessError
+	if errors.As(errTemp, &accessErr) {
+		log.WithError(accessErr.err).Warn("management: cannot keep config file owner/ACL/label on replace; rewriting the config file in place")
+		if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
+			return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
 		}
-		if errAccess != nil {
+		return nil
+	}
+	if errTemp == nil {
+		if errChmod := os.Chmod(tmpName, perm); errChmod != nil {
 			if errRemove := os.Remove(tmpName); errRemove != nil && !os.IsNotExist(errRemove) {
 				log.WithError(errRemove).Warn("management: failed to remove temporary config file")
 			}
-			log.WithError(errAccess).Warn("management: cannot keep config file owner/ACL on replace; rewriting the config file in place")
-			if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
-				return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
-			}
-			return nil
+			return fmt.Errorf("set temporary config file permissions: %w", errChmod)
 		}
 		errRename := webTextRename(tmpName, target)
 		if errRename == nil {
@@ -291,7 +294,17 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-func writeTempConfigFile(dir string, data []byte) (name string, created bool, err error) {
+// configAccessError reports that a new file in the config directory cannot
+// get the config file's access control; nothing was written to it.
+type configAccessError struct{ err error }
+
+func (e *configAccessError) Error() string { return e.err.Error() }
+func (e *configAccessError) Unwrap() error { return e.err }
+
+// writeTempConfigFile creates an empty temp file in dir, runs check on it and
+// only then writes data. A check failure removes the empty file and returns a
+// *configAccessError.
+func writeTempConfigFile(dir string, data []byte, check func(name string) error) (name string, created bool, err error) {
 	tmp, errCreate := webTextCreateTemp(dir, ".config-web-text-*.tmp")
 	if errCreate != nil {
 		return "", false, errCreate
@@ -301,6 +314,11 @@ func writeTempConfigFile(dir string, data []byte) (name string, created bool, er
 		_ = tmp.Close()
 		_ = os.Remove(name)
 		return "", true, err
+	}
+	if check != nil {
+		if errCheck := check(name); errCheck != nil {
+			return fail(&configAccessError{err: errCheck})
+		}
 	}
 	if _, errWrite := webTextTempWrite(tmp, data); errWrite != nil {
 		return fail(errWrite)

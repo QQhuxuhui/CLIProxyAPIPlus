@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -255,9 +254,7 @@ func TestPutWebTextConfigWithoutControl(t *testing.T) {
 }
 
 func TestPutWebTextConfigRenameFallback(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("config replace by rename is used only on Linux")
-	}
+	forceRenameWritePath(t)
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	renames := 0
 	webTextRename = func(string, string) error {
@@ -344,6 +341,7 @@ func TestPostWebTextCandidateRestore(t *testing.T) {
 }
 
 func TestPutWebTextConfigTempWriteFailureKeepsOriginal(t *testing.T) {
+	forceRenameWritePath(t)
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	prevWrite := webTextTempWrite
 	t.Cleanup(func() { webTextTempWrite = prevWrite })
@@ -386,6 +384,7 @@ func TestPutWebTextConfigKeepsPendingInMemoryEdits(t *testing.T) {
 }
 
 func TestPutWebTextConfigCreateTempNoSpaceKeepsOriginal(t *testing.T) {
+	forceRenameWritePath(t)
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	prevCreate := webTextCreateTemp
 	t.Cleanup(func() { webTextCreateTemp = prevCreate })
@@ -402,6 +401,7 @@ func TestPutWebTextConfigCreateTempNoSpaceKeepsOriginal(t *testing.T) {
 }
 
 func TestPutWebTextConfigCreateTempPermissionFallsBack(t *testing.T) {
+	forceRenameWritePath(t)
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	prevCreate := webTextCreateTemp
 	t.Cleanup(func() { webTextCreateTemp = prevCreate })
@@ -417,6 +417,7 @@ func TestPutWebTextConfigCreateTempPermissionFallsBack(t *testing.T) {
 }
 
 func TestPutWebTextConfigAccessMismatchRewritesInPlace(t *testing.T) {
+	forceRenameWritePath(t)
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	prevAccess, prevRename := webTextMatchAccess, webTextRename
 	t.Cleanup(func() { webTextMatchAccess, webTextRename = prevAccess, prevRename })
@@ -468,5 +469,41 @@ func TestPutWebTextConfigWithoutRenameNeverCreatesTemp(t *testing.T) {
 	}
 	if got, _ := env.get(t); got != body["etag"] {
 		t.Fatalf("etag = %s, want %v", got, body["etag"])
+	}
+}
+
+// forceRenameWritePath selects the temp file + rename write path with an
+// access check that always passes, so the tests run on every platform.
+func forceRenameWritePath(t *testing.T) {
+	t.Helper()
+	prevReplace, prevAccess := webTextReplaceByRename, webTextMatchAccess
+	t.Cleanup(func() { webTextReplaceByRename, webTextMatchAccess = prevReplace, prevAccess })
+	webTextReplaceByRename = true
+	webTextMatchAccess = func(string, string) error { return nil }
+}
+
+func TestPutWebTextConfigAccessCheckSeesEmptyTempFile(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	forceRenameWritePath(t)
+	var sizes []int64
+	webTextMatchAccess = func(tmp, _ string) error {
+		info, errStat := os.Stat(tmp)
+		if errStat != nil {
+			return errStat
+		}
+		sizes = append(sizes, info.Size())
+		return errors.New("label differs")
+	}
+	etag, _ := env.get(t)
+	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(sizes) != 1 || sizes[0] != 0 {
+		t.Fatalf("temp file sizes at access check = %v, want [0]", sizes)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(env.path))
+	if len(entries) != 1 {
+		t.Fatalf("temporary files left: %v", entries)
 	}
 }
