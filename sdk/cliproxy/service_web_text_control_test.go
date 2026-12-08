@@ -210,6 +210,9 @@ func TestWebTextRebuildCancelsRunningAndQueuedRoundsWithMonotonicIDs(t *testing.
 	// Changing the interval rebuilds the loop mid-round.
 	rebuilt := *cfg
 	rebuilt.WebText.DiscoveryInterval = "45m"
+	service.cfgMu.Lock()
+	service.cfg = &rebuilt
+	service.cfgMu.Unlock()
 	service.syncWebTextDiscovery(&rebuilt)
 	waitFor(t, chanOf(started), "first round of the rebuilt loop")
 
@@ -388,4 +391,44 @@ func chanOf[T any](ch <-chan T) <-chan struct{} {
 		close(out)
 	}()
 	return out
+}
+
+func TestWebTextSyncFromStaleConfigFollowsLatestCommit(t *testing.T) {
+	stubWebTextHooks(t)
+	service, cfg := newDiscoveryTestService(t)
+	calls := make(chan struct{}, 8)
+	webTextRunDiscovery = func(context.Context, webimage.Credentials, string) error {
+		calls <- struct{}{}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := service.webText()
+	st.mu.Lock()
+	st.runCtx = ctx
+	st.mu.Unlock()
+
+	// Startup captured the enabled config, then a reload committed and synced
+	// a disabled one before the startup sync ran.
+	stale := cfg
+	disabled := *cfg
+	disabled.WebText.Enabled = false
+	service.cfgMu.Lock()
+	service.cfg = &disabled
+	service.cfgMu.Unlock()
+	service.syncWebTextDiscovery(&disabled)
+	service.syncWebTextDiscovery(stale)
+
+	st.mu.Lock()
+	running := st.discovery != nil
+	st.mu.Unlock()
+	if running {
+		service.stopWebTextDiscovery()
+		t.Fatal("a sync with a stale enabled config started discovery after the line was disabled")
+	}
+	select {
+	case <-calls:
+		t.Fatal("discovery called the upstream after the line was disabled")
+	default:
+	}
 }

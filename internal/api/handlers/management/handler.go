@@ -179,7 +179,7 @@ func (h *Handler) reloadSnapshotConfigLocked() configReloadSnapshot {
 // saveConfigAndSnapshotLocked saves h.cfg and returns a full runtime config snapshot.
 // Callers must hold h.mu.
 func (h *Handler) saveConfigAndSnapshotLocked(c *gin.Context) (configReloadSnapshot, bool) {
-	if errSave := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); errSave != nil {
+	if errSave := config.SaveConfigPreserveCommentsKeepWebText(h.configFilePath, h.cfg); errSave != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", errSave)})
 		return configReloadSnapshot{}, false
 	}
@@ -425,7 +425,7 @@ func (h *Handler) persistConfigLocked(c *gin.Context, cfg *config.Config) bool {
 func (h *Handler) persistConfigLockedWith(c *gin.Context, cfg *config.Config, extra gin.H, save func() error) bool {
 	if save == nil {
 		// Preserve comments when writing
-		save = func() error { return config.SaveConfigPreserveComments(h.configFilePath, cfg) }
+		save = func() error { return config.SaveConfigPreserveCommentsKeepWebText(h.configFilePath, cfg) }
 	}
 	if err := save(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})

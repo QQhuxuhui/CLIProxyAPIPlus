@@ -14,6 +14,19 @@ import (
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 func SaveConfigPreserveComments(configFile string, cfg *Config) error {
+	return saveConfigPreserveComments(configFile, cfg, false)
+}
+
+// SaveConfigPreserveCommentsKeepWebText is SaveConfigPreserveComments for
+// management saves of unrelated settings: the web-text block is owned by its
+// dedicated management API (ReplaceWebTextSubtree with a disk ETag), and such
+// a save may hold an older in-memory copy of it (for example after a late
+// watcher callback), so it keeps the web-text block on disk as is.
+func SaveConfigPreserveCommentsKeepWebText(configFile string, cfg *Config) error {
+	return saveConfigPreserveComments(configFile, cfg, true)
+}
+
+func saveConfigPreserveComments(configFile string, cfg *Config, keepWebText bool) error {
 	persistCfg := cfg
 	// Load original YAML as a node tree to preserve comments and ordering.
 	data, err := os.ReadFile(configFile)
@@ -48,11 +61,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 		return fmt.Errorf("expected generated root mapping node")
 	}
 
-	// The web-text block is owned by its dedicated management API
-	// (ReplaceWebTextSubtree with a disk ETag). A general save may hold an
-	// older in-memory copy of it (for example after a late watcher callback),
-	// so it never writes web-text and keeps the block on disk as is.
-	removeMapKey(generated.Content[0], "web-text")
+	if keepWebText {
+		removeMapKey(generated.Content[0], "web-text")
+	}
 
 	// Remove deprecated sections before merging back the sanitized config.
 	removeLegacyAuthBlock(original.Content[0])

@@ -512,6 +512,9 @@ func TestWebTextDiscoveryLoopRunsAndStopsOnReload(t *testing.T) {
 	// Disabling web-text by reload stops the loop.
 	disabled := webTextTestConfig("web-a")
 	disabled.WebText.Enabled = false
+	service.cfgMu.Lock()
+	service.cfg = disabled
+	service.cfgMu.Unlock()
 	service.applyWebTextConfig(disabled)
 	service.syncWebTextDiscovery(disabled)
 	if service.webText().discovery != nil {
@@ -524,6 +527,9 @@ func TestWebTextDiscoveryLoopRunsAndStopsOnReload(t *testing.T) {
 	}
 
 	// Re-enabling restarts it with an immediate attempt; shutdown stops it.
+	service.cfgMu.Lock()
+	service.cfg = cfg
+	service.cfgMu.Unlock()
 	service.applyWebTextConfig(cfg)
 	service.syncWebTextDiscovery(cfg)
 	expectAttempt()

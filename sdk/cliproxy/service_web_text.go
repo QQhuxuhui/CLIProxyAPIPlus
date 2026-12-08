@@ -64,6 +64,10 @@ type webTextState struct {
 	// after the newer one. Codex OAuth registry writes also hold it, so they
 	// always carry the alias set published at the moment of writing.
 	publishMu sync.Mutex
+	// syncMu serializes discovery loop start/stop decisions (startup and
+	// every config apply), so a decision made from an older config can never
+	// run after one made from a newer config.
+	syncMu sync.Mutex
 	// active and aliases are the last published activation and effective alias set.
 	active    bool
 	published bool
@@ -675,10 +679,18 @@ func (s *Service) startWebTextDiscovery(ctx context.Context) {
 	s.syncWebTextDiscovery(s.currentConfig())
 }
 
-// syncWebTextDiscovery starts, stops or restarts the discovery loop to match cfg.
+// syncWebTextDiscovery starts, stops or restarts the discovery loop to match
+// the latest committed config (cfg when it is still current).
 func (s *Service) syncWebTextDiscovery(cfg *config.Config) {
 	if s == nil {
 		return
+	}
+	s.webText().syncMu.Lock()
+	defer s.webText().syncMu.Unlock()
+	if latest := s.currentConfig(); latest != nil && !s.isCurrentConfig(cfg) {
+		// A newer config was committed after the caller captured cfg; its
+		// own sync may already have run, so follow it instead of cfg.
+		cfg = latest
 	}
 	active, _ := internalconfig.WebTextActive(cfg)
 	interval := time.Duration(0)

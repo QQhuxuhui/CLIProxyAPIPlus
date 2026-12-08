@@ -230,7 +230,7 @@ func TestReplaceWebTextSubtreeKeepsBlockScalarHashLines(t *testing.T) {
 	}
 }
 
-func TestSaveConfigPreserveCommentsKeepsDiskWebText(t *testing.T) {
+func TestSaveConfigPreserveCommentsKeepWebTextKeepsDisk(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	disk := "port: 1\nweb-text:\n  enabled: false\n  models: []\n"
 	if err := os.WriteFile(path, []byte(disk), 0o600); err != nil {
@@ -239,7 +239,7 @@ func TestSaveConfigPreserveCommentsKeepsDiskWebText(t *testing.T) {
 	// A stale in-memory copy still has web-text enabled with an alias.
 	stale := &Config{Port: 2}
 	stale.WebText = WebTextConfig{Enabled: true, Models: []WebTextModel{{Alias: "web-a", Candidates: []WebTextCandidate{{Model: "m"}}}}}
-	if err := SaveConfigPreserveComments(path, stale); err != nil {
+	if err := SaveConfigPreserveCommentsKeepWebText(path, stale); err != nil {
 		t.Fatal(err)
 	}
 	cfg, errLoad := LoadConfig(path)
@@ -251,5 +251,27 @@ func TestSaveConfigPreserveCommentsKeepsDiskWebText(t *testing.T) {
 	}
 	if cfg.WebText.Enabled || len(cfg.WebText.Models) != 0 {
 		t.Fatalf("general save rewrote web-text from a stale copy: %+v", cfg.WebText)
+	}
+}
+
+func TestSaveConfigPreserveCommentsWritesWebText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("port: 1\nweb-text:\n  enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, errLoad := LoadConfig(path)
+	if errLoad != nil {
+		t.Fatal(errLoad)
+	}
+	cfg.WebText.Enabled = false
+	if err := SaveConfigPreserveComments(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	again, errAgain := LoadConfig(path)
+	if errAgain != nil {
+		t.Fatal(errAgain)
+	}
+	if again.WebText.Enabled {
+		t.Fatal("public SaveConfigPreserveComments must keep writing web-text")
 	}
 }

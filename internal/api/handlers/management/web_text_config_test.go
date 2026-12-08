@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -254,6 +255,9 @@ func TestPutWebTextConfigWithoutControl(t *testing.T) {
 }
 
 func TestPutWebTextConfigRenameFallback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("config replace by rename is used only on Linux")
+	}
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	renames := 0
 	webTextRename = func(string, string) error {
