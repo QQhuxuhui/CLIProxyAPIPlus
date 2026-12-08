@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 
@@ -512,9 +513,11 @@ func (t *ToolSet) ParseCall(raw string, newCallID func() string) (*ToolCall, err
 		}
 		call.Input = input
 	default:
+		// arguments must be present and be a JSON object, or a string whose
+		// entire content is exactly one JSON object.
 		args, present := obj["arguments"]
 		if !present || args == nil {
-			args = map[string]any{}
+			return nil, invalidCall("arguments of %q are missing", name)
 		}
 		if s, isString := args.(string); isString {
 			inner := json.NewDecoder(strings.NewReader(s))
@@ -522,6 +525,9 @@ func (t *ToolSet) ParseCall(raw string, newCallID func() string) (*ToolCall, err
 			var parsed any
 			if errInner := inner.Decode(&parsed); errInner != nil {
 				return nil, invalidCall("arguments of %q are not an object", name)
+			}
+			if _, errTrailing := inner.Token(); errTrailing != io.EOF {
+				return nil, invalidCall("arguments of %q have trailing data", name)
 			}
 			args = parsed
 		}

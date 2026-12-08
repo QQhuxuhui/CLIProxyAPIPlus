@@ -1926,6 +1926,12 @@ func (r *ModelRegistry) CleanupExpiredQuotas() {
 //   - string: The model ID of the first available model, or empty string if none available
 //   - error: An error if no models are available
 func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, error) {
+	return r.GetFirstAvailableModelExcluding(handlerType, nil)
+}
+
+// GetFirstAvailableModelExcluding is GetFirstAvailableModel but skips every
+// model for which exclude returns true.
+func (r *ModelRegistry) GetFirstAvailableModelExcluding(handlerType string, exclude func(modelID string) bool) (string, error) {
 
 	// Get all available models for this handler type
 	models := r.GetAvailableModels(handlerType)
@@ -1947,6 +1953,9 @@ func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, erro
 	// Find the first model with available clients
 	for _, model := range models {
 		if modelID, ok := model["id"].(string); ok {
+			if exclude != nil && exclude(modelID) {
+				continue
+			}
 			if count := r.GetModelCount(modelID); count > 0 {
 				return modelID, nil
 			}

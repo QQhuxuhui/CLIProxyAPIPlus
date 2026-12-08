@@ -153,13 +153,13 @@ func responsesWebsocketPinnedAuthMatchesModel(auth *coreauth.Auth, modelName str
 func responsesWebsocketResolvedModelName(modelName string) string {
 	initialSuffix := thinking.ParseSuffix(modelName)
 	if initialSuffix.ModelName == "auto" {
-		resolvedBase := util.ResolveAutoModel(initialSuffix.ModelName)
+		resolvedBase := util.ResolveAutoModelExcluding(initialSuffix.ModelName, coreauth.IsCodexWebTextModel)
 		if initialSuffix.HasSuffix {
 			return fmt.Sprintf("%s(%s)", resolvedBase, initialSuffix.RawSuffix)
 		}
 		return resolvedBase
 	}
-	return util.ResolveAutoModel(modelName)
+	return util.ResolveAutoModelExcluding(modelName, coreauth.IsCodexWebTextModel)
 }
 
 func responsesWebsocketProviderSetForModel(resolvedModelName string) (map[string]struct{}, string) {

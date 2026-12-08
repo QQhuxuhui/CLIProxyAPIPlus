@@ -11,7 +11,9 @@ import (
 // inside code is kept. A fence is a run of >= 3 backticks or tildes at the
 // start of a line (after optional indentation; deeper indentation is accepted
 // so fences nested in list items are recognized). It closes only at the start
-// of a line with a run of the same character at least as long as the opener.
+// of a line with a run of the same character at least as long as the opener
+// that is followed only by spaces or tabs up to the end of the line; that
+// candidate is held until the line ends, so the decision is streaming-safe.
 // An inline code span opened by a run of N backticks closes only on a run of
 // exactly N backticks (CommonMark). Like a CommonMark code span it may continue
 // over single line breaks within a paragraph; a paragraph break (a blank or
@@ -28,6 +30,9 @@ type codeState struct {
 	inline int
 	// midLine is true once a non-indentation character was seen on the line.
 	midLine bool
+	// closing is true after a closing-fence candidate run on the current line;
+	// the fence closes at the end of the line unless other text follows.
+	closing bool
 }
 
 func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline > 0 }
@@ -39,6 +44,11 @@ func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
 func (c *codeState) run(ch byte, n int) {
 	atStart := !c.midLine
 	c.midLine = true
+	if c.closing {
+		// Text after a closing-fence candidate makes the line fence content.
+		c.closing = false
+		return
+	}
 	switch {
 	case c.fenceChar != 0:
 		if ch != c.fenceChar {
@@ -55,7 +65,7 @@ func (c *codeState) run(ch byte, n int) {
 			return
 		}
 		if atStart && n >= c.fenceLen {
-			c.fenceChar, c.fenceLen, c.openLine = 0, 0, false
+			c.closing = true
 		}
 	case atStart && n >= 3:
 		// A fence interrupts the paragraph, so an open inline span was unmatched.
@@ -74,12 +84,16 @@ func (c *codeState) run(ch byte, n int) {
 func (c *codeState) char(ch byte) {
 	if ch != ' ' && ch != '\t' && ch != '\r' {
 		c.midLine = true
+		c.closing = false
 	}
 }
 
 // newline ends a line. An inline code span continues over a soft line break
 // but ends at a blank (whitespace-only) line, which closes the paragraph.
 func (c *codeState) newline() {
+	if c.closing {
+		c.fenceChar, c.fenceLen, c.closing = 0, 0, false
+	}
 	if !c.midLine {
 		c.inline = 0
 	}

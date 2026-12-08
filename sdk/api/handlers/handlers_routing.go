@@ -164,7 +164,7 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 		if h != nil && h.AuthManager != nil && h.AuthManager.HomeEnabled() {
 			resolvedModelName = modelName
 		} else {
-			resolvedBase := util.ResolveAutoModel(initialSuffix.ModelName)
+			resolvedBase := util.ResolveAutoModelExcluding(initialSuffix.ModelName, IsWebTextModel)
 			if initialSuffix.HasSuffix {
 				resolvedModelName = fmt.Sprintf("%s(%s)", resolvedBase, initialSuffix.RawSuffix)
 			} else {
@@ -175,7 +175,7 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 		if h != nil && h.AuthManager != nil && h.AuthManager.HomeEnabled() {
 			resolvedModelName = modelName
 		} else {
-			resolvedModelName = util.ResolveAutoModel(modelName)
+			resolvedModelName = util.ResolveAutoModelExcluding(modelName, IsWebTextModel)
 		}
 	}
 

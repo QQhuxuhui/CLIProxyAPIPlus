@@ -579,3 +579,94 @@ func TestPipelineMultiLineInlineSpan(t *testing.T) {
 		})
 	}
 }
+
+func TestPipelineClosingFenceWithTrailingText(t *testing.T) {
+	call := "<tool_call>{\"name\":\"get\",\"arguments\":{\"k\":\"x\"}}</tool_call>"
+	cases := []struct {
+		name  string
+		text  string
+		calls int
+	}{
+		{"tilde info after closer", "Example:\n~~~text\n~~~yaml\n" + call + "\n~~~\ndone", 0},
+		{"tilde space then text", "Example:\n~~~\n~~~ yaml\n" + call + "\n~~~\ndone", 0},
+		{"backtick info after closer", "Example:\n```\n```js\n" + call + "\n```\ndone", 0},
+		{"closer with trailing spaces", "x\n~~~\ncode\n~~~  \t\n" + call, 1},
+		{"closer with CRLF", "x\r\n~~~\r\ncode\r\n~~~\r\n" + call, 1},
+		{"plain closer", "x\n```\ncode\n```\n" + call, 1},
+		{"closer at end of stream", "x\n~~~\n" + call + "\n~~~", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			feeds := map[string][]string{"one chunk": chunkRuns(tc.text)}
+			bytewise := make([]int, 0, len(tc.text))
+			for i := 1; i < len(tc.text); i++ {
+				bytewise = append(bytewise, i)
+			}
+			feeds["byte per chunk"] = chunkRuns(tc.text, bytewise...)
+			// Cut right after every fence run so the trailing text arrives later.
+			for i := 0; i+3 <= len(tc.text); i++ {
+				if r := tc.text[i : i+3]; r == "~~~" || r == "```" {
+					feeds[fmt.Sprintf("cut after run %d", i)] = chunkRuns(tc.text, i+3)
+				}
+			}
+			for mode, lines := range feeds {
+				res := run(reqFor(t, toolsAuto), nil, lines...)
+				if res.err != nil || len(res.calls()) != tc.calls {
+					t.Fatalf("%s: calls=%d want %d err=%v text=%q", mode, len(res.calls()), tc.calls, res.err, res.text())
+				}
+				if tc.calls == 0 && res.text() != tc.text {
+					t.Fatalf("%s: text=%q want %q", mode, res.text(), tc.text)
+				}
+			}
+		})
+	}
+}
+
+func TestPipelineFunctionArgumentsMustBeObject(t *testing.T) {
+	cases := []struct {
+		name  string
+		call  string
+		valid bool
+		args  string
+	}{
+		{"missing", `{"name":"f"}`, false, ""},
+		{"null", `{"name":"f","arguments":null}`, false, ""},
+		{"string with trailing text", `{"name":"f","arguments":"{} trailing"}`, false, ""},
+		{"string with two objects", `{"name":"f","arguments":"{\"a\":1} {}"}`, false, ""},
+		{"string null", `{"name":"f","arguments":"null"}`, false, ""},
+		{"object", `{"name":"f","arguments":{}}`, true, `{}`},
+		{"stringified object", `{"name":"f","arguments":" {\"a\":1}\n"}`, true, `{"a":1}`},
+	}
+	bodies := map[string]string{
+		"auto":     `{"input":"x","tools":[{"type":"function","name":"f","strict":false}]}`,
+		"required": `{"input":"x","tool_choice":"required","tools":[{"type":"function","name":"f","strict":false}]}`,
+	}
+	for _, tc := range cases {
+		for choice, body := range bodies {
+			t.Run(tc.name+"/"+choice, func(t *testing.T) {
+				text := "<tool_call>" + tc.call + "</tool_call>"
+				bytewise := make([]int, 0, len(text))
+				for i := 1; i < len(text); i++ {
+					bytewise = append(bytewise, i)
+				}
+				for mode, lines := range map[string][]string{"one chunk": chunkRuns(text), "byte per chunk": chunkRuns(text, bytewise...)} {
+					res := run(reqFor(t, body), nil, lines...)
+					switch {
+					case tc.valid:
+						if res.err != nil || len(res.calls()) != 1 || res.calls()[0].Arguments != tc.args {
+							t.Fatalf("%s: calls=%+v err=%v", mode, res.calls(), res.err)
+						}
+					case choice == "auto":
+						if res.err != nil || len(res.calls()) != 0 || res.text() != text || res.outcome.Counters.MalformedToolCall != 1 {
+							t.Fatalf("%s: text=%q calls=%d outcome=%+v err=%v", mode, res.text(), len(res.calls()), res.outcome, res.err)
+						}
+					default:
+						if code, _ := gatewayCode(res.err); code != CodeToolProtocolError || len(res.calls()) != 0 {
+							t.Fatalf("%s: err=%v calls=%d", mode, res.err, len(res.calls()))
+						}
+					}
+				}
+			})
+		}
+	}
+}

@@ -1212,3 +1212,72 @@ func TestMultiLineInlineExampleKeptNonStreamAndStream(t *testing.T) {
 		}
 	}
 }
+
+func TestClosingFenceWithTrailingTextKeptNonStreamAndStream(t *testing.T) {
+	call := `<tool_call>{"name":"get_weather","arguments":{"city":"Paris"}}</tool_call>`
+	text := "Example:\n~~~text\n~~~yaml\n" + call + "\n~~~\ndone"
+	cut := strings.Index(text, "~~~yaml") + 3
+	responses := `{"model":"gpt-6-web","input":"weather?","tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}`
+	bodies := map[string]string{
+		"one chunk":              sseBody(assistantMsg("m1", text, "gpt-6-t-mini")),
+		"trailing text in chunk": sseBody(assistantMsg("m1", "", "gpt-6-t-mini"), appendLine(text[:cut]), contLine(text[cut:])),
+	}
+	for mode, body := range bodies {
+		h := newHarness(t, webTextConfig(defaultCandidate()))
+		h.web.reply = func(int, string) fakeReply { return fakeReply{body: body} }
+		resp, err := h.execute(t, sdktranslator.FormatOpenAIResponse, responses)
+		if err != nil {
+			t.Fatalf("%s non-stream: %v", mode, err)
+		}
+		out := gjson.ParseBytes(resp.Payload)
+		if strings.Contains(string(resp.Payload), `"function_call"`) || out.Get("output.0.content.0.text").String() != text {
+			t.Fatalf("%s non-stream output %s", mode, resp.Payload)
+		}
+		streamText, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responses)
+		if err != nil {
+			t.Fatalf("%s stream: %v", mode, err)
+		}
+		var got strings.Builder
+		for _, p := range dataPayloads(streamText) {
+			if p.Get("type").String() == "response.output_text.delta" {
+				got.WriteString(p.Get("delta").String())
+			}
+		}
+		if strings.Contains(streamText, `"function_call"`) || got.String() != text {
+			t.Fatalf("%s stream text %q\n%s", mode, got.String(), streamText)
+		}
+	}
+}
+
+func TestFunctionArgumentsNotObjectKeptAsTextNonStreamAndStream(t *testing.T) {
+	responses := `{"model":"gpt-6-web","input":"weather?","tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]}`
+	for _, call := range []string{
+		`<tool_call>{"name":"get_weather"}</tool_call>`,
+		`<tool_call>{"name":"get_weather","arguments":null}</tool_call>`,
+		`<tool_call>{"name":"get_weather","arguments":"{} trailing"}</tool_call>`,
+	} {
+		text := "Answer: " + call
+		h := newHarness(t, webTextConfig(defaultCandidate()))
+		h.web.reply = func(int, string) fakeReply { return fakeReply{body: sseBody(assistantMsg("m1", text, "gpt-6-t-mini"))} }
+		resp, err := h.execute(t, sdktranslator.FormatOpenAIResponse, responses)
+		if err != nil {
+			t.Fatalf("%s non-stream: %v", call, err)
+		}
+		if strings.Contains(string(resp.Payload), `"function_call"`) || gjson.GetBytes(resp.Payload, "output.0.content.0.text").String() != text {
+			t.Fatalf("%s non-stream output %s", call, resp.Payload)
+		}
+		streamText, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responses)
+		if err != nil {
+			t.Fatalf("%s stream: %v", call, err)
+		}
+		var got strings.Builder
+		for _, p := range dataPayloads(streamText) {
+			if p.Get("type").String() == "response.output_text.delta" {
+				got.WriteString(p.Get("delta").String())
+			}
+		}
+		if strings.Contains(streamText, `"function_call"`) || got.String() != text {
+			t.Fatalf("%s stream text %q", call, got.String())
+		}
+	}
+}

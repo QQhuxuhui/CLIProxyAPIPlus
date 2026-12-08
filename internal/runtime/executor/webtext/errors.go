@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -78,23 +79,22 @@ func (e *GatewayError) Error() string {
 // downstream gateways treat them as account overload signals.
 var bannedMessageFragments = []string{"server_is_overloaded", "overloaded", "slow_down"}
 
+// bannedMessageRe matches the banned fragments case-insensitively on the
+// original string, so match offsets stay valid for any Unicode input.
+var bannedMessageRe = func() *regexp.Regexp {
+	quoted := make([]string, len(bannedMessageFragments))
+	for i, fragment := range bannedMessageFragments {
+		quoted[i] = regexp.QuoteMeta(fragment)
+	}
+	return regexp.MustCompile(`(?i)(?:` + strings.Join(quoted, "|") + `)`)
+}()
+
 func sanitizeErrorMessage(msg string) string {
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
 		return "web text request failed"
 	}
-	lower := strings.ToLower(msg)
-	for _, fragment := range bannedMessageFragments {
-		for {
-			idx := strings.Index(lower, fragment)
-			if idx < 0 {
-				break
-			}
-			msg = msg[:idx] + "unavailable" + msg[idx+len(fragment):]
-			lower = strings.ToLower(msg)
-		}
-	}
-	return msg
+	return bannedMessageRe.ReplaceAllLiteralString(msg, "unavailable")
 }
 
 func gatewayStatus(status int) int {

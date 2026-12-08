@@ -198,7 +198,15 @@ func aliasKey(name string) string {
 
 // gateNumber returns the number after "_gate_" (-1 when absent or not numeric).
 func gateNumber(slug string) int {
-	idx := strings.LastIndex(strings.ToLower(slug), "_gate_")
+	// Match on the original string: offsets from a lowered copy are invalid
+	// when lowercasing changes the byte length of a character.
+	idx := -1
+	for i := len(slug) - len("_gate_"); i >= 0; i-- {
+		if strings.EqualFold(slug[i:i+len("_gate_")], "_gate_") {
+			idx = i
+			break
+		}
+	}
 	if idx < 0 {
 		return -1
 	}

@@ -87,12 +87,18 @@ func GetProviderName(modelName string) []string {
 // Returns:
 //   - string: The resolved model name, or the original if not "auto" or resolution fails
 func ResolveAutoModel(modelName string) string {
+	return ResolveAutoModelExcluding(modelName, nil)
+}
+
+// ResolveAutoModelExcluding is ResolveAutoModel but never resolves "auto" to a
+// model for which exclude returns true.
+func ResolveAutoModelExcluding(modelName string, exclude func(modelID string) bool) string {
 	if modelName != "auto" {
 		return modelName
 	}
 
 	// Use empty string as handler type to get any available model
-	firstModel, err := registry.GetGlobalRegistry().GetFirstAvailableModel("")
+	firstModel, err := registry.GetGlobalRegistry().GetFirstAvailableModelExcluding("", exclude)
 	if err != nil {
 		log.Warnf("Failed to resolve 'auto' model: %v, falling back to original model name", err)
 		return modelName
