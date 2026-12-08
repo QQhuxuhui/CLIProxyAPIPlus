@@ -9,6 +9,20 @@ import (
 	"syscall"
 )
 
+// renameSafeFilesystems are local filesystems (statfs magic numbers) whose
+// access control the checks below compare completely: ext2/3/4, xfs, btrfs,
+// tmpfs and overlayfs.
+var renameSafeFilesystems = map[int64]bool{
+	0xEF53:     true,
+	0x58465342: true,
+	0x9123683E: true,
+	0x01021994: true,
+	0x794C7630: true,
+}
+
+// webTextStatfs reads the filesystem of path; tests replace it.
+var webTextStatfs = syscall.Statfs
+
 // matchConfigFileAccess gives the temp file the owner and group of target so
 // a rename keeps who can read the config (a setgid parent directory would
 // otherwise hand the new file its own group). A target with POSIX ACLs cannot
@@ -21,6 +35,16 @@ func matchConfigFileAccess(tmpName, target string) error {
 			return nil
 		}
 		return errStat
+	}
+	// Only filesystems whose access control is fully described by owner,
+	// group, mode, POSIX ACL and SELinux label may be replaced by rename;
+	// others (NFSv4 or SMB ACLs, ...) are rewritten in place.
+	var fsStat syscall.Statfs_t
+	if errStatfs := webTextStatfs(target, &fsStat); errStatfs != nil {
+		return fmt.Errorf("config filesystem type is unknown: %w", errStatfs)
+	}
+	if !renameSafeFilesystems[int64(fsStat.Type)] {
+		return fmt.Errorf("config filesystem type %#x keeps access control the checks cannot compare", fsStat.Type)
 	}
 	if size, errACL := syscall.Getxattr(target, "system.posix_acl_access", nil); errACL == nil && size > 0 {
 		return fmt.Errorf("config file has a POSIX ACL")

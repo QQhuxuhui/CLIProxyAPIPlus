@@ -87,3 +87,24 @@ func TestMatchConfigFileAccessRejectsDifferentSecurityLabel(t *testing.T) {
 		t.Fatalf("missing SELinux label must read as empty, got %q %v", label, err)
 	}
 }
+
+func TestMatchConfigFileAccessRejectsNetworkFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.yaml")
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.WriteFile(target, []byte("a"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := webTextStatfs
+	t.Cleanup(func() { webTextStatfs = prev })
+	webTextStatfs = func(_ string, buf *syscall.Statfs_t) error {
+		buf.Type = 0x6969 // NFS
+		return nil
+	}
+	if err := matchConfigFileAccess(tmp, target); err == nil {
+		t.Fatal("a config on NFS must be rewritten in place, not replaced")
+	}
+}
