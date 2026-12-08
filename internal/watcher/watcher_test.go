@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1861,4 +1862,54 @@ func TestConfigRenameReplaceKeepsWatching(t *testing.T) {
 		t.Fatalf("rewrite: %v", err)
 	}
 	waitFor(2)
+}
+
+func TestReloadConfigIfChangedReloadsWriteDuringReload(t *testing.T) {
+	tmpDir := t.TempDir()
+	authDir := filepath.Join(tmpDir, "auth")
+	if err := os.MkdirAll(authDir, 0o755); err != nil {
+		t.Fatalf("failed to create auth dir: %v", err)
+	}
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	writePort := func(port int) {
+		data := []byte("auth-dir: " + authDir + "\nport: " + strconv.Itoa(port) + "\n")
+		if err := os.WriteFile(configPath, data, 0o644); err != nil {
+			t.Fatalf("failed to write config: %v", err)
+		}
+	}
+	writePort(1001)
+
+	var mu sync.Mutex
+	var ports []int
+	w := &Watcher{configPath: configPath, authDir: authDir}
+	w.reloadCallback = func(cfg *config.Config) {
+		mu.Lock()
+		ports = append(ports, cfg.Port)
+		first := len(ports) == 1
+		mu.Unlock()
+		if first {
+			// A second writer saves a newer version while the first reload
+			// is still being applied.
+			writePort(1002)
+		}
+	}
+	w.reloadConfigIfChanged()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		last := 0
+		if len(ports) > 0 {
+			last = ports[len(ports)-1]
+		}
+		mu.Unlock()
+		if last == 1002 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("newer config written during reload was never applied; applied ports %v", ports)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	w.stopConfigReloadTimer()
 }

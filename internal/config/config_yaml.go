@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -1033,7 +1034,42 @@ func ReplaceWebTextSubtree(data []byte, wt WebTextConfig) ([]byte, error) {
 	if errClose := enc.Close(); errClose != nil {
 		return nil, errClose
 	}
-	return NormalizeCommentIndentation(buf.Bytes()), nil
+	// The output is not passed through NormalizeCommentIndentation: it rewrites
+	// lines inside block scalars that start with '#', changing string values.
+	out := buf.Bytes()
+	if errSame := sameOutsideWebText(data, out); errSame != nil {
+		return nil, errSame
+	}
+	return out, nil
+}
+
+// sameOutsideWebText verifies that every top-level key other than web-text
+// decodes to the same value in before and after, so a web-text save can never
+// change another config block.
+func sameOutsideWebText(before, after []byte) error {
+	decode := func(data []byte) (map[string]any, error) {
+		out := map[string]any{}
+		if len(bytes.TrimSpace(data)) == 0 {
+			return out, nil
+		}
+		if errUnmarshal := yaml.Unmarshal(data, &out); errUnmarshal != nil {
+			return nil, errUnmarshal
+		}
+		delete(out, "web-text")
+		return out, nil
+	}
+	b, errBefore := decode(before)
+	if errBefore != nil {
+		return fmt.Errorf("failed to parse config file: %w", errBefore)
+	}
+	a, errAfter := decode(after)
+	if errAfter != nil {
+		return fmt.Errorf("rewritten config does not parse: %w", errAfter)
+	}
+	if !reflect.DeepEqual(b, a) {
+		return fmt.Errorf("refusing to save: rewriting web-text would change other config blocks")
+	}
+	return nil
 }
 
 // webTextYAMLNode renders the known keys of wt as a YAML mapping node.

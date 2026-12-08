@@ -28,6 +28,8 @@ var (
 	webTextBootID           = webtext.BootID
 	// webTextRename replaces the config file with the written temp file.
 	webTextRename = os.Rename
+	// webTextTempWrite writes the temp config file body; tests replace it.
+	webTextTempWrite = func(f *os.File, data []byte) (int, error) { return f.Write(data) }
 )
 
 // GetWebTextModels reports the web text line state: activation, hidden-model
@@ -192,14 +194,21 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	if active, reason := config.WebTextActive(next); !active && next.WebText.Enabled {
 		inactiveReason = reason
 	}
-	if h.cfg != nil {
-		// The auth directory is resolved at runtime (home expansion, mirrored
-		// stores); keep the runtime value until the watcher reload replaces it.
-		next.AuthDir = h.cfg.AuthDir
+	// Only the web-text block of the in-memory config changes. Other blocks
+	// keep the current object: other management handlers mutate h.cfg before
+	// taking h.mu, so replacing the pointer would drop their pending edits; the
+	// file watcher reload brings any external edits of other blocks in.
+	target := h.cfg
+	if target == nil {
+		target = next
 	}
 	extra := gin.H{"etag": config.WebTextConfigETag(next.WebText), "inactive_reason": inactiveReason}
-	h.persistConfigLockedWith(c, next, extra, func() error {
-		return writeConfigFileAtomic(h.configFilePath, candidate)
+	h.persistConfigLockedWith(c, target, extra, func() error {
+		if errWrite := writeConfigFileAtomic(h.configFilePath, candidate); errWrite != nil {
+			return errWrite
+		}
+		target.WebText = next.WebText
+		return nil
 	})
 }
 
@@ -216,7 +225,7 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	if info, errStat := os.Stat(target); errStat == nil {
 		perm = info.Mode().Perm()
 	}
-	tmpName, errTemp := writeTempConfigFile(filepath.Dir(target), data, perm)
+	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data, perm)
 	if errTemp == nil {
 		errRename := webTextRename(tmpName, target)
 		if errRename == nil {
@@ -227,8 +236,13 @@ func writeConfigFileAtomic(path string, data []byte) error {
 			log.WithError(errRemove).Warn("management: failed to remove temporary config file")
 		}
 		log.WithError(errRename).Warn("management: config rename failed; rewriting the config file in place")
+	} else if created {
+		// The temp file could be created but not fully written (for example
+		// ENOSPC): an in-place rewrite would likely fail the same way after
+		// truncating the original, so keep the original untouched.
+		return fmt.Errorf("write temporary config file: %w", errTemp)
 	} else {
-		log.WithError(errTemp).Warn("management: temporary config file failed; rewriting the config file in place")
+		log.WithError(errTemp).Warn("management: temporary config file could not be created; rewriting the config file in place")
 	}
 	if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
 		return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
@@ -236,18 +250,18 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-func writeTempConfigFile(dir string, data []byte, perm os.FileMode) (string, error) {
+func writeTempConfigFile(dir string, data []byte, perm os.FileMode) (name string, created bool, err error) {
 	tmp, errCreate := os.CreateTemp(dir, ".config-web-text-*.tmp")
 	if errCreate != nil {
-		return "", errCreate
+		return "", false, errCreate
 	}
-	name := tmp.Name()
-	fail := func(err error) (string, error) {
+	name = tmp.Name()
+	fail := func(err error) (string, bool, error) {
 		_ = tmp.Close()
 		_ = os.Remove(name)
-		return "", err
+		return "", true, err
 	}
-	if _, errWrite := tmp.Write(data); errWrite != nil {
+	if _, errWrite := webTextTempWrite(tmp, data); errWrite != nil {
 		return fail(errWrite)
 	}
 	if errChmod := tmp.Chmod(perm); errChmod != nil {
@@ -258,9 +272,9 @@ func writeTempConfigFile(dir string, data []byte, perm os.FileMode) (string, err
 	}
 	if errClose := tmp.Close(); errClose != nil {
 		_ = os.Remove(name)
-		return "", errClose
+		return "", true, errClose
 	}
-	return name, nil
+	return name, true, nil
 }
 
 func writeConfigFileInPlace(path string, data []byte, perm os.FileMode) error {

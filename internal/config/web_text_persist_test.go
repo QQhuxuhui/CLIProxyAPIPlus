@@ -214,3 +214,18 @@ func TestLoadConfigBytesMatchesLoadConfig(t *testing.T) {
 		t.Fatalf("invalid config must fail both: file=%v bytes=%v", errFileBad, errBytesBad)
 	}
 }
+
+func TestReplaceWebTextSubtreeKeepsBlockScalarHashLines(t *testing.T) {
+	src := "port: 1\nnote: |-\n  Instructions\n  # Privacy\nweb-text:\n  enabled: false\n"
+	out, errReplace := ReplaceWebTextSubtree([]byte(src), WebTextConfig{Enabled: true, Models: []WebTextModel{}})
+	if errReplace != nil {
+		t.Fatal(errReplace)
+	}
+	var decoded map[string]any
+	if errUnmarshal := yaml.Unmarshal(out, &decoded); errUnmarshal != nil {
+		t.Fatal(errUnmarshal)
+	}
+	if decoded["note"] != "Instructions\n# Privacy" {
+		t.Fatalf("block scalar changed: %q", decoded["note"])
+	}
+}

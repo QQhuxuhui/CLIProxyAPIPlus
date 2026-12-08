@@ -336,3 +336,42 @@ func TestPostWebTextCandidateRestore(t *testing.T) {
 		}
 	}
 }
+
+func TestPutWebTextConfigTempWriteFailureKeepsOriginal(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	prevWrite := webTextTempWrite
+	t.Cleanup(func() { webTextTempWrite = prevWrite })
+	webTextTempWrite = func(*os.File, []byte) (int, error) { return 0, errors.New("no space left on device") }
+	before := env.disk(t)
+	etag, _ := env.get(t)
+	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if after := env.disk(t); after != before {
+		t.Fatalf("original config changed after temp write failure:\n%s", after)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(env.path))
+	if len(entries) != 1 {
+		t.Fatalf("temporary files left: %v", entries)
+	}
+}
+
+func TestPutWebTextConfigKeepsPendingInMemoryEdits(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	original := env.h.cfg
+	// Another management handler mutates h.cfg before taking h.mu and has not
+	// persisted yet; the web-text save must not drop that edit.
+	original.WebsocketAuth = true
+	etag, _ := env.get(t)
+	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if env.h.cfg != original || !env.h.cfg.WebsocketAuth {
+		t.Fatal("pending in-memory edit was dropped by the web-text save")
+	}
+	if !env.h.cfg.WebText.Enabled || len(env.h.cfg.WebText.Models) != 1 {
+		t.Fatalf("web-text not applied in memory: %+v", env.h.cfg.WebText)
+	}
+}

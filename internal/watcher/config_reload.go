@@ -71,16 +71,22 @@ func (w *Watcher) reloadConfigIfChanged() {
 	}
 	log.Infof("config file changed, reloading: %s", w.configPath)
 	if w.reloadConfig() {
-		finalHash := newHash
+		// Record the hash of the bytes this reload started from. When the file
+		// changed while reloading (a secret-key hash write-back, or another
+		// writer saving a newer version), the reload may not have applied the
+		// newest bytes, so schedule another reload instead of marking them as
+		// applied.
+		w.clientsMutex.Lock()
+		w.lastConfigHash = newHash
+		w.clientsMutex.Unlock()
 		if updatedData, errRead := os.ReadFile(w.configPath); errRead == nil && len(updatedData) > 0 {
 			sumUpdated := sha256.Sum256(updatedData)
-			finalHash = hex.EncodeToString(sumUpdated[:])
+			if hex.EncodeToString(sumUpdated[:]) != newHash {
+				w.scheduleConfigReload()
+			}
 		} else if errRead != nil {
 			log.WithError(errRead).Debug("failed to compute updated config hash after reload")
 		}
-		w.clientsMutex.Lock()
-		w.lastConfigHash = finalHash
-		w.clientsMutex.Unlock()
 		w.persistConfigAsync()
 	}
 }
