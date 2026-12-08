@@ -3,11 +3,13 @@ package management
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -368,10 +370,44 @@ func TestPutWebTextConfigKeepsPendingInMemoryEdits(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if env.h.cfg != original || !env.h.cfg.WebsocketAuth {
+	if !env.h.cfg.WebsocketAuth {
 		t.Fatal("pending in-memory edit was dropped by the web-text save")
+	}
+	if env.h.cfg == original || original.WebText.Enabled || len(original.WebText.Models) != 0 {
+		t.Fatal("the previous config object (possibly shared with a running apply) was mutated")
 	}
 	if !env.h.cfg.WebText.Enabled || len(env.h.cfg.WebText.Models) != 1 {
 		t.Fatalf("web-text not applied in memory: %+v", env.h.cfg.WebText)
+	}
+}
+
+func TestPutWebTextConfigCreateTempNoSpaceKeepsOriginal(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	prevCreate := webTextCreateTemp
+	t.Cleanup(func() { webTextCreateTemp = prevCreate })
+	webTextCreateTemp = func(string, string) (*os.File, error) { return nil, syscall.ENOSPC }
+	before := env.disk(t)
+	etag, _ := env.get(t)
+	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if after := env.disk(t); after != before {
+		t.Fatalf("original config changed after temp create failure:\n%s", after)
+	}
+}
+
+func TestPutWebTextConfigCreateTempPermissionFallsBack(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	prevCreate := webTextCreateTemp
+	t.Cleanup(func() { webTextCreateTemp = prevCreate })
+	webTextCreateTemp = func(string, string) (*os.File, error) { return nil, fs.ErrPermission }
+	etag, _ := env.get(t)
+	rec, body := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if after, _ := env.get(t); after != body["etag"] {
+		t.Fatalf("in-place write etag = %s, want %v", after, body["etag"])
 	}
 }

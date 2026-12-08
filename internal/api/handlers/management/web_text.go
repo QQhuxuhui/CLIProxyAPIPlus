@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -30,6 +32,8 @@ var (
 	webTextRename = os.Rename
 	// webTextTempWrite writes the temp config file body; tests replace it.
 	webTextTempWrite = func(f *os.File, data []byte) (int, error) { return f.Write(data) }
+	// webTextCreateTemp creates the temp config file; tests replace it.
+	webTextCreateTemp = os.CreateTemp
 )
 
 // GetWebTextModels reports the web text line state: activation, hidden-model
@@ -194,21 +198,21 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	if active, reason := config.WebTextActive(next); !active && next.WebText.Enabled {
 		inactiveReason = reason
 	}
-	// Only the web-text block of the in-memory config changes. Other blocks
-	// keep the current object: other management handlers mutate h.cfg before
-	// taking h.mu, so replacing the pointer would drop their pending edits; the
-	// file watcher reload brings any external edits of other blocks in.
-	target := h.cfg
-	if target == nil {
+	// Only the web-text block of the in-memory config changes, copy-on-write:
+	// the current object may be shared with a running config apply, so it is
+	// never mutated. The copy is taken under h.mu, after any edit another
+	// handler made to h.cfg before waiting for h.mu, so that edit is kept;
+	// external edits of other blocks arrive with the file watcher reload.
+	var target *config.Config
+	if h.cfg != nil {
+		target = h.cfg.CloneForRuntime()
+		target.WebText = next.WebText
+	} else {
 		target = next
 	}
 	extra := gin.H{"etag": config.WebTextConfigETag(next.WebText), "inactive_reason": inactiveReason}
 	h.persistConfigLockedWith(c, target, extra, func() error {
-		if errWrite := writeConfigFileAtomic(h.configFilePath, candidate); errWrite != nil {
-			return errWrite
-		}
-		target.WebText = next.WebText
-		return nil
+		return writeConfigFileAtomic(h.configFilePath, candidate)
 	})
 }
 
@@ -241,8 +245,14 @@ func writeConfigFileAtomic(path string, data []byte) error {
 		// ENOSPC): an in-place rewrite would likely fail the same way after
 		// truncating the original, so keep the original untouched.
 		return fmt.Errorf("write temporary config file: %w", errTemp)
-	} else {
+	} else if errors.Is(errTemp, fs.ErrPermission) || errors.Is(errTemp, syscall.EROFS) {
+		// The directory refuses new files (read-only directory around a
+		// writable file); rewriting the file itself is the only way to save.
 		log.WithError(errTemp).Warn("management: temporary config file could not be created; rewriting the config file in place")
+	} else {
+		// Out of space, quota and similar errors would hit the in-place write
+		// too, after it truncated the original: keep the original.
+		return fmt.Errorf("create temporary config file: %w", errTemp)
 	}
 	if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
 		return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
@@ -251,7 +261,7 @@ func writeConfigFileAtomic(path string, data []byte) error {
 }
 
 func writeTempConfigFile(dir string, data []byte, perm os.FileMode) (name string, created bool, err error) {
-	tmp, errCreate := os.CreateTemp(dir, ".config-web-text-*.tmp")
+	tmp, errCreate := webTextCreateTemp(dir, ".config-web-text-*.tmp")
 	if errCreate != nil {
 		return "", false, errCreate
 	}

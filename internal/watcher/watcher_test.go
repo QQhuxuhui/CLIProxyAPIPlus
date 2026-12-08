@@ -1913,3 +1913,43 @@ func TestReloadConfigIfChangedReloadsWriteDuringReload(t *testing.T) {
 	}
 	w.stopConfigReloadTimer()
 }
+
+func TestReloadConfigIfChangedRecordsAppliedBytes(t *testing.T) {
+	tmpDir := t.TempDir()
+	authDir := filepath.Join(tmpDir, "auth")
+	if err := os.MkdirAll(authDir, 0o755); err != nil {
+		t.Fatalf("failed to create auth dir: %v", err)
+	}
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	bytesFor := func(port int) []byte {
+		return []byte("auth-dir: " + authDir + "\nport: " + strconv.Itoa(port) + "\n")
+	}
+	if err := os.WriteFile(configPath, bytesFor(2001), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var ports []int
+	w := &Watcher{configPath: configPath, authDir: authDir}
+	w.reloadCallback = func(cfg *config.Config) {
+		mu.Lock()
+		ports = append(ports, cfg.Port)
+		mu.Unlock()
+	}
+	// The reload applies exactly the bytes it hashed: write A, apply, then
+	// B and back to A before the next check must end on A.
+	w.reloadConfigIfChanged()
+	if err := os.WriteFile(configPath, bytesFor(2002), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.reloadConfigIfChanged()
+	if err := os.WriteFile(configPath, bytesFor(2001), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.reloadConfigIfChanged()
+	w.stopConfigReloadTimer()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ports) == 0 || ports[len(ports)-1] != 2001 {
+		t.Fatalf("applied ports %v, want last 2001", ports)
+	}
+}

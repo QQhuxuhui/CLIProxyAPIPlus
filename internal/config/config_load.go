@@ -76,6 +76,24 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 // normalization and validation rules of LoadConfig (used by the config file
 // watcher), without touching the file system. A plaintext remote management
 // key is hashed in memory only.
+// LoadConfigData loads the config from data that was read from configFile,
+// with the same rules as LoadConfig (including the secret-key hash write-back
+// to configFile). Callers that hash the bytes they load use it so the hash
+// always describes the applied config.
+func LoadConfigData(configFile string, data []byte) (*Config, error) {
+	cfg, errDecode := decodeConfigYAML(data)
+	if errDecode != nil {
+		return nil, errDecode
+	}
+	errFinish := finishLoadedConfig(cfg, func(hashed string) {
+		_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+	})
+	if errFinish != nil {
+		return nil, errFinish
+	}
+	return cfg, nil
+}
+
 func LoadConfigBytes(data []byte) (*Config, error) {
 	cfg, errDecode := decodeConfigYAML(data)
 	if errDecode != nil {

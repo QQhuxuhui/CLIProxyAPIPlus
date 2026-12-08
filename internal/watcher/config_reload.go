@@ -70,7 +70,7 @@ func (w *Watcher) reloadConfigIfChanged() {
 		return
 	}
 	log.Infof("config file changed, reloading: %s", w.configPath)
-	if w.reloadConfig() {
+	if w.reloadConfigData(data) {
 		// Record the hash of the bytes this reload started from. When the file
 		// changed while reloading (a secret-key hash write-back, or another
 		// writer saving a newer version), the reload may not have applied the
@@ -92,10 +92,21 @@ func (w *Watcher) reloadConfigIfChanged() {
 }
 
 func (w *Watcher) reloadConfig() bool {
+	data, errRead := os.ReadFile(w.configPath)
+	if errRead != nil {
+		log.Errorf("failed to reload config: failed to read config file: %v", errRead)
+		return false
+	}
+	return w.reloadConfigData(data)
+}
+
+// reloadConfigData applies the config parsed from data, the exact bytes whose
+// hash the caller records.
+func (w *Watcher) reloadConfigData(data []byte) bool {
 	log.Debug("=========================== CONFIG RELOAD ============================")
 	log.Debugf("starting config reload from: %s", w.configPath)
 
-	newConfig, errLoadConfig := config.LoadConfig(w.configPath)
+	newConfig, errLoadConfig := config.LoadConfigData(w.configPath, data)
 	if errLoadConfig != nil {
 		log.Errorf("failed to reload config: %v", errLoadConfig)
 		return false
