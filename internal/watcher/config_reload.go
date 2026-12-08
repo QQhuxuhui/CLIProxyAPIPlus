@@ -49,6 +49,12 @@ func (w *Watcher) ReloadConfigIfChanged() {
 }
 
 func (w *Watcher) reloadConfigIfChanged() {
+	// Serialize the whole read -> dedup -> apply -> record sequence: the
+	// management save hook and the debounced file event can run it
+	// concurrently, and interleaved runs could record the newest hash while
+	// an older config is applied last.
+	w.configReloadRunMu.Lock()
+	defer w.configReloadRunMu.Unlock()
 	data, err := os.ReadFile(w.configPath)
 	if err != nil {
 		log.Errorf("failed to read config file for hash check: %v", err)

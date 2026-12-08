@@ -88,7 +88,6 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// Publish the web-text alias set before any model registration.
 	s.applyWebTextConfig(s.cfg)
-	webtext.SetControl(serviceWebTextControl{s: s})
 
 	s.registerPluginAuthParser()
 	if s.coreManager != nil && !homeEnabled {
@@ -220,6 +219,10 @@ func (s *Service) Run(ctx context.Context) error {
 			return fmt.Errorf("cliproxy: failed to start watcher: %w", errStart)
 		}
 		log.Info("file watcher started for config and auth directory changes")
+		// Register the management control only once the watcher runs: a
+		// web-text PUT accepted earlier would write the file before the
+		// watcher exists and its reload would be lost.
+		webtext.SetControl(serviceWebTextControl{s: s})
 		s.syncPluginModelRuntime(ctx)
 	}
 

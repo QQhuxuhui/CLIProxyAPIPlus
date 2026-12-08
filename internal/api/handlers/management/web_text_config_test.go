@@ -411,3 +411,34 @@ func TestPutWebTextConfigCreateTempPermissionFallsBack(t *testing.T) {
 		t.Fatalf("in-place write etag = %s, want %v", after, body["etag"])
 	}
 }
+
+func TestPutWebTextConfigAccessMismatchRewritesInPlace(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	prevAccess, prevRename := webTextMatchAccess, webTextRename
+	t.Cleanup(func() { webTextMatchAccess, webTextRename = prevAccess, prevRename })
+	webTextMatchAccess = func(string, string) error { return errors.New("config file has a POSIX ACL") }
+	webTextRename = func(string, string) error {
+		t.Fatal("rename must not be used when the owner/ACL cannot be kept")
+		return nil
+	}
+	before, errStat := os.Stat(env.path)
+	if errStat != nil {
+		t.Fatal(errStat)
+	}
+	etag, _ := env.get(t)
+	rec, body := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	after, _ := os.Stat(env.path)
+	if !os.SameFile(before, after) {
+		t.Fatal("config file was replaced instead of rewritten in place")
+	}
+	if got, _ := env.get(t); got != body["etag"] {
+		t.Fatalf("etag = %s, want %v", got, body["etag"])
+	}
+	entries, _ := os.ReadDir(filepath.Dir(env.path))
+	if len(entries) != 1 {
+		t.Fatalf("temporary files left: %v", entries)
+	}
+}

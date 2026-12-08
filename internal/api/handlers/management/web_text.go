@@ -34,6 +34,8 @@ var (
 	webTextTempWrite = func(f *os.File, data []byte) (int, error) { return f.Write(data) }
 	// webTextCreateTemp creates the temp config file; tests replace it.
 	webTextCreateTemp = os.CreateTemp
+	// webTextMatchAccess gives the temp file the target's owner and group.
+	webTextMatchAccess = matchConfigFileAccess
 )
 
 // GetWebTextModels reports the web text line state: activation, hidden-model
@@ -231,6 +233,16 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	}
 	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data, perm)
 	if errTemp == nil {
+		if errAccess := webTextMatchAccess(tmpName, target); errAccess != nil {
+			if errRemove := os.Remove(tmpName); errRemove != nil && !os.IsNotExist(errRemove) {
+				log.WithError(errRemove).Warn("management: failed to remove temporary config file")
+			}
+			log.WithError(errAccess).Warn("management: cannot keep config file owner/ACL on replace; rewriting the config file in place")
+			if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
+				return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
+			}
+			return nil
+		}
 		errRename := webTextRename(tmpName, target)
 		if errRename == nil {
 			syncDir(filepath.Dir(target))
