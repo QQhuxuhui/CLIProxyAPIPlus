@@ -13,7 +13,11 @@ import (
 // so fences nested in list items are recognized). It closes only at the start
 // of a line with a run of the same character at least as long as the opener.
 // An inline code span opened by a run of N backticks closes only on a run of
-// exactly N backticks (CommonMark). The state persists across streaming chunks.
+// exactly N backticks (CommonMark). Like a CommonMark code span it may continue
+// over single line breaks within a paragraph; a paragraph break (a blank or
+// whitespace-only line) ends it, so an unmatched backtick stays literal text
+// for later paragraphs, and a fence at line start interrupts it. The state
+// persists across streaming chunks.
 type codeState struct {
 	fenceChar byte // 0 = not in a fence
 	fenceLen  int
@@ -53,12 +57,14 @@ func (c *codeState) run(ch byte, n int) {
 		if atStart && n >= c.fenceLen {
 			c.fenceChar, c.fenceLen, c.openLine = 0, 0, false
 		}
+	case atStart && n >= 3:
+		// A fence interrupts the paragraph, so an open inline span was unmatched.
+		c.inline = 0
+		c.fenceChar, c.fenceLen, c.openLine = ch, n, ch == '`'
 	case c.inline > 0:
 		if ch == '`' && n == c.inline {
 			c.inline = 0
 		}
-	case atStart && n >= 3:
-		c.fenceChar, c.fenceLen, c.openLine = ch, n, ch == '`'
 	case ch == '`':
 		c.inline = n
 	}
@@ -66,13 +72,17 @@ func (c *codeState) run(ch byte, n int) {
 
 // char records one ordinary character for line-start tracking.
 func (c *codeState) char(ch byte) {
-	if ch != ' ' && ch != '\t' {
+	if ch != ' ' && ch != '\t' && ch != '\r' {
 		c.midLine = true
 	}
 }
 
+// newline ends a line. An inline code span continues over a soft line break
+// but ends at a blank (whitespace-only) line, which closes the paragraph.
 func (c *codeState) newline() {
-	c.inline = 0
+	if !c.midLine {
+		c.inline = 0
+	}
 	c.openLine = false
 	c.midLine = false
 }

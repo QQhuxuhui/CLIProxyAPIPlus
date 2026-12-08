@@ -151,7 +151,8 @@ func peekRequestBodyModel(req *http.Request) (model string, determined bool) {
 	if len(prefix) == 0 {
 		return "", true
 	}
-	payload := decodePeekedRequestBody(prefix, req.Header.Get("Content-Encoding"))
+	complete := int64(len(prefix)) < maxErrorOnlyCapturedRequestBodyBytes
+	payload, decodedComplete := decodePeekedRequestBody(prefix, req.Header.Get("Content-Encoding"))
 	if payload == nil {
 		return "", false
 	}
@@ -159,19 +160,22 @@ func peekRequestBodyModel(req *http.Request) (model string, determined bool) {
 	if model != "" {
 		return model, true
 	}
-	// A body that fit entirely inside the bound and has no model is not a web-text request.
-	return "", int64(len(prefix)) < maxErrorOnlyCapturedRequestBodyBytes
+	// A body whose decoded form was read completely and has no model is not a
+	// web-text request; a truncated raw or decoded body stays undetermined.
+	return "", complete && decodedComplete
 }
 
-// decodePeekedRequestBody decodes a possibly truncated body prefix. A truncated zstd
-// stream yields the bytes decoded so far; unsupported encodings yield nil.
-func decodePeekedRequestBody(prefix []byte, encoding string) []byte {
+// decodePeekedRequestBody decodes a possibly truncated body prefix. complete is false
+// when decoding stopped early (decompressed size cap, truncated or invalid stream), in
+// which case the bytes decoded so far are returned. Unsupported encodings yield nil.
+func decodePeekedRequestBody(prefix []byte, encoding string) (body []byte, complete bool) {
 	encoding = strings.TrimSpace(encoding)
 	if encoding == "" || strings.EqualFold(encoding, "identity") {
-		return prefix
+		return prefix, true
 	}
 	parts := strings.Split(encoding, ",")
-	body := prefix
+	body = prefix
+	complete = true
 	for i := len(parts) - 1; i >= 0; i-- {
 		switch strings.ToLower(strings.TrimSpace(parts[i])) {
 		case "", "identity":
@@ -179,16 +183,23 @@ func decodePeekedRequestBody(prefix []byte, encoding string) []byte {
 		case "zstd":
 			decoder, errNewReader := zstd.NewReader(bytes.NewReader(body))
 			if errNewReader != nil {
-				return nil
+				return nil, false
 			}
-			decoded, _ := io.ReadAll(io.LimitReader(decoder, maxErrorOnlyCapturedRequestBodyBytes))
+			decoded, errDecode := io.ReadAll(io.LimitReader(decoder, maxErrorOnlyCapturedRequestBodyBytes+1))
 			decoder.Close()
+			if errDecode != nil {
+				complete = false
+			}
+			if int64(len(decoded)) > maxErrorOnlyCapturedRequestBodyBytes {
+				decoded = decoded[:maxErrorOnlyCapturedRequestBodyBytes]
+				complete = false
+			}
 			body = decoded
 		default:
-			return nil
+			return nil, false
 		}
 	}
-	return body
+	return body, complete
 }
 
 type fileBodySourceFactory interface {

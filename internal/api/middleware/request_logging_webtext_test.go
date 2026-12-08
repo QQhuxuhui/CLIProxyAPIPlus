@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -68,10 +69,11 @@ func readErrorLogs(t *testing.T, dir string) [][]byte {
 }
 
 type webTextCase struct {
-	path    string
-	payload []byte
-	status  int
-	chunked bool
+	path     string
+	payload  []byte
+	status   int
+	chunked  bool
+	encoding string
 }
 
 func runWebTextRequest(t *testing.T, tc webTextCase) (logsDir string, tempPartsDuring int) {
@@ -98,6 +100,9 @@ func runWebTextRequest(t *testing.T, tc webTextCase) (logsDir string, tempPartsD
 
 	request := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.payload))
 	request.Header.Set("Content-Type", "application/json")
+	if tc.encoding != "" {
+		request.Header.Set("Content-Encoding", tc.encoding)
+	}
 	if tc.chunked {
 		request.ContentLength = -1
 	}
@@ -277,5 +282,59 @@ func TestPeekRequestBodyModelDetermination(t *testing.T) {
 		if errRead != nil || !bytes.Equal(body, tc.payload) {
 			t.Fatalf("%s: body not restored (err=%v)", tc.name, errRead)
 		}
+	}
+}
+
+func zstdCompress(t *testing.T, payload []byte) []byte {
+	t.Helper()
+	encoder, errEncoder := zstd.NewWriter(nil)
+	if errEncoder != nil {
+		t.Fatalf("zstd encoder: %v", errEncoder)
+	}
+	defer func() {
+		if errClose := encoder.Close(); errClose != nil {
+			t.Errorf("zstd encoder close: %v", errClose)
+		}
+	}()
+	return encoder.EncodeAll(payload, nil)
+}
+
+// A zstd body whose compressed size fits the peek bound but whose decompressed size
+// does not, with "model" after a long field, cannot be determined from the prefix.
+func TestRequestLoggingWebTextChunkedZstdModelLastStaysOffDisk(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	plain := largeModelLastPayload("web-a")
+	compressed := zstdCompress(t, plain)
+	if int64(len(compressed)) >= maxErrorOnlyCapturedRequestBodyBytes || int64(len(plain)) <= maxErrorOnlyCapturedRequestBodyBytes {
+		t.Fatalf("bad fixture: compressed=%d plain=%d", len(compressed), len(plain))
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(compressed))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Encoding", "zstd")
+	request.ContentLength = -1
+	if model, determined := peekRequestBodyModel(request); model != "" || determined {
+		t.Fatalf("peek = (%q, %v), want (\"\", false)", model, determined)
+	}
+
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/chat/completions", payload: compressed, status: 529, chunked: true, encoding: "zstd"})
+	if during != 0 {
+		t.Fatalf("%d temp part dirs during processing, want 0", during)
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 {
+		t.Fatalf("error logs = %d, want 1", len(logs))
+	}
+	if bytes.Contains(logs[0], []byte(webTextBodyMarker)) || bytes.Contains(logs[0], compressed[:64]) {
+		t.Fatal("error log contains the request body")
+	}
+
+	// A small complete zstd body without a model is still determined.
+	small := zstdCompress(t, []byte(`{"messages":[]}`))
+	request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(small))
+	request.Header.Set("Content-Encoding", "zstd")
+	request.ContentLength = -1
+	if model, determined := peekRequestBodyModel(request); model != "" || !determined {
+		t.Fatalf("small zstd peek = (%q, %v), want (\"\", true)", model, determined)
 	}
 }

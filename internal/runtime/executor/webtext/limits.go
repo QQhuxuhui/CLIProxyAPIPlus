@@ -15,10 +15,21 @@ var (
 	codecErr  error
 )
 
-// o200k returns the shared o200k_base codec.
+// o200k returns the shared o200k_base codec. The codec builds its reverse
+// vocabulary lazily and unsynchronized on the first Decode, so one Decode runs
+// inside the once before the codec is shared; later Decode calls only read.
 func o200k() (tokenizer.Codec, error) {
 	codecOnce.Do(func() {
-		codec, codecErr = tokenizer.Get(tokenizer.O200kBase)
+		enc, errGet := tokenizer.Get(tokenizer.O200kBase)
+		if errGet != nil {
+			codecErr = errGet
+			return
+		}
+		if _, errDecode := enc.Decode(nil); errDecode != nil {
+			codecErr = fmt.Errorf("webtext: tokenizer warm-up failed: %w", errDecode)
+			return
+		}
+		codec = enc
 	})
 	return codec, codecErr
 }

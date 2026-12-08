@@ -194,3 +194,26 @@ func TestParseConfigBytesWebTextExample(t *testing.T) {
 		t.Fatalf("gpt-6-web candidate = %+v", wt.Models[0].Candidates[0])
 	}
 }
+
+func TestWebTextNormalizeDropsAliasWithSlash(t *testing.T) {
+	c := WebTextConfig{
+		Models: []WebTextModel{
+			{Alias: "team/web-a", Candidates: []WebTextCandidate{{Model: "m1"}}},
+			{Alias: " /web-b", Candidates: []WebTextCandidate{{Model: "m2"}}},
+			{Alias: "web-c", Candidates: []WebTextCandidate{{Model: "m3"}}},
+		},
+	}
+	warnings := c.Normalize()
+	if len(c.Models) != 1 || c.Models[0].Alias != "web-c" {
+		t.Fatalf("Models = %#v, want only web-c", c.Models)
+	}
+	slashWarnings := 0
+	for _, warning := range warnings {
+		if strings.Contains(warning, "'/'") {
+			slashWarnings++
+		}
+	}
+	if slashWarnings != 2 {
+		t.Fatalf("warnings = %q, want 2 slash warnings", warnings)
+	}
+}

@@ -572,3 +572,49 @@ func TestWebTextAliasConflictsWithPrefixedPluginAPIKeyModels(t *testing.T) {
 		}
 	}
 }
+
+// Web aliases are accessed only by their plain base name, so an alias containing
+// '/' is dropped at config load and never registered or published, also not via an
+// account prefix that would strip "team/" and route to a different alias.
+func TestWebTextAliasWithSlashDroppedAndNotRegistered(t *testing.T) {
+	published := stubWebTextHooks(t)
+	cfg, errParse := internalconfig.ParseConfigBytes([]byte(`
+web-text:
+  enabled: true
+  models:
+    - alias: team/web-ok
+      candidates:
+        - model: gpt-6-t-mini
+    - alias: web-ok
+      candidates:
+        - model: gpt-6-t-mini
+`))
+	if errParse != nil {
+		t.Fatalf("ParseConfigBytes() error = %v", errParse)
+	}
+	service := &Service{cfg: cfg}
+	service.applyWebTextConfig(cfg)
+
+	if got := service.effectiveWebTextAliases(); len(got) != 1 || got[0] != "web-ok" {
+		t.Fatalf("effective aliases = %v, want [web-ok]", got)
+	}
+	published.mu.Lock()
+	aliases := append([]string(nil), published.aliases...)
+	published.mu.Unlock()
+	if len(aliases) != 1 || aliases[0] != "web-ok" {
+		t.Fatalf("published aliases = %v, want [web-ok]", aliases)
+	}
+	if coreauth.IsCodexWebTextModel("team/web-ok") {
+		t.Fatal("team/web-ok must not be a web-text model")
+	}
+
+	auth := codexOAuthTestAuth("wt-slash")
+	auth.Prefix = "team"
+	models := registerForTest(t, service, auth)
+	if _, ok := models["team/web-ok"]; ok {
+		t.Fatalf("team/web-ok must not be registered: %v", models)
+	}
+	if _, ok := models["web-ok"]; !ok {
+		t.Fatalf("web-ok must stay registered: %v", models)
+	}
+}

@@ -51,9 +51,10 @@ type WebTextConfig struct {
 	Models                   []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
 }
 
-// Normalize trims values, drops empty aliases and candidates, removes duplicate
-// aliases (first wins, case-insensitive) and repairs invalid limits. It returns
-// human-readable warnings describing every repair that changed a configured value.
+// Normalize trims values, drops empty aliases and candidates, drops aliases
+// containing '/', removes duplicate aliases (first wins, case-insensitive) and
+// repairs invalid limits. It returns human-readable warnings describing every
+// repair that changed a configured value.
 func (c *WebTextConfig) Normalize() []string {
 	if c == nil {
 		return nil
@@ -90,6 +91,12 @@ func (c *WebTextConfig) Normalize() []string {
 		alias := strings.TrimSpace(model.Alias)
 		if alias == "" {
 			warnings = append(warnings, fmt.Sprintf("web-text.models[%d] has an empty alias; dropped", i))
+			continue
+		}
+		if strings.Contains(alias, "/") {
+			// Web aliases are accessed only by their plain base name; a '/' would
+			// collide with provider/account prefix routing.
+			warnings = append(warnings, fmt.Sprintf("web-text.models[%d] alias %q contains '/'; dropped", i, alias))
 			continue
 		}
 		key := strings.ToLower(alias)

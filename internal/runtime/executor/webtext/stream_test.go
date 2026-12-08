@@ -519,3 +519,63 @@ func TestPipelineReplaceWithPrefixAppends(t *testing.T) {
 		t.Fatalf("text=%q err=%v", res.text(), res.err)
 	}
 }
+
+// chunkRuns feeds text as an SSE append followed by continuation chunks cut at
+// the given byte offsets.
+func chunkRuns(text string, cuts ...int) []string {
+	lines := []string{assistantMsg("m1", "", "")}
+	prev := 0
+	for _, cut := range append(cuts, len(text)) {
+		part := text[prev:cut]
+		if prev == 0 {
+			lines = append(lines, appendLine(part))
+		} else {
+			lines = append(lines, contLine(part))
+		}
+		prev = cut
+	}
+	return append(lines, `data: [DONE]`)
+}
+
+func TestPipelineMultiLineInlineSpan(t *testing.T) {
+	call := "<tool_call>{\"name\":\"get\",\"arguments\":{\"k\":\"x\"}}</tool_call>"
+	cases := []struct {
+		name  string
+		text  string
+		calls int
+	}{
+		{"span over soft breaks", "Example: `\n" + call + "\n` done", 0},
+		{"double span over soft break", "Use `` a\n" + call + " `` done", 0},
+		{"unmatched backtick then paragraph break", "It costs `5 dollars\n\n" + call, 1},
+		{"unmatched backtick then whitespace-only line", "It costs `5 dollars\n  \t\n" + call, 1},
+		{"unmatched backtick then CRLF paragraph break", "It costs `5 dollars\r\n\r\n" + call, 1},
+		{"fence interrupts open span", "a `b\n```\n" + call + "\n```\n", 0},
+		{"call after fence that interrupted span", "a `b\n```\nx\n```\n" + call, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			feeds := map[string][]string{"one chunk": chunkRuns(tc.text)}
+			// Cut exactly before and after every newline.
+			for i := 0; i < len(tc.text); i++ {
+				if tc.text[i] == '\n' && i > 0 {
+					feeds[fmt.Sprintf("cut before newline %d", i)] = chunkRuns(tc.text, i)
+					feeds[fmt.Sprintf("cut after newline %d", i)] = chunkRuns(tc.text, i+1)
+				}
+			}
+			bytewise := make([]int, 0, len(tc.text))
+			for i := 1; i < len(tc.text); i++ {
+				bytewise = append(bytewise, i)
+			}
+			feeds["byte per chunk"] = chunkRuns(tc.text, bytewise...)
+			for mode, lines := range feeds {
+				res := run(reqFor(t, toolsAuto), nil, lines...)
+				if res.err != nil || len(res.calls()) != tc.calls {
+					t.Fatalf("%s: calls=%d want %d err=%v text=%q", mode, len(res.calls()), tc.calls, res.err, res.text())
+				}
+				if tc.calls == 0 && res.text() != tc.text {
+					t.Fatalf("%s: text=%q want %q", mode, res.text(), tc.text)
+				}
+			}
+		})
+	}
+}
