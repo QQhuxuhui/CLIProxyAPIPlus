@@ -672,6 +672,86 @@ type uiCleaner struct {
 	lineTag     bool
 	// skip counts the open {#each} template loops whose body lines are dropped.
 	skip int
+	// svgDepth counts the open <svg> elements in prose. Inside an SVG every
+	// tag is kept: SVG element names (title, text, linearGradient, stop,
+	// filter...) overlap with UI component names or carry attributes, and a
+	// model answering with raw SVG outside a code fence must not lose them.
+	svgDepth int
+}
+
+// classify is classifyUITag, except that nothing inside an open <svg>
+// element is ever removed.
+func (u *uiCleaner) classify(tag string) uiTag {
+	if u.svgDepth > 0 {
+		return uiTag{}
+	}
+	return classifyUITag(tag, u.prev)
+}
+
+// svgTagAt reports whether buf[i:] starts an SVG tag: 1 for "<svg", -1 for
+// "</svg", 0 otherwise (case-insensitive, the name must end at a space,
+// '>' or '/'). hold is true when buf ends before that can be decided.
+func svgTagAt(buf string, i int, final bool) (kind int, hold bool) {
+	rest := buf[i:]
+	for _, cand := range [...]struct {
+		prefix string
+		kind   int
+	}{{"</svg", -1}, {"<svg", 1}} {
+		n := len(cand.prefix)
+		if len(rest) <= n {
+			if !final && strings.HasPrefix(cand.prefix, strings.ToLower(rest)) {
+				return 0, true
+			}
+			continue
+		}
+		if strings.EqualFold(rest[:n], cand.prefix) && strings.IndexByte(" \t\r\n>/", rest[n]) >= 0 {
+			return cand.kind, false
+		}
+	}
+	return 0, false
+}
+
+// svgTagStart reports whether buf[i:] starts an SVG tag; the indentation
+// phase then leaves it to the main scan.
+func svgTagStart(buf string, i int) bool {
+	kind, _ := svgTagAt(buf, i, true)
+	return kind != 0
+}
+
+// svgHold reports whether buf ends before an SVG tag at buf[i] can be told apart.
+func svgHold(buf string, i int, final bool) bool {
+	_, hold := svgTagAt(buf, i, final)
+	return hold
+}
+
+// svgSelfClosing reports whether the complete tag starting at buf[i] ends
+// with "/>" (an empty <svg/>, which opens nothing).
+func svgSelfClosing(buf string, i int) bool {
+	end := strings.IndexByte(buf[i:], '>')
+	return end > 0 && buf[i+end-1] == '/'
+}
+
+// enterSVG updates the open <svg> depth for an SVG tag at buf[i]. It returns
+// hold when buf ends before the tag can be classified, and handled when the
+// '<' belongs to SVG content and must be emitted unchanged.
+func (u *uiCleaner) enterSVG(buf string, i int, final bool) (handled, hold bool) {
+	kind, hold := svgTagAt(buf, i, final)
+	if hold {
+		return false, true
+	}
+	switch {
+	case kind == 1 && !svgSelfClosing(buf, i):
+		if strings.IndexByte(buf[i:], '>') < 0 && !final && len(buf)-i <= maxPendingTag {
+			// Wait for the end of the opening tag to tell <svg .../> apart.
+			return false, true
+		}
+		u.svgDepth++
+		return true, false
+	case kind == -1 && u.svgDepth > 0:
+		u.svgDepth--
+		return true, false
+	}
+	return u.svgDepth > 0, false
 }
 
 // settledOutsideCode reports whether a '<' at the current position is outside code.
@@ -845,14 +925,19 @@ func (u *uiCleaner) run(s string, final bool) string {
 					}
 					continue
 				}
-			case c == '<' && !u.leadInCode():
+			case c == '<' && !u.leadInCode() && u.svgDepth == 0 && svgHold(buf, i, final):
+				// Too few bytes to tell an SVG tag apart: wait, still in the
+				// indentation phase.
+				u.pending = buf[i:]
+				return out.String()
+			case c == '<' && !u.leadInCode() && u.svgDepth == 0 && !svgTagStart(buf, i):
 				end, hold := tagEnd(buf, i, final)
 				if end < 0 && hold {
 					u.pending = buf[i:]
 					return out.String()
 				}
 				if end >= 0 {
-					if t := classifyUITag(buf[i:end+1], u.prev); t.remove {
+					if t := u.classify(buf[i : end+1]); t.remove {
 						removed(t)
 						i = end + 1
 						continue
@@ -877,6 +962,16 @@ func (u *uiCleaner) run(s string, final bool) string {
 			u.lineContent, u.lineTag, u.lead = false, false, ""
 			i++
 		case c == '<' && u.settledOutsideCode():
+			// SVG content is emitted unchanged; an opening tag may span lines.
+			if handled, hold := u.enterSVG(buf, i, final); hold {
+				u.pending = buf[i:]
+				return out.String()
+			} else if handled {
+				u.code.char(c)
+				emit("<")
+				i++
+				continue
+			}
 			end, hold := tagEnd(buf, i, final)
 			if end < 0 {
 				if hold {
@@ -888,7 +983,7 @@ func (u *uiCleaner) run(s string, final bool) string {
 				i++
 				continue
 			}
-			if t := classifyUITag(buf[i:end+1], u.prev); t.remove {
+			if t := u.classify(buf[i : end+1]); t.remove {
 				removed(t)
 				i = end + 1
 				continue

@@ -1,0 +1,84 @@
+package webtext
+
+import (
+	"encoding/xml"
+	"strings"
+	"testing"
+)
+
+// rawSVGAnswer is a reply that writes an SVG directly in prose (no code
+// fence), with element names that collide with UI components (title, text)
+// or carry attributes (linearGradient, stop, filter).
+const rawSVGAnswer = "下面是一份完整的 SVG 动画：\n\n" +
+	"<svg xmlns=\"http://www.w3.org/2000/svg\"\n     width=\"100%\" height=\"100%\"\n     viewBox=\"0 0 100 100\">\n" +
+	`<title>鹈鹕马戏团</title>` + "\n" +
+	`<defs>` + "\n" +
+	`  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">` + "\n" +
+	`    <stop offset="0" stop-color="#123"/>` + "\n" +
+	`    <stop offset="1" stop-color="#456"/>` + "\n" +
+	`  </linearGradient>` + "\n" +
+	`  <filter id="glow"><feGaussianBlur stdDeviation="2"/></filter>` + "\n" +
+	`</defs>` + "\n" +
+	"\n" +
+	`<rect width="100" height="100" fill="url(#sky)"/>` + "\n" +
+	`<text x="10" y="20">Circus</text>` + "\n" +
+	`<g id="wheel"><circle cx="50" cy="50" r="10"/>` + "\n" +
+	`<animateTransform attributeName="transform" type="rotate" from="0 50 50" to="360 50 50" dur="1s" repeatCount="indefinite"/></g>` + "\n" +
+	`</svg>` + "\n\n" +
+	`保存为 .svg 即可。<badge color="info">提示</badge>`
+
+func TestUICleanKeepsRawSVG(t *testing.T) {
+	got, _ := cleanChunks(rawSVGAnswer)
+	start, end := strings.Index(got, "<svg"), strings.Index(got, "</svg>")
+	if start < 0 || end < 0 {
+		t.Fatalf("svg lost:\n%s", got)
+	}
+	svg := got[start : end+len("</svg>")]
+	wantSVG := rawSVGAnswer[strings.Index(rawSVGAnswer, "<svg") : strings.Index(rawSVGAnswer, "</svg>")+len("</svg>")]
+	if svg != wantSVG {
+		t.Fatalf("svg changed:\n got %q\nwant %q", svg, wantSVG)
+	}
+	if err := xml.Unmarshal([]byte(svg), new(struct{})); err != nil {
+		t.Fatalf("svg is not well-formed: %v", err)
+	}
+	// UI markup after the SVG is still cleaned.
+	if strings.Contains(got, "<badge") || !strings.HasSuffix(got, "保存为 .svg 即可。提示") {
+		t.Fatalf("UI tag after the svg not cleaned:\n%s", got)
+	}
+}
+
+func TestUICleanKeepsRawSVGStreamingSafe(t *testing.T) {
+	want, _ := cleanChunks(rawSVGAnswer)
+	for cut := 1; cut < len(rawSVGAnswer); cut++ {
+		if got, _ := cleanChunks(rawSVGAnswer[:cut], rawSVGAnswer[cut:]); got != want {
+			t.Fatalf("cut %d\n got %q\nwant %q", cut, got, want)
+		}
+	}
+	for _, size := range []int{1, 2, 3, 7} {
+		var chunks []string
+		for i := 0; i < len(rawSVGAnswer); i += size {
+			chunks = append(chunks, rawSVGAnswer[i:min(i+size, len(rawSVGAnswer))])
+		}
+		if got, _ := cleanChunks(chunks...); got != want {
+			t.Fatalf("size %d\n got %q\nwant %q", size, got, want)
+		}
+	}
+}
+
+func TestUICleanSVGNestingAndSelfClosing(t *testing.T) {
+	in := `<svg><svg x="1"><title>a</title></svg><text x="1">b</text></svg> <badge color="x">c</badge> <svg/> <badge color="x">d</badge>`
+	got, _ := cleanChunks(in)
+	want := `<svg><svg x="1"><title>a</title></svg><text x="1">b</text></svg> c <svg/> d`
+	if got != want {
+		t.Fatalf("\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestUICleanSVGInsideCodeFenceUnchanged(t *testing.T) {
+	in := "```svg\n<svg>\n<title>a</title>\n</svg>\n```\n<badge color=\"x\">b</badge>"
+	got, _ := cleanChunks(in)
+	want := "```svg\n<svg>\n<title>a</title>\n</svg>\n```\nb"
+	if got != want {
+		t.Fatalf("\n got %q\nwant %q", got, want)
+	}
+}
