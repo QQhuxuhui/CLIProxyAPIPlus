@@ -6,19 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webtext"
-	log "github.com/sirupsen/logrus"
 )
 
 // webTextSnapshot is the snapshot source; tests replace it.
@@ -29,18 +25,8 @@ var (
 	webTextCurrentControl   = webtext.CurrentControl
 	webTextRestoreCandidate = webtext.RestoreCandidate
 	webTextBootID           = webtext.BootID
-	// webTextRename replaces the config file with the written temp file.
-	webTextRename = os.Rename
-	// webTextTempWrite writes the temp config file body; tests replace it.
-	webTextTempWrite = func(f *os.File, data []byte) (int, error) { return f.Write(data) }
-	// webTextCreateTemp creates the temp config file; tests replace it.
-	webTextCreateTemp = os.CreateTemp
-	// webTextMatchAccess gives the temp file the target's owner and group.
-	webTextMatchAccess = matchConfigFileAccess
-	// webTextReplaceByRename selects the temp file + rename write path. Only
-	// Linux can verify that the temp file's owner, group and ACL match the
-	// config; other platforms rewrite the config file in place.
-	webTextReplaceByRename = runtime.GOOS == "linux"
+	// webTextWriteConfig writes the config file; tests replace it.
+	webTextWriteConfig = writeConfigFile
 )
 
 // GetWebTextModels reports the web text line state: activation, hidden-model
@@ -219,118 +205,29 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	}
 	extra := gin.H{"etag": config.WebTextConfigETag(next.WebText), "inactive_reason": inactiveReason}
 	h.persistConfigLockedWith(c, target, extra, func() error {
-		return writeConfigFileAtomic(h.configFilePath, candidate)
+		return webTextWriteConfig(h.configFilePath, candidate)
 	})
 }
 
-// writeConfigFileAtomic replaces path with data: a temp file in the same
-// directory is written, synced and renamed over path. When the temp file or
-// the rename fails (for example a single-file bind mount returning EBUSY or
-// EXDEV), it falls back to rewriting path in place with the full bytes.
-func writeConfigFileAtomic(path string, data []byte) error {
+// writeConfigFile rewrites the config file in place with data, the way the
+// other management saves do. data was generated and validated in memory
+// first, so only an I/O error during the write itself can leave the file
+// incomplete. Writing in place keeps the file's inode, owner, ACLs, labels
+// and mount (single-file bind mounts) untouched and never places a copy of
+// the config anywhere else.
+func writeConfigFile(path string, data []byte) error {
 	target := path
 	if resolved, errResolve := filepath.EvalSymlinks(path); errResolve == nil {
 		target = resolved
 	}
-	perm := os.FileMode(0o644)
+	perm := os.FileMode(0o600)
 	if info, errStat := os.Stat(target); errStat == nil {
 		perm = info.Mode().Perm()
-	}
-	if !webTextReplaceByRename {
-		// No temp copy at all: on this platform a new file could get wider
-		// access (inherited DACL) than the config, even briefly.
-		if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
-			return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
-		}
-		return nil
-	}
-	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data, func(name string) error {
-		// Checked on the still empty 0600 temp file, before any config byte
-		// is written: owner, group, ACL and SELinux label must match the
-		// target, otherwise the copy could be readable by more principals.
-		return webTextMatchAccess(name, target)
-	})
-	var accessErr *configAccessError
-	if errors.As(errTemp, &accessErr) {
-		log.WithError(accessErr.err).Warn("management: cannot keep config file owner/ACL/label on replace; rewriting the config file in place")
-		if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
-			return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
-		}
-		return nil
-	}
-	if errTemp == nil {
-		if errChmod := os.Chmod(tmpName, perm); errChmod != nil {
-			if errRemove := os.Remove(tmpName); errRemove != nil && !os.IsNotExist(errRemove) {
-				log.WithError(errRemove).Warn("management: failed to remove temporary config file")
-			}
-			return fmt.Errorf("set temporary config file permissions: %w", errChmod)
-		}
-		errRename := webTextRename(tmpName, target)
-		if errRename == nil {
-			syncDir(filepath.Dir(target))
-			return nil
-		}
-		if errRemove := os.Remove(tmpName); errRemove != nil && !os.IsNotExist(errRemove) {
-			log.WithError(errRemove).Warn("management: failed to remove temporary config file")
-		}
-		log.WithError(errRename).Warn("management: config rename failed; rewriting the config file in place")
-	} else if created {
-		// The temp file could be created but not fully written (for example
-		// ENOSPC): an in-place rewrite would likely fail the same way after
-		// truncating the original, so keep the original untouched.
-		return fmt.Errorf("write temporary config file: %w", errTemp)
-	} else if errors.Is(errTemp, fs.ErrPermission) || errors.Is(errTemp, syscall.EROFS) {
-		// The directory refuses new files (read-only directory around a
-		// writable file); rewriting the file itself is the only way to save.
-		log.WithError(errTemp).Warn("management: temporary config file could not be created; rewriting the config file in place")
-	} else {
-		// Out of space, quota and similar errors would hit the in-place write
-		// too, after it truncated the original: keep the original.
-		return fmt.Errorf("create temporary config file: %w", errTemp)
 	}
 	if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
 		return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
 	}
 	return nil
-}
-
-// configAccessError reports that a new file in the config directory cannot
-// get the config file's access control; nothing was written to it.
-type configAccessError struct{ err error }
-
-func (e *configAccessError) Error() string { return e.err.Error() }
-func (e *configAccessError) Unwrap() error { return e.err }
-
-// writeTempConfigFile creates an empty temp file in dir, runs check on it and
-// only then writes data. A check failure removes the empty file and returns a
-// *configAccessError.
-func writeTempConfigFile(dir string, data []byte, check func(name string) error) (name string, created bool, err error) {
-	tmp, errCreate := webTextCreateTemp(dir, ".config-web-text-*.tmp")
-	if errCreate != nil {
-		return "", false, errCreate
-	}
-	name = tmp.Name()
-	fail := func(err error) (string, bool, error) {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-		return "", true, err
-	}
-	if check != nil {
-		if errCheck := check(name); errCheck != nil {
-			return fail(&configAccessError{err: errCheck})
-		}
-	}
-	if _, errWrite := webTextTempWrite(tmp, data); errWrite != nil {
-		return fail(errWrite)
-	}
-	if errSync := tmp.Sync(); errSync != nil {
-		return fail(errSync)
-	}
-	if errClose := tmp.Close(); errClose != nil {
-		_ = os.Remove(name)
-		return "", true, errClose
-	}
-	return name, true, nil
 }
 
 func writeConfigFileInPlace(path string, data []byte, perm os.FileMode) error {
@@ -347,20 +244,6 @@ func writeConfigFileInPlace(path string, data []byte, perm os.FileMode) error {
 		return errSync
 	}
 	return f.Close()
-}
-
-// syncDir best-effort syncs a directory so a rename is durable.
-func syncDir(dir string) {
-	d, errOpen := os.Open(dir)
-	if errOpen != nil {
-		return
-	}
-	if errSync := d.Sync(); errSync != nil {
-		log.WithError(errSync).Debug("management: config directory sync failed")
-	}
-	if errClose := d.Close(); errClose != nil {
-		log.WithError(errClose).Debug("management: config directory close failed")
-	}
 }
 
 // PostWebTextDiscovery queues a manual hidden-model discovery round.

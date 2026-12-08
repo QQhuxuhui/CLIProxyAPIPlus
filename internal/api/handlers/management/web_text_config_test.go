@@ -3,13 +3,11 @@ package management
 import (
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -57,9 +55,9 @@ func newWebTextHandlerEnv(t *testing.T, disk string, control webtext.Control) *w
 	if errWrite := os.WriteFile(path, []byte(disk), 0o600); errWrite != nil {
 		t.Fatal(errWrite)
 	}
-	prevControl, prevRename := webTextCurrentControl, webTextRename
+	prevControl, prevWrite := webTextCurrentControl, webTextWriteConfig
 	webTextCurrentControl = func() webtext.Control { return control }
-	t.Cleanup(func() { webTextCurrentControl, webTextRename = prevControl, prevRename })
+	t.Cleanup(func() { webTextCurrentControl, webTextWriteConfig = prevControl, prevWrite })
 	return &webTextHandlerEnv{h: &Handler{cfg: &config.Config{AuthDir: "/runtime/auths"}, configFilePath: path}, path: path}
 }
 
@@ -253,28 +251,6 @@ func TestPutWebTextConfigWithoutControl(t *testing.T) {
 	}
 }
 
-func TestPutWebTextConfigRenameFallback(t *testing.T) {
-	forceRenameWritePath(t)
-	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	renames := 0
-	webTextRename = func(string, string) error {
-		renames++
-		return errors.New("device or resource busy")
-	}
-	etag, _ := env.get(t)
-	rec, body := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
-	if rec.Code != http.StatusOK || renames != 1 {
-		t.Fatalf("status = %d renames=%d body=%s", rec.Code, renames, rec.Body.String())
-	}
-	if after, _ := env.get(t); after != body["etag"] {
-		t.Fatalf("fallback write etag = %s, want %v", after, body["etag"])
-	}
-	entries, _ := os.ReadDir(filepath.Dir(env.path))
-	if len(entries) != 1 {
-		t.Fatalf("temporary files left: %v", entries)
-	}
-}
-
 func TestPostWebTextDiscovery(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	prev := webTextCurrentControl
@@ -340,27 +316,6 @@ func TestPostWebTextCandidateRestore(t *testing.T) {
 	}
 }
 
-func TestPutWebTextConfigTempWriteFailureKeepsOriginal(t *testing.T) {
-	forceRenameWritePath(t)
-	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	prevWrite := webTextTempWrite
-	t.Cleanup(func() { webTextTempWrite = prevWrite })
-	webTextTempWrite = func(*os.File, []byte) (int, error) { return 0, errors.New("no space left on device") }
-	before := env.disk(t)
-	etag, _ := env.get(t)
-	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if after := env.disk(t); after != before {
-		t.Fatalf("original config changed after temp write failure:\n%s", after)
-	}
-	entries, _ := os.ReadDir(filepath.Dir(env.path))
-	if len(entries) != 1 {
-		t.Fatalf("temporary files left: %v", entries)
-	}
-}
-
 func TestPutWebTextConfigKeepsPendingInMemoryEdits(t *testing.T) {
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
 	original := env.h.cfg
@@ -383,79 +338,10 @@ func TestPutWebTextConfigKeepsPendingInMemoryEdits(t *testing.T) {
 	}
 }
 
-func TestPutWebTextConfigCreateTempNoSpaceKeepsOriginal(t *testing.T) {
-	forceRenameWritePath(t)
+func TestPutWebTextConfigRewritesInPlace(t *testing.T) {
 	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	prevCreate := webTextCreateTemp
-	t.Cleanup(func() { webTextCreateTemp = prevCreate })
-	webTextCreateTemp = func(string, string) (*os.File, error) { return nil, syscall.ENOSPC }
-	before := env.disk(t)
-	etag, _ := env.get(t)
-	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if after := env.disk(t); after != before {
-		t.Fatalf("original config changed after temp create failure:\n%s", after)
-	}
-}
-
-func TestPutWebTextConfigCreateTempPermissionFallsBack(t *testing.T) {
-	forceRenameWritePath(t)
-	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	prevCreate := webTextCreateTemp
-	t.Cleanup(func() { webTextCreateTemp = prevCreate })
-	webTextCreateTemp = func(string, string) (*os.File, error) { return nil, fs.ErrPermission }
-	etag, _ := env.get(t)
-	rec, body := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if after, _ := env.get(t); after != body["etag"] {
-		t.Fatalf("in-place write etag = %s, want %v", after, body["etag"])
-	}
-}
-
-func TestPutWebTextConfigAccessMismatchRewritesInPlace(t *testing.T) {
-	forceRenameWritePath(t)
-	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	prevAccess, prevRename := webTextMatchAccess, webTextRename
-	t.Cleanup(func() { webTextMatchAccess, webTextRename = prevAccess, prevRename })
-	webTextMatchAccess = func(string, string) error { return errors.New("config file has a POSIX ACL") }
-	webTextRename = func(string, string) error {
-		t.Fatal("rename must not be used when the owner/ACL cannot be kept")
-		return nil
-	}
-	before, errStat := os.Stat(env.path)
-	if errStat != nil {
-		t.Fatal(errStat)
-	}
-	etag, _ := env.get(t)
-	rec, body := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	after, _ := os.Stat(env.path)
-	if !os.SameFile(before, after) {
-		t.Fatal("config file was replaced instead of rewritten in place")
-	}
-	if got, _ := env.get(t); got != body["etag"] {
-		t.Fatalf("etag = %s, want %v", got, body["etag"])
-	}
-	entries, _ := os.ReadDir(filepath.Dir(env.path))
-	if len(entries) != 1 {
-		t.Fatalf("temporary files left: %v", entries)
-	}
-}
-
-func TestPutWebTextConfigWithoutRenameNeverCreatesTemp(t *testing.T) {
-	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	prevReplace, prevCreate := webTextReplaceByRename, webTextCreateTemp
-	t.Cleanup(func() { webTextReplaceByRename, webTextCreateTemp = prevReplace, prevCreate })
-	webTextReplaceByRename = false
-	webTextCreateTemp = func(string, string) (*os.File, error) {
-		t.Fatal("no temporary config copy may be created when rename is not used")
-		return nil, errors.New("unreachable")
+	if err := os.Chmod(env.path, 0o640); err != nil {
+		t.Fatal(err)
 	}
 	before, _ := os.Stat(env.path)
 	etag, _ := env.get(t)
@@ -467,43 +353,28 @@ func TestPutWebTextConfigWithoutRenameNeverCreatesTemp(t *testing.T) {
 	if !os.SameFile(before, after) {
 		t.Fatal("config file was replaced instead of rewritten in place")
 	}
+	if after.Mode().Perm() != 0o640 {
+		t.Fatalf("perm = %v, want 0640", after.Mode().Perm())
+	}
 	if got, _ := env.get(t); got != body["etag"] {
 		t.Fatalf("etag = %s, want %v", got, body["etag"])
 	}
-}
-
-// forceRenameWritePath selects the temp file + rename write path with an
-// access check that always passes, so the tests run on every platform.
-func forceRenameWritePath(t *testing.T) {
-	t.Helper()
-	prevReplace, prevAccess := webTextReplaceByRename, webTextMatchAccess
-	t.Cleanup(func() { webTextReplaceByRename, webTextMatchAccess = prevReplace, prevAccess })
-	webTextReplaceByRename = true
-	webTextMatchAccess = func(string, string) error { return nil }
-}
-
-func TestPutWebTextConfigAccessCheckSeesEmptyTempFile(t *testing.T) {
-	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
-	forceRenameWritePath(t)
-	var sizes []int64
-	webTextMatchAccess = func(tmp, _ string) error {
-		info, errStat := os.Stat(tmp)
-		if errStat != nil {
-			return errStat
-		}
-		sizes = append(sizes, info.Size())
-		return errors.New("label differs")
-	}
-	etag, _ := env.get(t)
-	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if len(sizes) != 1 || sizes[0] != 0 {
-		t.Fatalf("temp file sizes at access check = %v, want [0]", sizes)
-	}
 	entries, _ := os.ReadDir(filepath.Dir(env.path))
 	if len(entries) != 1 {
-		t.Fatalf("temporary files left: %v", entries)
+		t.Fatalf("extra files written next to the config: %v", entries)
+	}
+}
+
+func TestPutWebTextConfigWriteFailureReports500(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	webTextWriteConfig = func(string, []byte) error { return errors.New("no space left on device") }
+	original := env.h.cfg
+	etag, _ := env.get(t)
+	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if env.h.cfg != original {
+		t.Fatal("in-memory config must not change when the write fails")
 	}
 }
