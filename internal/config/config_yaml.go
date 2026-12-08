@@ -48,6 +48,12 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 		return fmt.Errorf("expected generated root mapping node")
 	}
 
+	// The web-text block is owned by its dedicated management API
+	// (ReplaceWebTextSubtree with a disk ETag). A general save may hold an
+	// older in-memory copy of it (for example after a late watcher callback),
+	// so it never writes web-text and keeps the block on disk as is.
+	removeMapKey(generated.Content[0], "web-text")
+
 	// Remove deprecated sections before merging back the sanitized config.
 	removeLegacyAuthBlock(original.Content[0])
 	removeLegacyOpenAICompatAPIKeys(original.Content[0])

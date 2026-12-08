@@ -25,6 +25,11 @@ func matchConfigFileAccess(tmpName, target string) error {
 	if size, errACL := syscall.Getxattr(target, "system.posix_acl_access", nil); errACL == nil && size > 0 {
 		return fmt.Errorf("config file has a POSIX ACL")
 	}
+	// The temp file may inherit a default ACL of the directory that grants
+	// other principals access; such a file must not become the config.
+	if size, errACL := syscall.Getxattr(tmpName, "system.posix_acl_access", nil); errACL == nil && size > 0 {
+		return fmt.Errorf("temporary config file inherited a POSIX ACL")
+	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fmt.Errorf("config file owner is unavailable")
@@ -39,6 +44,5 @@ func matchConfigFileAccess(tmpName, target string) error {
 	if errChown := os.Chown(tmpName, int(st.Uid), int(st.Gid)); errChown != nil {
 		return fmt.Errorf("keep config file owner: %w", errChown)
 	}
-	// chown may clear set-id bits; re-apply the permission bits.
-	return os.Chmod(tmpName, info.Mode().Perm())
+	return nil
 }

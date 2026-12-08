@@ -229,3 +229,27 @@ func TestReplaceWebTextSubtreeKeepsBlockScalarHashLines(t *testing.T) {
 		t.Fatalf("block scalar changed: %q", decoded["note"])
 	}
 }
+
+func TestSaveConfigPreserveCommentsKeepsDiskWebText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	disk := "port: 1\nweb-text:\n  enabled: false\n  models: []\n"
+	if err := os.WriteFile(path, []byte(disk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A stale in-memory copy still has web-text enabled with an alias.
+	stale := &Config{Port: 2}
+	stale.WebText = WebTextConfig{Enabled: true, Models: []WebTextModel{{Alias: "web-a", Candidates: []WebTextCandidate{{Model: "m"}}}}}
+	if err := SaveConfigPreserveComments(path, stale); err != nil {
+		t.Fatal(err)
+	}
+	cfg, errLoad := LoadConfig(path)
+	if errLoad != nil {
+		t.Fatal(errLoad)
+	}
+	if cfg.Port != 2 {
+		t.Fatalf("port = %d, want 2", cfg.Port)
+	}
+	if cfg.WebText.Enabled || len(cfg.WebText.Models) != 0 {
+		t.Fatalf("general save rewrote web-text from a stale copy: %+v", cfg.WebText)
+	}
+}

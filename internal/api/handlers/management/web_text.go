@@ -231,9 +231,15 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	if info, errStat := os.Stat(target); errStat == nil {
 		perm = info.Mode().Perm()
 	}
-	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data, perm)
+	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data)
 	if errTemp == nil {
-		if errAccess := webTextMatchAccess(tmpName, target); errAccess != nil {
+		// The temp file stays 0600 until its owner, group and ACL are known to
+		// match the target; only then does it get the target's permission bits.
+		errAccess := webTextMatchAccess(tmpName, target)
+		if errAccess == nil {
+			errAccess = os.Chmod(tmpName, perm)
+		}
+		if errAccess != nil {
 			if errRemove := os.Remove(tmpName); errRemove != nil && !os.IsNotExist(errRemove) {
 				log.WithError(errRemove).Warn("management: failed to remove temporary config file")
 			}
@@ -272,7 +278,7 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-func writeTempConfigFile(dir string, data []byte, perm os.FileMode) (name string, created bool, err error) {
+func writeTempConfigFile(dir string, data []byte) (name string, created bool, err error) {
 	tmp, errCreate := webTextCreateTemp(dir, ".config-web-text-*.tmp")
 	if errCreate != nil {
 		return "", false, errCreate
@@ -285,9 +291,6 @@ func writeTempConfigFile(dir string, data []byte, perm os.FileMode) (name string
 	}
 	if _, errWrite := webTextTempWrite(tmp, data); errWrite != nil {
 		return fail(errWrite)
-	}
-	if errChmod := tmp.Chmod(perm); errChmod != nil {
-		return fail(errChmod)
 	}
 	if errSync := tmp.Sync(); errSync != nil {
 		return fail(errSync)
