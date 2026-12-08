@@ -974,3 +974,182 @@ test('pool view turns the probe share into a rate and a round time', () => {
     assert.equal(plan.text, '比例需在 1% 到 10% 之间');
   }
 });
+
+vm.runInContext(logicBlock('WEB_TEXT_LOGIC'), context);
+const wtl = context.WebTextLogic;
+const wtConfig = () => wtl.normalizeConfig({
+  enabled: true, 'error-status': 529, 'discovery-interval': '30m', 'max-concurrency-per-account': 2,
+  models: [{ alias: 'gpt-web', candidates: [{ model: 'gpt-5-2', 'thinking-effort': true }, { model: '*_gate_*', 'max-chars': -1 }] }],
+});
+
+test('web text snapshot normalization covers status, candidates, dropped aliases and discovery', () => {
+  const snap = plain(wtl.normalizeSnapshot({
+    enabled: false, disabled_reason: 'web-text.enabled is false', last_attempt_at: '0001-01-01T00:00:00Z', last_success_at: '2026-12-08T10:00:00Z',
+    discovery_stale: true, last_error: 'boom', boot_id: 'b1', applied_config_etag: 'e1',
+    catalog: [{ slug: 'gpt-5-2', last_seen_at: '2026-12-08T10:00:00Z' }],
+    aliases: [{ alias: 'gpt-web', candidates: [
+      { model: 'gpt-5-2', available: true, consecutive_failures: 1, context_limit_tokens: 22000, max_chars: 118000 },
+      { model: 'x_gate_12', expanded_from: '*_gate_*', available: false, disabled_reason: 'not_found', next_probe_at: '2026-12-08T11:00:00Z' },
+      { model: '*_gate_9*', disabled_reason: 'not_discovered' },
+    ] }],
+    dropped_aliases: [{ alias: 'dup', reason: 'conflicts with oauth alias' }],
+    discovery: { loop_running: true, state: 'running', current_round: 8, latest_round: 8, recent: [{ round: 7, outcome: 'succeeded', finished_at: '2026-12-08T10:00:00Z' }] },
+    counters: { requests: 5, empty_response: 1 },
+  }));
+  assert.equal(snap.enabled, false);
+  assert.equal(snap.lastAttemptAt, '');
+  assert.equal(snap.lastSuccessAt, '2026-12-08T10:00:00Z');
+  assert.equal(snap.stale, true);
+  assert.equal(snap.bootId, 'b1');
+  assert.equal(snap.appliedEtag, 'e1');
+  const [ok, off, nd] = snap.aliases[0].candidates;
+  assert.equal(snap.aliases[0].usable, 1);
+  assert.deepEqual([ok.available, ok.restorable, ok.order], [true, false, 1]);
+  assert.deepEqual([off.available, off.restorable, off.expandedFrom, off.nextProbeAt], [false, true, '*_gate_*', '2026-12-08T11:00:00Z']);
+  assert.deepEqual([nd.notDiscovered, nd.restorable, nd.available], [true, false, false]);
+  assert.equal(wtl.candidateState(off).label, '停用：上游不存在');
+  assert.equal(wtl.candidateState(nd).tone, 'off');
+  assert.deepEqual(snap.dropped, [{ alias: 'dup', reason: 'conflicts with oauth alias' }]);
+  assert.deepEqual(snap.discovery, { loopRunning: true, state: 'running', currentRound: 8, latestRound: 8, recent: [{ round: 7, outcome: 'succeeded', finishedAt: '2026-12-08T10:00:00Z' }] });
+  assert.equal(wtl.discoveryText(snap.discovery), '执行中 · 第 8 轮');
+  const empty = plain(wtl.normalizeSnapshot(null));
+  assert.deepEqual([empty.aliases, empty.catalog, empty.dropped, empty.discovery.recent], [[], [], [], []]);
+});
+
+test('web text counters list every field with a Chinese label and keep unknown ones', () => {
+  const rows = plain(wtl.counterRows({ requests: 3, model_unknown: 2, future_counter: 4 }));
+  assert.equal(rows.length, 13);
+  assert.deepEqual(rows.slice(0, 2).map((r) => [r.key, r.label, r.value]), [['requests', '请求总数', 3], ['empty_response', '空回复', 0]]);
+  for (const key of ['requests', 'empty_response', 'builtin_only', 'context_length_exceeded', 'unsupported_history', 'tool_protocol_error',
+    'candidate_unavailable', 'malformed_tool_call', 'extra_tool_call_dropped', 'builtin_tool_calls', 'model_mismatch', 'model_unknown']) {
+    const row = rows.find((r) => r.key === key);
+    assert.ok(row && /[一-龥]/.test(row.label), key + ' needs a Chinese label');
+  }
+  assert.deepEqual(rows[12], { key: 'future_counter', label: 'future_counter', value: 4 });
+});
+
+test('web text draft is a deep copy and dirty compares the payload, not the raw input text', () => {
+  const base = wtConfig();
+  assert.deepEqual(plain(base.models[0].candidates[1]), { model: '*_gate_*', 'thinking-effort': false, 'context-limit-tokens': 0, 'max-chars': -1 });
+  const draft = wtl.cloneDraft(base);
+  draft.models[0].candidates[0].model = 'changed';
+  assert.equal(base.models[0].candidates[0].model, 'gpt-5-2');
+  assert.equal(wtl.isDirty(draft, base), true);
+  const same = wtl.cloneDraft(base);
+  same['error-status'] = wtl.parseIntField(' 529 ');
+  same.models[0].alias = ' gpt-web ';
+  assert.equal(wtl.isDirty(same, base), false);
+  same.enabled = false;
+  assert.equal(wtl.isDirty(same, base), true);
+  assert.equal(wtl.isDirty(null, base), false);
+  assert.deepEqual(plain(wtl.toPayload(base)), {
+    enabled: true, 'error-status': 529, 'discovery-interval': '30m', 'max-concurrency-per-account': 2,
+    models: [{ alias: 'gpt-web', candidates: [{ model: 'gpt-5-2', 'thinking-effort': true }, { model: '*_gate_*', 'max-chars': -1 }] }],
+  });
+  assert.deepEqual(plain(wtl.toPayload(wtl.normalizeConfig({ enabled: false }))).models, []);
+  assert.equal(wtl.normalizeConfig({})['error-status'], 529);
+});
+
+test('web text adds a catalog slug as the last candidate or as a new alias without touching the input draft', () => {
+  const draft = wtConfig();
+  const added = wtl.addSlugToAlias(draft, 0, 'gpt-6');
+  assert.equal(added.ok, true);
+  assert.deepEqual(plain(added.draft.models[0].candidates.map((c) => c.model)), ['gpt-5-2', '*_gate_*', 'gpt-6']);
+  assert.equal(draft.models[0].candidates.length, 2);
+  const dup = wtl.addSlugToAlias(added.draft, 0, 'GPT-6');
+  assert.equal(dup.ok, false);
+  assert.match(dup.message, /已在别名 gpt-web/);
+  assert.equal(wtl.addSlugToAlias(draft, 5, 'x').ok, false);
+  const created = wtl.newAliasFromSlug(draft, 'gpt-6');
+  assert.equal(created.ok, true);
+  assert.deepEqual(plain(created.draft.models[1]), { alias: 'gpt-6', candidates: [{ model: 'gpt-6', 'thinking-effort': false, 'context-limit-tokens': 0, 'max-chars': 0 }] });
+  assert.equal(draft.models.length, 1);
+  assert.equal(wtl.newAliasFromSlug(draft, 'GPT-WEB').ok, false);
+  assert.deepEqual(plain(wtl.aliasesWithModel(added.draft, 'gpt-6')), ['gpt-web']);
+  const list = ['a', 'b', 'c'];
+  assert.equal(wtl.moveItem(list, 0, -1), false);
+  assert.equal(wtl.moveItem(list, 2, 1), false);
+  assert.equal(wtl.moveItem(list, 1, -1), true);
+  assert.deepEqual(list, ['b', 'a', 'c']);
+});
+
+test('web text local validation mirrors the backend rules', () => {
+  assert.deepEqual(plain(wtl.validateDraft(wtConfig())), []);
+  const d = wtConfig();
+  d['error-status'] = 302;
+  d['discovery-interval'] = '30s';
+  d['max-concurrency-per-account'] = -1;
+  d.models.push({ alias: 'GPT-WEB', candidates: [{ model: ' ', 'context-limit-tokens': -5, 'max-chars': -2 }] });
+  d.models.push({ alias: 'a/b', candidates: [] });
+  d.models.push({ alias: 'x(high)', candidates: [{ model: 'm', 'context-limit-tokens': '1.5', 'max-chars': 0 }] });
+  d.models.push({ alias: '', candidates: [{ model: 'm' }] });
+  const problems = plain(wtl.validateDraft(d)).join('\n');
+  for (const want of ['错误状态码', '不能小于 1m', '单号并发', '别名 GPT-WEB：与其他别名重复', '候选 1：模型不能为空', '候选 1：上下文上限', '候选 1：字数上限',
+    '别名 a/b：名称不能包含 /', '别名 a/b：至少需要一个候选', '别名 x(high)：名称不能带思考后缀', '第 5 个别名：名称不能为空']) {
+    assert.ok(problems.includes(want), 'missing problem ' + want + '\n' + problems);
+  }
+  const blank = wtConfig();
+  blank['error-status'] = wtl.parseIntField('');
+  blank['discovery-interval'] = '';
+  blank['max-concurrency-per-account'] = wtl.parseIntField('');
+  assert.deepEqual(plain(wtl.validateDraft(blank)), []);
+  blank['discovery-interval'] = 'soon';
+  assert.match(wtl.validateDraft(blank)[0], /格式不正确/);
+  assert.equal(wtl.parseDuration('1h30m'), 5400000);
+  assert.equal(wtl.parseDuration('1.5h'), 5400000);
+  assert.equal(wtl.parseDuration('30'), null);
+  assert.equal(wtl.parseIntField('abc'), 'abc');
+  assert.equal(wtl.parseIntField('-1'), -1);
+});
+
+test('web text discovery wait ends on done, cancelled, expired and restarted', () => {
+  const snap = (over) => ({ bootId: 'b1', discovery: Object.assign({ loopRunning: true, state: 'idle', currentRound: 0, latestRound: 8, recent: [] }, over) });
+  const wait = { round: 8, bootId: 'b1' };
+  assert.equal(wtl.discoveryWait(wait, snap({ state: 'queued', currentRound: 8 })).status, 'pending');
+  // A snapshot taken before the round was allocated keeps waiting.
+  assert.equal(wtl.discoveryWait(wait, snap({ latestRound: 7 })).status, 'pending');
+  const done = plain(wtl.discoveryWait(wait, snap({ recent: [{ round: 8, outcome: 'no_auth', finishedAt: 't' }] })));
+  assert.deepEqual(done, { status: 'done', outcome: 'no_auth', finishedAt: 't' });
+  assert.equal(wtl.discoveryWaitText(wait, done), '第 8 轮发现结束：无可用账号');
+  const cancelled = wtl.discoveryWait(wait, snap({ recent: [{ round: 8, outcome: 'cancelled' }] }));
+  assert.equal(wtl.discoveryWaitText(wait, cancelled), '第 8 轮已取消（配置变化）');
+  const expired = wtl.discoveryWait(wait, snap({ currentRound: 30, latestRound: 30, recent: [{ round: 29, outcome: 'succeeded' }] }));
+  assert.equal(expired.status, 'expired');
+  assert.equal(wtl.discoveryWaitText(wait, expired), '第 8 轮结果已过期');
+  const restarted = wtl.discoveryWait(wait, { bootId: 'b2', discovery: snap({ recent: [{ round: 8, outcome: 'succeeded' }] }).discovery });
+  assert.equal(restarted.status, 'restarted');
+  assert.equal(wtl.discoveryWaitText(wait, restarted), '服务已重启，原轮次结果不可用');
+});
+
+test('web text apply wait confirms the saved etag or times out after 30 seconds', () => {
+  const wait = { etag: 'new', startedAt: 1000 };
+  assert.equal(wtl.applyWait(wait, 'old', 2000), 'pending');
+  assert.equal(wtl.applyWait(wait, '', 2000), 'pending');
+  assert.equal(wtl.applyWait(wait, 'new', 99999), 'applied');
+  assert.equal(wtl.applyWait(wait, 'old', 31000), 'timeout');
+});
+
+test('web text config responses never overwrite a dirty or saving draft and stale reads are dropped', () => {
+  assert.equal(wtl.configResponseAction(1, 2, false, false, false), 'drop');
+  assert.equal(wtl.configResponseAction(1, 2, false, false, true), 'drop');
+  assert.equal(wtl.configResponseAction(2, 2, true, false, false), 'keep');
+  assert.equal(wtl.configResponseAction(2, 2, false, true, false), 'keep');
+  assert.equal(wtl.configResponseAction(2, 2, false, false, false), 'replace');
+  assert.equal(wtl.configResponseAction(2, 2, true, false, true), 'replace');
+});
+
+test('web text confirms enabling and disabling, and classifies save and restore failures', () => {
+  assert.equal(wtl.enabledConfirm(true, true), '');
+  assert.equal(wtl.enabledConfirm(true, false), '该实例所有 web 别名请求将不再走 Web 线');
+  assert.equal(wtl.enabledConfirm(false, true), 'web 别名将开始占用 codex 账号的 Web 额度并启动发现');
+  const conflict = plain(wtl.saveError(412, { error: 'web-text config was changed', etag: 'x' }));
+  assert.equal(conflict.conflict, true);
+  assert.match(conflict.message, /配置已被他人修改/);
+  const bad = plain(wtl.saveError(400, { error: 'invalid web-text config', problems: ['alias X: conflicts'] }));
+  assert.deepEqual(bad.problems, ['alias X: conflicts']);
+  assert.equal(wtl.saveError(503, {}).conflict, false);
+  assert.equal(wtl.restoreResult(200, {}), 'ok');
+  assert.equal(wtl.restoreResult(404, { code: 'candidate_not_found' }), 'changed');
+  assert.equal(wtl.restoreResult(404, {}), 'error');
+  assert.equal(wtl.restoreResult(401, {}), 'auth');
+});

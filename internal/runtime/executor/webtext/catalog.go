@@ -529,6 +529,13 @@ type StatusSnapshot struct {
 	Catalog        []CatalogStatus  `json:"catalog"`
 	Aliases        []AliasStatus    `json:"aliases"`
 	Counters       CountersSnapshot `json:"counters"`
+	// BootID is random per process; a change means the service restarted.
+	BootID string `json:"boot_id"`
+	// AppliedConfigETag is the etag of the web-text config whose application
+	// completed ("" before the first full apply).
+	AppliedConfigETag string         `json:"applied_config_etag"`
+	DroppedAliases    []DroppedAlias `json:"dropped_aliases"`
+	Discovery         DiscoveryState `json:"discovery"`
 }
 
 // CatalogStatus is one discovered slug.
@@ -639,6 +646,7 @@ func Snapshot() StatusSnapshot {
 		ModelMismatch:         counters.modelMismatch.Load(),
 		ModelUnknown:          counters.modelUnknown.Load(),
 	}
+	fillControlSnapshot(&snap)
 	return snap
 }
 

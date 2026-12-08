@@ -1803,3 +1803,62 @@ func TestScheduleProcessEventsStopsOnContextDone(t *testing.T) {
 func hexString(data []byte) string {
 	return strings.ToLower(fmt.Sprintf("%x", data))
 }
+
+func TestConfigRenameReplaceKeepsWatching(t *testing.T) {
+	tmpDir := t.TempDir()
+	authDir := filepath.Join(tmpDir, "auth")
+	if err := os.MkdirAll(authDir, 0o755); err != nil {
+		t.Fatalf("failed to create auth dir: %v", err)
+	}
+	configPath := filepath.Join(tmpDir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("auth-dir: "+authDir+"\n"), 0o644); err != nil {
+		t.Fatalf("failed to write config file: %v", err)
+	}
+	fsw, errNew := fsnotify.NewWatcher()
+	if errNew != nil {
+		t.Fatalf("new watcher: %v", errNew)
+	}
+	defer func() { _ = fsw.Close() }()
+	if errAdd := fsw.Add(configPath); errAdd != nil {
+		t.Fatalf("add watch: %v", errAdd)
+	}
+	var reloads int32
+	w := &Watcher{
+		watcher:        fsw,
+		authDir:        authDir,
+		configPath:     configPath,
+		lastAuthHashes: make(map[string]string),
+		reloadCallback: func(*config.Config) { atomic.AddInt32(&reloads, 1) },
+	}
+	w.SetConfig(&config.Config{AuthDir: authDir})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.processEvents(ctx)
+
+	waitFor := func(want int32) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for atomic.LoadInt32(&reloads) < want {
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %d reloads, got %d", want, atomic.LoadInt32(&reloads))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	// Atomic replace: write a temp file and rename it over the config.
+	tmp := filepath.Join(tmpDir, ".config.yaml.tmp")
+	if err := os.WriteFile(tmp, []byte("auth-dir: "+authDir+"\ndebug: true\n"), 0o644); err != nil {
+		t.Fatalf("write temp: %v", err)
+	}
+	if err := os.Rename(tmp, configPath); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	waitFor(1)
+
+	// A later in-place edit must still be observed.
+	if err := os.WriteFile(configPath, []byte("auth-dir: "+authDir+"\ndebug: false\n"), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	waitFor(2)
+}

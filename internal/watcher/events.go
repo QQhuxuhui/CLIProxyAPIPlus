@@ -73,6 +73,12 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 	isConfigEvent := normalizedName == normalizedConfigPath && event.Op&configOps != 0
 	authOps := fsnotify.Create | fsnotify.Write | fsnotify.Remove | fsnotify.Rename
 	isAuthJSON := filepath.Dir(normalizedName) == normalizedAuthDir && strings.HasSuffix(normalizedName, ".json") && event.Op&authOps != 0
+	// A rename-replace or delete of the config file drops the inotify watch on
+	// the old inode; re-add the watch once the path exists again.
+	if normalizedName == normalizedConfigPath && event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+		go w.rewatchConfig()
+	}
+
 	if !isConfigEvent && !isAuthJSON {
 		// Ignore unrelated files (e.g., cookie snapshots *.cookie) and other noise.
 		return
@@ -126,6 +132,32 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 		log.Infof("auth file changed (%s): %s, processing incrementally", event.Op.String(), filepath.Base(event.Name))
 		w.addOrUpdateClientLocked(event.Name)
 	}
+}
+
+// configRewatchAttempts bounds how long rewatchConfig waits for a replaced
+// config file to reappear (attempts x replaceCheckDelay).
+const configRewatchAttempts = 40
+
+// rewatchConfig re-adds the config file watch after it was removed or replaced
+// (atomic rename writers, editors that save via rename) and schedules a reload,
+// so later edits keep hot-reloading.
+func (w *Watcher) rewatchConfig() {
+	if w == nil || w.watcher == nil {
+		return
+	}
+	for attempt := 0; attempt < configRewatchAttempts; attempt++ {
+		if _, errStat := os.Stat(w.configPath); errStat == nil {
+			if errAdd := w.watcher.Add(w.configPath); errAdd != nil {
+				log.Warnf("failed to re-watch config file %s: %v", w.configPath, errAdd)
+				return
+			}
+			log.Debugf("re-watching config file after replace: %s", w.configPath)
+			w.scheduleConfigReload()
+			return
+		}
+		time.Sleep(replaceCheckDelay)
+	}
+	log.Warnf("config file %s disappeared; config hot reload stops until it is restored and the service restarts", w.configPath)
 }
 
 // observeAuthFile invalidates in-flight scans even if hash or content deduplication

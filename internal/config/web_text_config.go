@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -206,4 +209,53 @@ func (cfg *Config) NormalizeWebTextConfig() []string {
 		log.Warn(warning)
 	}
 	return warnings
+}
+
+// webTextConfigDocument is the JSON shape of a WebTextConfig in the management
+// API and in the etag input: every global field is explicit and models is
+// always an array.
+type webTextConfigDocument struct {
+	Enabled                  bool           `json:"enabled"`
+	ErrorStatus              int            `json:"error-status"`
+	DiscoveryInterval        string         `json:"discovery-interval"`
+	MaxConcurrencyPerAccount int            `json:"max-concurrency-per-account"`
+	Models                   []WebTextModel `json:"models"`
+}
+
+// NormalizedWebTextConfig returns a normalized copy of wt (defaults filled)
+// with a non-nil Models slice. wt itself is not modified.
+func NormalizedWebTextConfig(wt WebTextConfig) WebTextConfig {
+	out := wt
+	out.Models = append([]WebTextModel(nil), wt.Models...)
+	out.Normalize()
+	if out.Models == nil {
+		out.Models = []WebTextModel{}
+	}
+	return out
+}
+
+// WebTextConfigJSON returns the canonical JSON of the normalized copy of wt.
+// models is always an array ("[]" when empty).
+func WebTextConfigJSON(wt WebTextConfig) []byte {
+	n := NormalizedWebTextConfig(wt)
+	data, errMarshal := json.Marshal(webTextConfigDocument{
+		Enabled:                  n.Enabled,
+		ErrorStatus:              n.ErrorStatus,
+		DiscoveryInterval:        n.DiscoveryInterval,
+		MaxConcurrencyPerAccount: n.MaxConcurrencyPerAccount,
+		Models:                   n.Models,
+	})
+	if errMarshal != nil {
+		// The document holds only strings, numbers and booleans.
+		return []byte("{}")
+	}
+	return data
+}
+
+// WebTextConfigETag returns the version tag of wt: the first 16 bytes of the
+// SHA-256 of its canonical JSON, hex encoded. The management API and the
+// service use it to compare the saved and the applied web-text config.
+func WebTextConfigETag(wt WebTextConfig) string {
+	sum := sha256.Sum256(WebTextConfigJSON(wt))
+	return hex.EncodeToString(sum[:16])
 }

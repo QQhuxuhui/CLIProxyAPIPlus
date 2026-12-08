@@ -944,3 +944,116 @@ func replacePluginConfigsSubtree(dstRoot, srcRoot *yaml.Node) {
 		)
 	}
 }
+
+// webTextKnownKeys are the web-text keys this version writes; ReplaceWebTextSubtree
+// replaces exactly these and keeps any other key of the block.
+var webTextKnownKeys = []string{"enabled", "error-status", "discovery-interval", "max-concurrency-per-account", "models"}
+
+// ParseWebTextSubtree decodes only the web-text block of a config file payload
+// and returns its normalized copy (defaults filled, models never nil). Empty
+// data yields the default web-text config.
+func ParseWebTextSubtree(data []byte) (WebTextConfig, error) {
+	var doc struct {
+		WebText WebTextConfig `yaml:"web-text"`
+	}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if errUnmarshal := yaml.Unmarshal(data, &doc); errUnmarshal != nil {
+			return WebTextConfig{}, fmt.Errorf("failed to parse config file: %w", errUnmarshal)
+		}
+	}
+	return NormalizedWebTextConfig(doc.WebText), nil
+}
+
+// ReplaceWebTextSubtree returns data with the known keys of its web-text block
+// replaced by wt. Unknown keys of the block, every other top-level block and
+// all comments outside the replaced values are kept; the block is appended
+// when absent. models is written as "[]" when empty. The output is encoded
+// like SaveConfigPreserveComments. It neither reads nor writes files.
+func ReplaceWebTextSubtree(data []byte, wt WebTextConfig) ([]byte, error) {
+	var root yaml.Node
+	if len(bytes.TrimSpace(data)) > 0 {
+		if errUnmarshal := yaml.Unmarshal(data, &root); errUnmarshal != nil {
+			return nil, fmt.Errorf("failed to parse config file: %w", errUnmarshal)
+		}
+	}
+	if root.Kind == 0 {
+		root = yaml.Node{Kind: yaml.DocumentNode}
+	}
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 0 {
+		root.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+	}
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 || root.Content[0] == nil {
+		return nil, fmt.Errorf("invalid yaml document structure")
+	}
+	top := root.Content[0]
+	if top.Kind == yaml.ScalarNode && top.Tag == "!!null" {
+		top.Kind = yaml.MappingNode
+		top.Tag = "!!map"
+		top.Value = ""
+	}
+	if top.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("expected root mapping node")
+	}
+
+	generated, errGenerate := webTextYAMLNode(wt)
+	if errGenerate != nil {
+		return nil, errGenerate
+	}
+
+	idx := findMapKeyIndex(top, "web-text")
+	if idx < 0 {
+		top.Content = append(top.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "web-text"}, generated)
+	} else {
+		block := top.Content[idx+1]
+		if block.Kind != yaml.MappingNode {
+			top.Content[idx+1] = generated
+		} else {
+			for _, key := range webTextKnownKeys {
+				genIdx := findMapKeyIndex(generated, key)
+				dstIdx := findMapKeyIndex(block, key)
+				switch {
+				case genIdx < 0 && dstIdx >= 0:
+					removeMapKey(block, key)
+				case genIdx >= 0 && dstIdx >= 0:
+					block.Content[dstIdx+1] = generated.Content[genIdx+1]
+				case genIdx >= 0:
+					block.Content = append(block.Content, generated.Content[genIdx], generated.Content[genIdx+1])
+				}
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if errEncode := enc.Encode(&root); errEncode != nil {
+		_ = enc.Close()
+		return nil, errEncode
+	}
+	if errClose := enc.Close(); errClose != nil {
+		return nil, errClose
+	}
+	return NormalizeCommentIndentation(buf.Bytes()), nil
+}
+
+// webTextYAMLNode renders the known keys of wt as a YAML mapping node.
+func webTextYAMLNode(wt WebTextConfig) (*yaml.Node, error) {
+	rendered, errMarshal := yaml.Marshal(wt)
+	if errMarshal != nil {
+		return nil, errMarshal
+	}
+	var doc yaml.Node
+	if errUnmarshal := yaml.Unmarshal(rendered, &doc); errUnmarshal != nil {
+		return nil, errUnmarshal
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0] == nil || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("invalid generated web-text yaml structure")
+	}
+	node := doc.Content[0]
+	if findMapKeyIndex(node, "models") < 0 {
+		node.Content = append(node.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "models"},
+			&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle})
+	}
+	return node, nil
+}

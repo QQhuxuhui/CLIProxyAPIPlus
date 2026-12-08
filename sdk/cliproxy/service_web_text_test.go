@@ -17,9 +17,13 @@ import (
 )
 
 type webTextPublished struct {
-	mu      sync.Mutex
-	aliases []string
-	reason  string
+	mu        sync.Mutex
+	aliases   []string
+	reason    string
+	dropped   map[string]string
+	discovery webtext.DiscoveryState
+	etag      string
+	etags     []string
 }
 
 // stubWebTextHooks isolates the package-level webtext hooks and the global
@@ -30,6 +34,23 @@ func stubWebTextHooks(t *testing.T) *webTextPublished {
 	oldPublish, oldReason, oldRun := webTextPublishAliases, webTextSetInactiveReason, webTextRunDiscovery
 	oldNative := webTextNativeCodexCatalogs
 	oldWait, oldPick := webTextDiscoveryWait, webTextDiscoveryPick
+	oldDropped, oldDiscovery, oldETag := webTextSetDropped, webTextSetDiscoveryState, webTextSetAppliedETag
+	webTextSetDropped = func(dropped map[string]string) {
+		published.mu.Lock()
+		published.dropped = dropped
+		published.mu.Unlock()
+	}
+	webTextSetDiscoveryState = func(d webtext.DiscoveryState) {
+		published.mu.Lock()
+		published.discovery = d
+		published.mu.Unlock()
+	}
+	webTextSetAppliedETag = func(etag string) {
+		published.mu.Lock()
+		published.etag = etag
+		published.etags = append(published.etags, etag)
+		published.mu.Unlock()
+	}
 	webTextPublishAliases = func(_ internalconfig.WebTextConfig, aliases []string) {
 		published.mu.Lock()
 		published.aliases = append([]string(nil), aliases...)
@@ -44,6 +65,7 @@ func stubWebTextHooks(t *testing.T) *webTextPublished {
 		webTextPublishAliases, webTextSetInactiveReason, webTextRunDiscovery = oldPublish, oldReason, oldRun
 		webTextNativeCodexCatalogs = oldNative
 		webTextDiscoveryWait, webTextDiscoveryPick = oldWait, oldPick
+		webTextSetDropped, webTextSetDiscoveryState, webTextSetAppliedETag = oldDropped, oldDiscovery, oldETag
 		coreauth.SetCodexWebTextModels(nil)
 		resetWebTextAliasWarnings()
 	})
@@ -444,7 +466,7 @@ func TestWebTextDiscoveryLoopRunsAndStopsOnReload(t *testing.T) {
 	}
 	waits := make(chan time.Duration, 16)
 	release := make(chan struct{})
-	webTextDiscoveryWait = func(ctx context.Context, d time.Duration) bool {
+	webTextDiscoveryWait = func(ctx context.Context, d time.Duration, _ <-chan struct{}) bool {
 		waits <- d
 		select {
 		case <-ctx.Done():

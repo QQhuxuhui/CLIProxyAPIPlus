@@ -11,6 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webtext"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/usagestats"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
@@ -87,6 +88,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// Publish the web-text alias set before any model registration.
 	s.applyWebTextConfig(s.cfg)
+	webtext.SetControl(serviceWebTextControl{s: s})
 
 	s.registerPluginAuthParser()
 	if s.coreManager != nil && !homeEnabled {
@@ -224,6 +226,7 @@ func (s *Service) Run(ctx context.Context) error {
 	s.registerModelRefreshCallback()
 	s.startWebTextDiscovery(ctx)
 	s.warnWebTextProviderOverlap()
+	s.publishStartupWebTextETag()
 
 	select {
 	case <-ctx.Done():
@@ -301,6 +304,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 
 		// legacy refresh loop removed; only stopping core auth manager below
 
+		webtext.SetControl(nil)
 		s.stopWebTextDiscovery()
 		if s.watcherCancel != nil {
 			s.watcherCancel()

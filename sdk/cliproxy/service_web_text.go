@@ -45,6 +45,9 @@ var (
 	webTextPublishAliases    = webtext.SetEffectiveAliases
 	webTextSetInactiveReason = webtext.SetInactiveReason
 	webTextRunDiscovery      = webtext.RunDiscovery
+	webTextSetDropped        = webtext.SetDroppedAliases
+	webTextSetDiscoveryState = webtext.SetDiscoveryState
+	webTextSetAppliedETag    = webtext.SetAppliedConfigETag
 	// webTextBeforeRegistrationWrite runs right before a model registration
 	// carrying web-text aliases is written; tests pause there.
 	webTextBeforeRegistrationWrite = func(string) {}
@@ -78,6 +81,11 @@ type webTextState struct {
 	discovery         *webTextDiscoveryLoop
 	discoveryInterval time.Duration
 	runCtx            context.Context
+	// roundSeq allocates discovery round ids; it is service-level, so ids stay
+	// monotonic across loop rebuilds.
+	roundSeq uint64
+	// recentRounds are the latest terminal round results, newest first.
+	recentRounds []webtext.DiscoveryRound
 }
 
 // bumpWebTextInputs records a change to an input of the alias computation.
@@ -336,6 +344,11 @@ func (s *Service) publishWebText(cfg *config.Config, pub webTextPublication) boo
 		webTextSetInactiveReason(pub.reason)
 	}
 	webTextPublishAliases(cfg.WebText, aliases)
+	if active {
+		webTextSetDropped(pub.dropped)
+	} else {
+		webTextSetDropped(nil)
+	}
 	coreauth.SetCodexWebTextModels(aliases)
 
 	st := s.webText()
@@ -612,8 +625,15 @@ func (sch *webTextDiscoverySchedule) next(outcome webTextDiscoveryOutcome) time.
 }
 
 type webTextDiscoveryLoop struct {
+	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	// trigger wakes the loop for a queued manual round (capacity 1).
+	trigger chan struct{}
+	// queuedRound and runningRound are the round ids of this loop waiting to
+	// run and running (0 = none); guarded by webTextState.mu.
+	queuedRound  uint64
+	runningRound uint64
 }
 
 func (l *webTextDiscoveryLoop) stop() {
@@ -624,14 +644,17 @@ func (l *webTextDiscoveryLoop) stop() {
 	<-l.done
 }
 
-// webTextDiscoveryWait waits for d or ctx cancellation; tests replace it.
-var webTextDiscoveryWait = func(ctx context.Context, d time.Duration) bool {
+// webTextDiscoveryWait waits for d, a trigger signal or ctx cancellation. It
+// returns false when ctx is done; tests replace it.
+var webTextDiscoveryWait = func(ctx context.Context, d time.Duration, trigger <-chan struct{}) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
 	case <-timer.C:
+		return true
+	case <-trigger:
 		return true
 	}
 }
@@ -670,15 +693,17 @@ func (s *Service) syncWebTextDiscovery(cfg *config.Config) {
 		st.mu.Unlock()
 		return
 	}
+	st.cancelWebTextDiscoveryRoundsLocked(current)
 	st.discovery = nil
 	st.discoveryInterval = 0
+	s.publishWebTextDiscoveryLocked()
 	st.mu.Unlock()
 	current.stop()
 	if !active || runCtx.Err() != nil {
 		return
 	}
 	loopCtx, cancel := context.WithCancel(runCtx)
-	loop := &webTextDiscoveryLoop{cancel: cancel, done: make(chan struct{})}
+	loop := &webTextDiscoveryLoop{ctx: loopCtx, cancel: cancel, done: make(chan struct{}), trigger: make(chan struct{}, 1)}
 	st.mu.Lock()
 	if st.discovery != nil {
 		// A concurrent sync already started a loop.
@@ -688,10 +713,12 @@ func (s *Service) syncWebTextDiscovery(cfg *config.Config) {
 	}
 	st.discovery = loop
 	st.discoveryInterval = interval
+	s.publishWebTextDiscoveryLocked()
 	st.mu.Unlock()
 	go func() {
 		defer close(loop.done)
-		s.runWebTextDiscovery(loopCtx, interval)
+		defer s.cancelWebTextDiscoveryRounds(loop)
+		s.runWebTextDiscovery(loopCtx, interval, loop)
 	}()
 }
 
@@ -703,24 +730,198 @@ func (s *Service) stopWebTextDiscovery() {
 	st := s.webText()
 	st.mu.Lock()
 	current := st.discovery
+	st.cancelWebTextDiscoveryRoundsLocked(current)
 	st.discovery = nil
 	st.discoveryInterval = 0
 	st.runCtx = nil
+	s.publishWebTextDiscoveryLocked()
 	st.mu.Unlock()
 	current.stop()
 }
 
-func (s *Service) runWebTextDiscovery(ctx context.Context, interval time.Duration) {
+func (s *Service) runWebTextDiscovery(ctx context.Context, interval time.Duration, loop *webTextDiscoveryLoop) {
 	schedule := &webTextDiscoverySchedule{interval: interval}
 	for ctx.Err() == nil {
-		outcome := s.webTextDiscoveryAttempt(ctx)
-		if ctx.Err() != nil {
+		round, ok := s.claimWebTextDiscoveryRound(loop)
+		if !ok {
 			return
 		}
-		if !webTextDiscoveryWait(ctx, schedule.next(outcome)) {
+		outcome := s.webTextDiscoveryAttempt(ctx)
+		if ctx.Err() != nil {
+			// The deferred cancellation records the running round as cancelled.
+			return
+		}
+		s.finishWebTextDiscoveryRound(loop, round, outcome)
+		if !webTextDiscoveryWait(ctx, schedule.next(outcome), loop.trigger) {
 			return
 		}
 	}
+}
+
+// triggerWebTextDiscovery queues a manual discovery round and wakes the loop.
+// It returns the id of the queued or running round; ok is false when no loop
+// runs.
+func (s *Service) triggerWebTextDiscovery() (uint64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	st := s.webText()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	loop := st.discovery
+	if loop == nil || loop.ctx.Err() != nil {
+		return 0, false
+	}
+	if loop.queuedRound != 0 {
+		return loop.queuedRound, true
+	}
+	if loop.runningRound != 0 {
+		return loop.runningRound, true
+	}
+	st.roundSeq++
+	loop.queuedRound = st.roundSeq
+	// The signal is sent under st.mu, so a pending signal always belongs to the
+	// queued round or to a round that has already been claimed.
+	select {
+	case loop.trigger <- struct{}{}:
+	default:
+	}
+	s.publishWebTextDiscoveryLocked()
+	return loop.queuedRound, true
+}
+
+// claimWebTextDiscoveryRound marks the round loop is about to run: its queued
+// manual round when there is one, otherwise a new id. ok is false when loop
+// was already detached from the service.
+func (s *Service) claimWebTextDiscoveryRound(loop *webTextDiscoveryLoop) (uint64, bool) {
+	st := s.webText()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.discovery != loop || loop.ctx.Err() != nil {
+		return 0, false
+	}
+	round := loop.queuedRound
+	if round == 0 {
+		st.roundSeq++
+		round = st.roundSeq
+	}
+	loop.queuedRound = 0
+	loop.runningRound = round
+	s.publishWebTextDiscoveryLocked()
+	return round, true
+}
+
+// finishWebTextDiscoveryRound records the outcome of round and drops a stale
+// trigger signal whose round was already claimed.
+func (s *Service) finishWebTextDiscoveryRound(loop *webTextDiscoveryLoop, round uint64, outcome webTextDiscoveryOutcome) {
+	st := s.webText()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if loop.runningRound != round {
+		// The round was already recorded as cancelled when the loop was detached.
+		return
+	}
+	loop.runningRound = 0
+	st.addWebTextRoundLocked(round, webTextDiscoveryOutcomeName(outcome))
+	if loop.queuedRound == 0 {
+		select {
+		case <-loop.trigger:
+		default:
+		}
+	}
+	s.publishWebTextDiscoveryLocked()
+}
+
+// cancelWebTextDiscoveryRounds records the queued and running rounds of loop
+// as cancelled when it stops.
+func (s *Service) cancelWebTextDiscoveryRounds(loop *webTextDiscoveryLoop) {
+	st := s.webText()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.cancelWebTextDiscoveryRoundsLocked(loop)
+	s.publishWebTextDiscoveryLocked()
+}
+
+// cancelWebTextDiscoveryRoundsLocked records the queued and running rounds of
+// loop (if any) as cancelled; the caller holds st.mu.
+func (st *webTextState) cancelWebTextDiscoveryRoundsLocked(loop *webTextDiscoveryLoop) {
+	if loop == nil {
+		return
+	}
+	if loop.runningRound != 0 {
+		st.addWebTextRoundLocked(loop.runningRound, webtext.DiscoveryOutcomeCancelled)
+		loop.runningRound = 0
+	}
+	if loop.queuedRound != 0 {
+		st.addWebTextRoundLocked(loop.queuedRound, webtext.DiscoveryOutcomeCancelled)
+		loop.queuedRound = 0
+	}
+}
+
+func (st *webTextState) addWebTextRoundLocked(round uint64, outcome string) {
+	entry := webtext.DiscoveryRound{Round: round, Outcome: outcome, FinishedAt: time.Now().UTC()}
+	st.recentRounds = append([]webtext.DiscoveryRound{entry}, st.recentRounds...)
+	if len(st.recentRounds) > webtext.DiscoveryRecentLimit {
+		st.recentRounds = st.recentRounds[:webtext.DiscoveryRecentLimit]
+	}
+}
+
+// publishWebTextDiscoveryLocked publishes the discovery progress of the
+// current loop; the caller holds webTextState.mu.
+func (s *Service) publishWebTextDiscoveryLocked() {
+	st := s.webText()
+	d := webtext.DiscoveryState{
+		State:       webtext.DiscoveryStateIdle,
+		LatestRound: st.roundSeq,
+		Recent:      append([]webtext.DiscoveryRound{}, st.recentRounds...),
+	}
+	if loop := st.discovery; loop != nil && loop.ctx.Err() == nil {
+		d.LoopRunning = true
+		switch {
+		case loop.runningRound != 0:
+			d.State = webtext.DiscoveryStateRunning
+			d.CurrentRound = loop.runningRound
+		case loop.queuedRound != 0:
+			d.State = webtext.DiscoveryStateQueued
+			d.CurrentRound = loop.queuedRound
+		}
+	}
+	webTextSetDiscoveryState(d)
+}
+
+func webTextDiscoveryOutcomeName(outcome webTextDiscoveryOutcome) string {
+	switch outcome {
+	case webTextDiscoverySucceeded:
+		return webtext.DiscoveryOutcomeSucceeded
+	case webTextDiscoveryFailed:
+		return webtext.DiscoveryOutcomeFailed
+	default:
+		return webtext.DiscoveryOutcomeNoAuth
+	}
+}
+
+// serviceWebTextControl exposes the service to the management API.
+type serviceWebTextControl struct{ s *Service }
+
+// ValidateAliases returns the aliases of cfg that could not be published,
+// regardless of whether cfg activates the web text line.
+func (c serviceWebTextControl) ValidateAliases(cfg *internalconfig.Config) map[string]string {
+	_, dropped := c.s.computeWebTextAliases(cfg)
+	return dropped
+}
+
+// TriggerDiscovery queues a manual discovery round.
+func (c serviceWebTextControl) TriggerDiscovery() (uint64, bool) {
+	return c.s.triggerWebTextDiscovery()
+}
+
+// publishAppliedWebTextETag publishes the etag of the web-text config whose
+// application completed.
+func publishAppliedWebTextETag(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	webTextSetAppliedETag(internalconfig.WebTextConfigETag(cfg.WebText))
 }
 
 // webTextDiscoveryAttempt runs one discovery against a random usable account.

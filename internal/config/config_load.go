@@ -51,15 +51,48 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 		return cfg, nil
 	}
 
-	if errValidate := validateCredentialWeightYAML(data); errValidate != nil {
+	cfg, errDecode := decodeConfigYAML(data)
+	if errDecode != nil {
 		if optional {
+			// In cloud deploy mode, an invalid payload yields an empty config instead of an error.
 			cfgOptional := &Config{CredentialInFlight: DefaultCredentialInFlightConfig()}
 			cfgOptional.NormalizePluginsConfig()
 			return cfgOptional, nil
 		}
+		return nil, errDecode
+	}
+	errFinish := finishLoadedConfig(cfg, func(hashed string) {
+		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
+		// Preserve YAML comments and ordering; update only the nested key.
+		_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+	})
+	if errFinish != nil {
+		return nil, errFinish
+	}
+	return cfg, nil
+}
+
+// LoadConfigBytes parses a config file payload with exactly the parsing,
+// normalization and validation rules of LoadConfig (used by the config file
+// watcher), without touching the file system. A plaintext remote management
+// key is hashed in memory only.
+func LoadConfigBytes(data []byte) (*Config, error) {
+	cfg, errDecode := decodeConfigYAML(data)
+	if errDecode != nil {
+		return nil, errDecode
+	}
+	if errFinish := finishLoadedConfig(cfg, nil); errFinish != nil {
+		return nil, errFinish
+	}
+	return cfg, nil
+}
+
+// decodeConfigYAML validates the raw credential weights and unmarshals data
+// over the load defaults.
+func decodeConfigYAML(data []byte) (*Config, error) {
+	if errValidate := validateCredentialWeightYAML(data); errValidate != nil {
 		return nil, errValidate
 	}
-
 	// Unmarshal the YAML data into the Config struct.
 	var cfg Config
 	// Set defaults before unmarshal so that absent keys keep defaults.
@@ -85,25 +118,25 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	cfg.Discovery.Subtypes = []string{"_chat-completions", "_responses", "_messages", "_generate-content", "_interactions"}
 	cfg.RemoteManagement.PanelGitHubRepository = DefaultPanelGitHubRepository
 	cfg.CredentialInFlight = DefaultCredentialInFlightConfig()
-	if err = yaml.Unmarshal(data, &cfg); err != nil {
-		if optional {
-			// In cloud deploy mode, if YAML parsing fails, return empty config instead of error.
-			cfgOptional := &Config{CredentialInFlight: DefaultCredentialInFlightConfig()}
-			cfgOptional.NormalizePluginsConfig()
-			return cfgOptional, nil
-		}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
+	return &cfg, nil
+}
 
+// finishLoadedConfig applies the post-unmarshal validation and normalization
+// of LoadConfig. onSecretHashed, when set, receives the bcrypt hash of a
+// plaintext remote management key.
+func finishLoadedConfig(cfg *Config, onSecretHashed func(hashed string)) error {
 	for provider, rate := range cfg.ProviderRequestRateCap {
 		if errValidate := rate.Validate(); errValidate != nil {
-			return nil, fmt.Errorf("provider-request-rate-cap.%s: %w", provider, errValidate)
+			return fmt.Errorf("provider-request-rate-cap.%s: %w", provider, errValidate)
 		}
 		cfg.ProviderRequestRateCap[provider] = rate.WithDefaults()
 	}
 	cfg.CredentialConcurrency = cfg.CredentialConcurrency.WithDefaults()
 	if errValidate := cfg.CredentialInFlight.Validate(); errValidate != nil {
-		return nil, errValidate
+		return errValidate
 	}
 	if cfg.Discovery.ServiceType == "" {
 		cfg.Discovery.ServiceType = DefaultDiscoveryServiceType
@@ -112,16 +145,16 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 		cfg.Discovery.Subtypes = []string{"_chat-completions", "_responses", "_messages", "_generate-content", "_interactions"}
 	}
 	if errValidate := cfg.Codex.LiveMediaRelay.Validate(); errValidate != nil {
-		return nil, errValidate
+		return errValidate
 	}
 	if errValidate := cfg.Codex.AccountConcurrency.Validate(); errValidate != nil {
-		return nil, errValidate
+		return errValidate
 	}
 	cfg.Codex.FastSessionIDs.Normalize()
 	cfg.Codex.SpeedPriority.Normalize()
 	cfg.Codex.EgressPool.Normalize()
 	if errValidate := cfg.ValidateCredentialWeights(); errValidate != nil {
-		return nil, errValidate
+		return errValidate
 	}
 
 	// Hash remote management key if plaintext is detected (nested)
@@ -129,13 +162,12 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	if cfg.RemoteManagement.SecretKey != "" && !looksLikeBcrypt(cfg.RemoteManagement.SecretKey) {
 		hashed, errHash := hashSecret(cfg.RemoteManagement.SecretKey)
 		if errHash != nil {
-			return nil, fmt.Errorf("failed to hash remote management key: %w", errHash)
+			return fmt.Errorf("failed to hash remote management key: %w", errHash)
 		}
 		cfg.RemoteManagement.SecretKey = hashed
-
-		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
-		// Preserve YAML comments and ordering; update only the nested key.
-		_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		if onSecretHashed != nil {
+			onSecretHashed(hashed)
+		}
 	}
 
 	cfg.RemoteManagement.PanelGitHubRepository = strings.TrimSpace(cfg.RemoteManagement.PanelGitHubRepository)
@@ -178,7 +210,7 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 	cfg.NormalizePluginsConfig()
 	if errResolvePluginsDir := cfg.ResolvePluginsDir(); errResolvePluginsDir != nil && cfg.Plugins.Enabled {
-		return nil, errResolvePluginsDir
+		return errResolvePluginsDir
 	}
 
 	// Sanitize Gemini API key configuration and migrate legacy entries.
@@ -223,6 +255,5 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	// Validate raw payload rules and drop invalid entries.
 	cfg.SanitizePayloadRules()
 
-	// Return the populated configuration struct.
-	return &cfg, nil
+	return nil
 }

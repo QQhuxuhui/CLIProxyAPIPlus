@@ -415,8 +415,19 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 // persistConfigLocked publishes a config snapshot only after it has been saved.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistConfigLocked(c *gin.Context, cfg *config.Config) bool {
-	// Preserve comments when writing
-	if err := config.SaveConfigPreserveComments(h.configFilePath, cfg); err != nil {
+	return h.persistConfigLockedWith(c, cfg, nil, nil)
+}
+
+// persistConfigLockedWith is persistConfigLocked with a custom writer and
+// extra response fields. save writes the config file (nil: write cfg with
+// SaveConfigPreserveComments); extra is merged into the 200 response.
+// It expects the caller to hold h.mu.
+func (h *Handler) persistConfigLockedWith(c *gin.Context, cfg *config.Config, extra gin.H, save func() error) bool {
+	if save == nil {
+		// Preserve comments when writing
+		save = func() error { return config.SaveConfigPreserveComments(h.configFilePath, cfg) }
+	}
+	if err := save(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
 		return false
 	}
@@ -424,7 +435,11 @@ func (h *Handler) persistConfigLocked(c *gin.Context, cfg *config.Config) bool {
 		h.cfg = cfg
 	}
 	snapshot := h.reloadSnapshotConfigLocked()
-	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	body := gin.H{"status": "ok"}
+	for key, value := range extra {
+		body[key] = value
+	}
+	c.JSON(http.StatusOK, body)
 	var reqCtx context.Context
 	if c != nil && c.Request != nil {
 		reqCtx = c.Request.Context()

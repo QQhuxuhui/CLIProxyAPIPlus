@@ -560,6 +560,76 @@
   .pv-drawer .quota-switch { min-height: 32px; font-size: 13px; }
   @media (max-width: 520px) { .pv-board { height: 470px; } .pv-big { font-size: 26px; } .pv-grid2 { grid-template-columns: minmax(0, 1fr); } .pv-section { padding: 16px 14px; } }
 
+  /* Web line tab: reuses the pool section shell; editor fields stack and tables scroll on narrow screens. */
+  #tab-webtext { display: grid; gap: 18px; }
+  #tab-webtext[hidden] { display: none; }
+  .wt-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin: 0; overflow: hidden; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+  .wt-stat { min-width: 0; padding: 12px 14px; box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line); }
+  .wt-stat dt { font-size: 12px; color: var(--text-3); letter-spacing: .03em; }
+  .wt-stat dd { margin: 5px 0 0; font-size: 13.5px; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .wt-stat dd small { display: block; margin-top: 2px; font-size: 12px; color: var(--text-3); }
+  .wt-stat.wt-wide { grid-column: 1 / -1; }
+  .wt-stat.wt-wide dd { color: var(--danger); font-family: var(--mono); font-size: 12.5px; }
+  .wt-tag { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; line-height: 20px; font-weight: 600; color: var(--tone, var(--text-3)); background: color-mix(in srgb, var(--tone, var(--text-3)) 14%, transparent); border-radius: 999px; white-space: nowrap; }
+  .wt-tag::before { content: ""; width: 6px; height: 6px; background: var(--tone, var(--text-3)); border-radius: 50%; }
+  .wt-ok { --tone: var(--ok); } .wt-warn { --tone: var(--warn); } .wt-bad { --tone: var(--danger); } .wt-off { --tone: var(--off); } .wt-accent { --tone: var(--accent); }
+  .wt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .wt-rounds { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .wt-rounds li { padding: 2px 8px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; }
+  .wt-rounds b { font-weight: 600; color: var(--tone, var(--text-2)); }
+  .wt-msg { font-size: 13px; color: var(--text-2); }
+  .wt-msg:empty { display: none; }
+  .wt-msg.wt-msg-ok { color: var(--ok); } .wt-msg.wt-msg-warn { color: var(--warn); } .wt-msg.wt-msg-err { color: var(--danger); }
+  .wt-notice { padding: 8px 12px; font-size: 13px; color: var(--warn); background: var(--warn-soft); border: 1px solid rgba(242, 169, 59, .3); border-radius: 8px; overflow-wrap: anywhere; }
+  .wt-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .wt-table-wrap .data-table thead th { position: static; }
+  .data-table tr.wt-group td { padding-top: 9px; padding-bottom: 9px; color: var(--text); background: var(--surface-2); font-weight: 600; }
+  .data-table tr.wt-group td b { font-weight: 600; font-size: 13px; }
+  .data-table tr.wt-group td span { margin-left: 10px; font-weight: 400; font-size: 12px; color: var(--text-3); }
+  .data-table tr.wt-dim td { color: var(--text-4); }
+  .data-table td.wt-num { text-align: right; }
+  .data-table th.wt-num { text-align: right; }
+  .wt-mono { font-family: var(--mono); font-size: 12.5px; }
+  .wt-small-btn { padding: 2px 10px; font-size: 12px; line-height: 20px; color: var(--accent); white-space: nowrap; background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 6px; }
+  .wt-small-btn:hover:not(:disabled) { background: rgba(74, 163, 255, .2); }
+  .wt-small-btn:disabled { opacity: .45; cursor: default; }
+  .wt-select { height: 26px; padding: 0 6px; font-size: 12px; color: var(--text-2); border: 1px solid var(--line-2); border-radius: 6px; }
+  .wt-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+  .wt-list li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+  .wt-list li b { color: var(--text); font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
+  .wt-list li span { color: var(--text-3); overflow-wrap: anywhere; }
+  .wt-input { display: block; width: 100%; height: 34px; padding: 0 10px; color: var(--text); border: 1px solid var(--line-2); border-radius: 7px; font-variant-numeric: tabular-nums; }
+  .wt-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(74, 163, 255, .18); }
+  .wt-input:disabled { opacity: .55; }
+  .wt-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 220px)); justify-content: start; gap: 14px 18px; align-items: end; }
+  .wt-fields > label:not(.quota-switch) { font-size: 12px; color: var(--text-3); letter-spacing: .02em; }
+  .wt-fields > label:not(.quota-switch) .wt-input { margin-top: 6px; }
+  .wt-aliases { display: grid; gap: 12px; }
+  .wt-alias-card { display: grid; gap: 10px; min-width: 0; padding: 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+  .wt-alias-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .wt-alias-head label { display: flex; align-items: center; gap: 10px; flex: 1 1 260px; max-width: 420px; font-size: 12px; color: var(--text-3); white-space: nowrap; }
+  .wt-alias-head .wt-input { font-family: var(--mono); font-size: 13px; }
+  .wt-alias-card .data-table td { padding: 6px 8px; }
+  .wt-alias-card .data-table th { padding: 8px; }
+  .wt-alias-card .wt-table-wrap { background: var(--surface); }
+  .wt-cand-model { min-width: 220px; font-family: var(--mono); font-size: 12.5px; }
+  .wt-cand-num { width: 110px; }
+  .wt-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--text-2); border: 1px solid var(--line-2); border-radius: 6px; }
+  .wt-icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+  .wt-icon-btn.wt-del:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
+  .wt-icon-btn:disabled { opacity: .3; cursor: default; }
+  .wt-text-btn { padding: 4px 10px; font-size: 12.5px; color: var(--text-3); border-radius: 6px; }
+  .wt-text-btn:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
+  .wt-foot { position: sticky; bottom: 0; z-index: 2; display: grid; gap: 8px; margin: 0 -20px -18px; padding: 12px 20px; background: var(--surface); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+  .wt-problems { margin: 0; padding: 8px 12px 8px 28px; font-size: 12.5px; color: var(--danger); background: var(--danger-soft); border: 1px solid rgba(242, 98, 106, .3); border-radius: 8px; overflow-wrap: anywhere; }
+  .wt-problems.wt-local { color: var(--warn); background: var(--warn-soft); border-color: rgba(242, 169, 59, .3); }
+  .wt-empty { padding: 18px; font-size: 13px; color: var(--text-4); text-align: center; }
+  @media (max-width: 760px) {
+    .wt-fields { grid-template-columns: minmax(0, 1fr); }
+    .wt-alias-head label { max-width: none; flex-basis: 100%; }
+    .wt-foot { margin: 0 -14px -16px; padding: 10px 14px; }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   }
@@ -625,6 +695,7 @@
         <button id="tabbtn-health" data-tab="health" class="px-1 py-3 text-sm font-medium border-b-2 -mb-px transition text-slate-500 border-transparent hover:text-slate-800">模型健康</button>
         <button id="tabbtn-proxy" data-tab="proxy" class="px-1 py-3 text-sm font-medium border-b-2 -mb-px transition text-slate-500 border-transparent hover:text-slate-800">代理设置</button>
       <button id="tabbtn-pool" data-tab="pool" class="px-1 py-3 text-sm font-medium border-b-2 -mb-px transition text-slate-500 border-transparent hover:text-slate-800">Codex 号池</button>
+      <button id="tabbtn-webtext" data-tab="webtext" class="px-1 py-3 text-sm font-medium border-b-2 -mb-px transition text-slate-500 border-transparent hover:text-slate-800">Web 线</button>
       </nav>
     </div>
     <div id="refresh-progress" class="refresh-progress" aria-hidden="true"><span></span></div>
@@ -1059,6 +1130,73 @@
         </form>
       </aside>
     </section>
+
+    <!-- Tab: Web line (web-text) -->
+    <section id="tab-webtext" hidden>
+      <div class="pv-head">
+        <div><h2 class="text-lg font-semibold text-slate-900">Web 线</h2><p class="muted text-xs">web 别名经 ChatGPT 网页线路转发 · 标签可见时每 10 秒刷新状态 · 运行状态重启后清零</p></div>
+        <div class="wt-row"><span id="wt-updated" class="muted text-xs"></span><button id="wt-refresh" type="button" class="pv-btn">刷新</button></div>
+      </div>
+      <p id="wt-alert" class="pv-alert" role="alert" hidden></p>
+      <p id="wt-inactive" class="wt-notice" role="status" hidden></p>
+
+      <section class="pv-section" aria-labelledby="wt-h-status">
+        <header><h3 id="wt-h-status">运行状态</h3><span class="pv-note">隐藏模型发现按间隔自动执行，也可手动触发一轮</span></header>
+        <dl id="wt-status" class="wt-status"><div class="wt-stat"><dt>线路</dt><dd>加载中…</dd></div></dl>
+        <div class="wt-row">
+          <button id="wt-discover" type="button" class="pv-btn pv-primary" disabled>立即发现</button>
+          <span id="wt-discover-msg" class="wt-msg" role="status" aria-live="polite"></span>
+        </div>
+        <div id="wt-rounds-wrap" class="wt-row" hidden><span class="pv-note">最近轮次</span><ul id="wt-rounds" class="wt-rounds"></ul></div>
+      </section>
+
+      <section class="pv-section" aria-labelledby="wt-h-counters">
+        <header><h3 id="wt-h-counters">计数器</h3><span class="pv-note">服务启动以来累计</span></header>
+        <div id="wt-counters" class="pool-cards" style="margin:0"></div>
+      </section>
+
+      <section class="pv-section" aria-labelledby="wt-h-aliases">
+        <header><h3 id="wt-h-aliases">别名与候选</h3><span class="pv-note">按候选顺序选用；停用的候选可手动恢复</span></header>
+        <p id="wt-action-msg" class="wt-msg" role="status" aria-live="polite"></p>
+        <div class="wt-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>顺序</th><th>模型</th><th>来源通配符</th><th>状态</th><th class="wt-num">连续失败</th><th>下次探测</th><th class="wt-num">上下文上限</th><th class="wt-num">字数上限</th><th>操作</th></tr></thead>
+            <tbody id="wt-alias-rows"></tbody>
+          </table>
+          <div id="wt-alias-empty" class="wt-empty" hidden>没有生效的别名</div>
+        </div>
+        <div id="wt-dropped-wrap" hidden>
+          <h4 class="mb-3">被丢弃的别名</h4>
+          <ul id="wt-dropped" class="wt-list"></ul>
+        </div>
+      </section>
+
+      <section class="pv-section" aria-labelledby="wt-h-catalog">
+        <header><h3 id="wt-h-catalog">发现目录（24 小时）</h3><span class="pv-note">加入别名只改下方草稿，保存后才生效</span></header>
+        <div class="wt-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>模型 slug</th><th>最后见到</th><th>草稿中所在别名</th><th>操作</th></tr></thead>
+            <tbody id="wt-catalog-rows"></tbody>
+          </table>
+          <div id="wt-catalog-empty" class="wt-empty" hidden>近 24 小时没有发现记录</div>
+        </div>
+      </section>
+
+      <section id="wt-editor-sec" class="pv-section" aria-labelledby="wt-h-editor">
+        <header><h3 id="wt-h-editor">配置</h3><span class="wt-row"><span id="wt-dirty" class="wt-tag wt-warn" hidden>有未保存的修改</span><span class="pv-note">保存写入 config.yaml 的 web-text 块并热加载</span></span></header>
+        <div id="wt-editor"><p class="pv-note">加载中…</p></div>
+        <div class="wt-foot">
+          <div class="wt-row">
+            <button id="wt-save" type="button" class="pv-btn pv-primary" disabled>保存</button>
+            <button id="wt-discard" type="button" class="pv-btn" disabled>放弃修改</button>
+            <button id="wt-reload" type="button" class="pv-btn">载入最新</button>
+            <span id="wt-save-msg" class="wt-msg" role="status" aria-live="polite"></span>
+          </div>
+          <ul id="wt-problems" class="wt-problems" hidden></ul>
+          <ul id="wt-local-problems" class="wt-problems wt-local" hidden></ul>
+        </div>
+      </section>
+    </section>
   </main>
 </div>
 
@@ -1152,6 +1290,7 @@
     loadProxyOnce();
     if (currentTab === 'pool') startPool();
     if (currentTab === 'proxy') startEgress();
+    if (currentTab === 'webtext' && !wt.running) startWebText();
   }
   function showLogin() {
     document.getElementById('app-view').hidden = true;
@@ -1161,6 +1300,7 @@
   function clearRenderedData() {
     clearPool();
     clearEgress();
+    clearWebText();
     accountsData = []; modelRows = []; accountPage = 1; selectedAccounts = []; quotaRows = {}; quotaRowsAt = 0;
     els['account-bulk-bar'].hidden = true;
     els['account-select-all'].checked = false;
@@ -2545,14 +2685,16 @@
   function switchTab(name) {
     if (name!=='pool') stopPool();
     if (name!=='proxy') stopEgress();
+    if (name!=='webtext') stopWebText();
     currentTab = name;
-    ['accounts', 'stats', 'health', 'proxy', 'pool'].forEach(function (tabName) {
+    ['accounts', 'stats', 'health', 'proxy', 'pool', 'webtext'].forEach(function (tabName) {
       var panel = document.getElementById('tab-' + tabName);
       var button = document.getElementById('tabbtn-' + tabName);
       if (panel) panel.hidden = tabName !== name;
       if (button) button.className = tabBtnClass(tabName === name);
     });
     if (name === 'pool') startPool();
+    if (name === 'webtext' && !wt.running) startWebText();
     if (name === 'proxy') { loadProxyOnce(); startEgress(); }
     if (name === 'stats' && (!statsState.loaded || ModelStatsLogic.shouldRefreshOnActivate(statsState.lastSuccessAt, Date.now()))) requestModelStats();
   }
@@ -3469,6 +3611,748 @@
   poolEl('enabled').addEventListener('change',function(){poolEl('fail-fast').disabled=!this.checked;if(!this.checked)poolEl('fail-fast').checked=false;});
   window.addEventListener('resize',function(){poolState.charts.concat(speedState.charts).forEach(function(c){c.resize();});renderBucketChart();});
 
+  /* WEB_TEXT_LOGIC_START */
+  var WebTextLogic = {
+    // Every counters field of the snapshot, in display order, with its Chinese label.
+    COUNTER_LABELS: [
+      ['requests', '请求总数'],
+      ['empty_response', '空回复'],
+      ['builtin_only', '只调用内置工具'],
+      ['context_length_exceeded', '超出上下文'],
+      ['unsupported_history', '历史格式不支持'],
+      ['tool_protocol_error', '工具协议错误'],
+      ['candidate_unavailable', '候选全部不可用'],
+      ['malformed_tool_call', '工具调用格式错误'],
+      ['extra_tool_call_dropped', '多余工具调用已丢弃'],
+      ['builtin_tool_calls', '内置工具调用'],
+      ['model_mismatch', '回复模型不符'],
+      ['model_unknown', '回复模型未知']
+    ],
+    OUTCOME_LABELS: { succeeded: '成功', failed: '失败', no_auth: '无可用账号', cancelled: '已取消（配置变化）' },
+    STATE_LABELS: { idle: '空闲', queued: '排队中', running: '执行中' },
+    REASON_LABELS: { not_found: '上游不存在', model_mismatch: '回复模型不符', not_discovered: '未发现（通配符暂无匹配）' },
+    APPLY_TIMEOUT_MS: 30000,
+    ENABLE_CONFIRM: 'web 别名将开始占用 codex 账号的 Web 额度并启动发现',
+    DISABLE_CONFIRM: '该实例所有 web 别名请求将不再走 Web 线',
+
+    // counterRows lists the known counters first and appends any field the backend adds later.
+    counterRows: function (counters) {
+      counters = counters || {};
+      var rows = [], seen = {};
+      WebTextLogic.COUNTER_LABELS.forEach(function (entry) {
+        seen[entry[0]] = true;
+        rows.push({ key: entry[0], label: entry[1], value: Number(counters[entry[0]]) || 0 });
+      });
+      Object.keys(counters).sort().forEach(function (key) {
+        if (!seen[key]) rows.push({ key: key, label: key, value: Number(counters[key]) || 0 });
+      });
+      return rows;
+    },
+    // validTime returns the ISO string when it names a real instant (Go zero times are dropped).
+    validTime: function (value) {
+      if (!value) return '';
+      var d = new Date(value);
+      if (isNaN(d.getTime()) || d.getUTCFullYear() <= 1) return '';
+      return String(value);
+    },
+    candidateState: function (c) {
+      if (c.available) return { label: '可用', tone: 'ok' };
+      var reason = c.reason || '';
+      if (reason === 'not_discovered') return { label: WebTextLogic.REASON_LABELS.not_discovered, tone: 'off' };
+      return { label: '停用：' + (WebTextLogic.REASON_LABELS[reason] || reason || '未知原因'), tone: 'bad' };
+    },
+    // normalizeSnapshot turns GET /web-text/models into a defensive camelCase view.
+    normalizeSnapshot: function (raw) {
+      raw = raw || {};
+      var t = WebTextLogic.validTime, d = raw.discovery || {};
+      var aliases = (raw.aliases || []).map(function (a) {
+        var candidates = (a.candidates || []).map(function (c, i) {
+          var reason = String(c.disabled_reason || '');
+          var notDiscovered = reason === 'not_discovered';
+          var available = !!c.available && !notDiscovered;
+          return {
+            order: i + 1, model: String(c.model || ''), expandedFrom: String(c.expanded_from || ''),
+            available: available, reason: reason, notDiscovered: notDiscovered,
+            restorable: !available && !notDiscovered,
+            failures: Number(c.consecutive_failures) || 0, nextProbeAt: t(c.next_probe_at),
+            contextLimit: Number(c.context_limit_tokens) || 0, maxChars: Number(c.max_chars) || 0
+          };
+        });
+        var usable = candidates.filter(function (c) { return c.available; }).length;
+        return { alias: String(a.alias || ''), candidates: candidates, usable: usable };
+      });
+      return {
+        enabled: !!raw.enabled, disabledReason: String(raw.disabled_reason || ''),
+        lastAttemptAt: t(raw.last_attempt_at), lastSuccessAt: t(raw.last_success_at),
+        stale: !!raw.discovery_stale, lastError: String(raw.last_error || ''),
+        bootId: String(raw.boot_id || ''), appliedEtag: String(raw.applied_config_etag || ''),
+        catalog: (raw.catalog || []).map(function (c) { return { slug: String(c.slug || ''), lastSeenAt: t(c.last_seen_at) }; }),
+        aliases: aliases,
+        dropped: (raw.dropped_aliases || []).map(function (x) { return { alias: String(x.alias || ''), reason: String(x.reason || '') }; }),
+        discovery: {
+          loopRunning: !!d.loop_running, state: String(d.state || 'idle'),
+          currentRound: Number(d.current_round) || 0, latestRound: Number(d.latest_round) || 0,
+          recent: (d.recent || []).map(function (r) { return { round: Number(r.round) || 0, outcome: String(r.outcome || ''), finishedAt: t(r.finished_at) }; })
+        },
+        counters: WebTextLogic.counterRows(raw.counters)
+      };
+    },
+    discoveryText: function (d) {
+      if (!d.loopRunning) return '发现循环未运行';
+      var text = WebTextLogic.STATE_LABELS[d.state] || d.state;
+      if (d.currentRound) text += ' · 第 ' + d.currentRound + ' 轮';
+      return text;
+    },
+    outcomeLabel: function (outcome) { return WebTextLogic.OUTCOME_LABELS[outcome] || outcome || '未知'; },
+
+    // normalizeConfig turns GET /web-text/config .config into a draft with every field explicit.
+    normalizeConfig: function (raw) {
+      raw = raw || {};
+      function num(v, def) { return v === undefined || v === null || v === '' ? def : v; }
+      return {
+        enabled: !!raw.enabled,
+        'error-status': num(raw['error-status'], 529),
+        'discovery-interval': raw['discovery-interval'] == null || raw['discovery-interval'] === '' ? '30m' : String(raw['discovery-interval']),
+        'max-concurrency-per-account': num(raw['max-concurrency-per-account'], 2),
+        models: (raw.models || []).map(function (m) {
+          return {
+            alias: String(m.alias || ''),
+            candidates: (m.candidates || []).map(function (c) {
+              return { model: String(c.model || ''), 'thinking-effort': !!c['thinking-effort'], 'context-limit-tokens': num(c['context-limit-tokens'], 0), 'max-chars': num(c['max-chars'], 0) };
+            })
+          };
+        })
+      };
+    },
+    cloneDraft: function (draft) { return JSON.parse(JSON.stringify(draft)); },
+    // parseIntField keeps invalid text so validation can name it; blank means the default (0).
+    parseIntField: function (value) {
+      var text = String(value == null ? '' : value).trim();
+      if (text === '') return 0;
+      if (/^-?\d+$/.test(text)) return Number(text);
+      return text;
+    },
+    // parseDuration accepts Go duration strings ("30m", "1h30m", "90s") and returns milliseconds or null.
+    parseDuration: function (value) {
+      var text = String(value == null ? '' : value).trim();
+      if (!/^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/.test(text)) return null;
+      var unit = { ns: 1e-6, us: 1e-3, 'µs': 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 }, total = 0;
+      text.replace(/(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g, function (_, n, u) { total += Number(n) * unit[u]; return ''; });
+      return total;
+    },
+    // toPayload builds the PUT body: numbers parsed, strings trimmed, zero/false candidate fields omitted.
+    toPayload: function (draft) {
+      var P = WebTextLogic.parseIntField;
+      return {
+        enabled: !!draft.enabled,
+        'error-status': P(draft['error-status']),
+        'discovery-interval': String(draft['discovery-interval'] || '').trim(),
+        'max-concurrency-per-account': P(draft['max-concurrency-per-account']),
+        models: (draft.models || []).map(function (m) {
+          return {
+            alias: String(m.alias || '').trim(),
+            candidates: (m.candidates || []).map(function (c) {
+              var out = { model: String(c.model || '').trim() };
+              if (c['thinking-effort']) out['thinking-effort'] = true;
+              var ctx = P(c['context-limit-tokens']), max = P(c['max-chars']);
+              if (ctx !== 0) out['context-limit-tokens'] = ctx;
+              if (max !== 0) out['max-chars'] = max;
+              return out;
+            })
+          };
+        })
+      };
+    },
+    isDirty: function (draft, base) {
+      if (!draft || !base) return false;
+      return JSON.stringify(WebTextLogic.toPayload(draft)) !== JSON.stringify(WebTextLogic.toPayload(base));
+    },
+    // validateDraft mirrors the backend Normalize rules that would otherwise come back as 400 problems.
+    validateDraft: function (draft) {
+      var out = [], P = WebTextLogic.parseIntField;
+      function isInt(v) { return typeof v === 'number' && isFinite(v) && Math.floor(v) === v; }
+      var status = P(draft['error-status']);
+      if (!isInt(status) || (status !== 0 && (status < 400 || status > 599))) out.push('错误状态码需为 400–599 的整数（留空使用默认 529）');
+      var interval = String(draft['discovery-interval'] || '').trim();
+      if (interval !== '') {
+        var ms = WebTextLogic.parseDuration(interval);
+        if (ms === null) out.push('发现间隔格式不正确，例如 30m、1h、1h30m');
+        else if (ms < 60000) out.push('发现间隔不能小于 1m');
+      }
+      var conc = P(draft['max-concurrency-per-account']);
+      if (!isInt(conc) || conc < 0) out.push('单号并发需为不小于 1 的整数（留空使用默认 2）');
+      var seen = {};
+      (draft.models || []).forEach(function (m, i) {
+        var alias = String(m.alias || '').trim(), name = alias ? '别名 ' + alias : '第 ' + (i + 1) + ' 个别名';
+        if (!alias) out.push(name + '：名称不能为空');
+        else if (alias.indexOf('/') >= 0) out.push(name + '：名称不能包含 /');
+        else if (alias.lastIndexOf('(') >= 0 && alias.charAt(alias.length - 1) === ')') out.push(name + '：名称不能带思考后缀 (…)');
+        else if (seen[alias.toLowerCase()]) out.push(name + '：与其他别名重复（不区分大小写）');
+        if (alias) seen[alias.toLowerCase()] = true;
+        if (!(m.candidates || []).length) out.push(name + '：至少需要一个候选');
+        (m.candidates || []).forEach(function (c, j) {
+          var label = name + ' 候选 ' + (j + 1);
+          if (!String(c.model || '').trim()) out.push(label + '：模型不能为空');
+          var ctx = P(c['context-limit-tokens']), max = P(c['max-chars']);
+          if (!isInt(ctx) || ctx < 0) out.push(label + '：上下文上限需为非负整数（留空使用默认）');
+          if (!isInt(max) || max < -1) out.push(label + '：字数上限需为整数，-1 表示不限（留空使用默认）');
+        });
+      });
+      return out;
+    },
+    findAlias: function (draft, name) {
+      var key = String(name || '').trim().toLowerCase();
+      for (var i = 0; i < (draft.models || []).length; i++) if (String(draft.models[i].alias || '').trim().toLowerCase() === key) return i;
+      return -1;
+    },
+    // addSlugToAlias appends slug as the last candidate of draft.models[index]; the draft is copied, never mutated.
+    addSlugToAlias: function (draft, index, slug) {
+      var next = WebTextLogic.cloneDraft(draft), model = next.models[index];
+      if (!model) return { ok: false, draft: draft, message: '别名不存在' };
+      var exists = model.candidates.some(function (c) { return String(c.model || '').trim().toLowerCase() === String(slug).toLowerCase(); });
+      if (exists) return { ok: false, draft: draft, message: slug + ' 已在别名 ' + model.alias + ' 的候选中' };
+      model.candidates.push({ model: slug, 'thinking-effort': false, 'context-limit-tokens': 0, 'max-chars': 0 });
+      return { ok: true, draft: next, message: '已把 ' + slug + ' 加为别名 ' + model.alias + ' 的末位候选（草稿，未保存）' };
+    },
+    // newAliasFromSlug creates an alias named after slug with slug as its only candidate.
+    newAliasFromSlug: function (draft, slug) {
+      if (WebTextLogic.findAlias(draft, slug) >= 0) return { ok: false, draft: draft, message: '别名 ' + slug + ' 已存在' };
+      var next = WebTextLogic.cloneDraft(draft);
+      next.models.push({ alias: slug, candidates: [{ model: slug, 'thinking-effort': false, 'context-limit-tokens': 0, 'max-chars': 0 }] });
+      return { ok: true, draft: next, message: '已新建别名 ' + slug + '（草稿，未保存）' };
+    },
+    aliasesWithModel: function (draft, slug) {
+      var key = String(slug).toLowerCase();
+      return (draft && draft.models || []).filter(function (m) {
+        return (m.candidates || []).some(function (c) { return String(c.model || '').trim().toLowerCase() === key; });
+      }).map(function (m) { return m.alias; });
+    },
+    // moveItem swaps list[index] with its neighbour; it reports whether anything moved.
+    moveItem: function (list, index, delta) {
+      var to = index + delta;
+      if (!list || index < 0 || index >= list.length || to < 0 || to >= list.length) return false;
+      var item = list[index]; list[index] = list[to]; list[to] = item;
+      return true;
+    },
+    enabledConfirm: function (baseEnabled, draftEnabled) {
+      if (!!baseEnabled === !!draftEnabled) return '';
+      return draftEnabled ? WebTextLogic.ENABLE_CONFIRM : WebTextLogic.DISABLE_CONFIRM;
+    },
+    // configResponseAction decides what a GET /web-text/config response may do to the draft/etag pair.
+    configResponseAction: function (requestSeq, currentSeq, dirty, saving, force) {
+      if (requestSeq !== currentSeq) return 'drop';
+      if (force) return 'replace';
+      if (dirty || saving) return 'keep';
+      return 'replace';
+    },
+    // discoveryWait matches a 202 (boot_id, round) against a snapshot: pending, done, expired or restarted.
+    discoveryWait: function (wait, snap) {
+      if (!wait || !snap) return { status: 'pending' };
+      if (snap.bootId && wait.bootId && snap.bootId !== wait.bootId) return { status: 'restarted' };
+      var d = snap.discovery, found = null;
+      d.recent.forEach(function (r) { if (!found && r.round === wait.round) found = r; });
+      if (found) return { status: 'done', outcome: found.outcome, finishedAt: found.finishedAt };
+      if (wait.round !== d.currentRound && (wait.round <= d.latestRound || d.currentRound > wait.round)) return { status: 'expired' };
+      return { status: 'pending' };
+    },
+    discoveryWaitText: function (wait, result) {
+      var round = '第 ' + wait.round + ' 轮';
+      if (result.status === 'restarted') return '服务已重启，原轮次结果不可用';
+      if (result.status === 'expired') return round + '结果已过期';
+      if (result.status === 'done') {
+        if (result.outcome === 'cancelled') return round + '已取消（配置变化）';
+        return round + '发现结束：' + WebTextLogic.outcomeLabel(result.outcome);
+      }
+      return round + '等待中…';
+    },
+    // applyWait reports whether the saved etag is live yet: applied, timeout (after 30s) or pending.
+    applyWait: function (wait, appliedEtag, now) {
+      if (!wait) return 'pending';
+      if (appliedEtag && appliedEtag === wait.etag) return 'applied';
+      if (now - wait.startedAt >= WebTextLogic.APPLY_TIMEOUT_MS) return 'timeout';
+      return 'pending';
+    },
+    // saveError turns a failed PUT into the message, backend problems and whether a reload is offered.
+    saveError: function (status, body) {
+      body = body || {};
+      var problems = Array.isArray(body.problems) ? body.problems.map(String) : [];
+      var error = body.error ? String(body.error) : 'HTTP ' + status;
+      if (status === 412) return { message: '配置已被他人修改，草稿已保留；可「载入最新（丢弃草稿）」后重新编辑', problems: [], conflict: true };
+      if (status === 428) return { message: '保存失败：缺少版本号，请「载入最新」后重试', problems: [], conflict: true };
+      if (status === 400) return { message: '保存被拒绝：' + error, problems: problems, conflict: false };
+      if (status === 503) return { message: '暂时无法校验 Web 线配置（服务未就绪），未写盘', problems: [], conflict: false };
+      if (status === 500) return { message: '写入配置失败：' + error, problems: [], conflict: false };
+      return { message: '保存失败：' + error, problems: problems, conflict: false };
+    },
+    // restoreResult classifies a restore response; 404 candidate_not_found is never a session problem.
+    restoreResult: function (status, body) {
+      body = body || {};
+      if (status >= 200 && status < 300) return 'ok';
+      if (status === 404 && body.code === 'candidate_not_found') return 'changed';
+      if (status === 401 || status === 403) return 'auth';
+      return 'error';
+    }
+  };
+  /* WEB_TEXT_LOGIC_END */
+  // ---- Web line (web-text) ----
+  // wtSession is bumped by clearWebText so callbacks from an earlier login are ignored.
+  var wtSession = 0;
+  var DISCOVERY_WAIT_LIMIT_MS = 10 * 60 * 1000;
+  function newWtState() {
+    return { running: false, timer: null, snapController: null, snapAgain: false, snap: null,
+      base: null, draft: null, etag: '', remoteEtag: '', configSeq: 0, configController: null, configError: '',
+      saving: false, saveController: null, actions: [], discoveryWait: null, applyWait: null, inactiveReason: '' };
+  }
+  var wt = newWtState();
+  function wtEl(id) { return document.getElementById('wt-' + id); }
+  function wtSetHtml(el, html) { if (el._wtHtml !== html) { el.innerHTML = html; el._wtHtml = html; } }
+  function wtMsg(id, text, tone) { var el = wtEl(id); el.textContent = text || ''; el.className = 'wt-msg' + (tone ? ' wt-msg-' + tone : ''); }
+  function wtTime(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? '—' : d.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function wtTag(text, tone) { return '<span class="wt-tag wt-' + tone + '">' + escapeHtml(text) + '</span>'; }
+  function wtDirty() { return WebTextLogic.isDirty(wt.draft, wt.base); }
+  // wtTrack registers a controller so clearWebText can abort it.
+  function wtTrack(controller) { wt.actions.push(controller); return controller; }
+  function wtUntrack(controller) { wt.actions = wt.actions.filter(function (c) { return c !== controller; }); }
+  function wtJson(resp) { return resp.json().catch(function () { return {}; }); }
+  // wtAuthLost mirrors the other tabs: an invalid key ends the session; 404 is never treated as one here.
+  function wtAuthLost(resp) {
+    if (resp.status !== 401 && resp.status !== 403) return false;
+    clearKey(); setStatus('管理访问已失效，请重新登录', 'err');
+    return true;
+  }
+
+  function startWebText() {
+    if (!firstSuccess || !getStoredKey()) return;
+    wt.running = true;
+    wtFetchSnapshot();
+    wtSchedule();
+    if (!wt.saving && !wtDirty()) wtFetchConfig(false);
+  }
+  function stopWebText() {
+    wt.running = false;
+    if (wt.timer) clearTimeout(wt.timer);
+    wt.timer = null;
+    if (wt.snapController) wt.snapController.abort();
+    wt.snapController = null;
+    wt.snapAgain = false;
+  }
+  function clearWebText() {
+    wtSession++;
+    stopWebText();
+    [wt.configController, wt.saveController].concat(wt.actions).forEach(function (c) { if (c) c.abort(); });
+    wt = newWtState();
+    ['status', 'counters', 'alias-rows', 'catalog-rows', 'rounds', 'dropped', 'editor', 'problems', 'local-problems'].forEach(function (id) { var el = wtEl(id); el.innerHTML = ''; el._wtHtml = null; });
+    wtEl('editor').innerHTML = '<p class="pv-note">加载中…</p>';
+    ['alert', 'inactive', 'rounds-wrap', 'dropped-wrap', 'alias-empty', 'catalog-empty', 'dirty', 'problems', 'local-problems'].forEach(function (id) { wtEl(id).hidden = true; });
+    wtEl('updated').textContent = '';
+    ['discover-msg', 'action-msg', 'save-msg'].forEach(function (id) { wtMsg(id, ''); });
+    wtEl('discover').disabled = true;
+    wtSyncEditorControls();
+  }
+  // wtSchedule polls faster while a discovery round or a saved config is being awaited.
+  function wtSchedule() {
+    if (wt.timer) clearTimeout(wt.timer);
+    wt.timer = null;
+    if (!wt.running) return;
+    var delay = wt.discoveryWait || wt.applyWait ? 2000 : 10000;
+    wt.timer = setTimeout(function () {
+      wt.timer = null;
+      if (document.visibilityState === 'visible') wtFetchSnapshot();
+      wtSchedule();
+    }, delay);
+  }
+  function wtFetchSnapshot() {
+    var key = getStoredKey();
+    if (!key || !firstSuccess || currentTab !== 'webtext') return;
+    if (wt.snapController) { wt.snapAgain = true; return; }
+    var session = wtSession, controller = new AbortController();
+    wt.snapController = controller;
+    fetch('/v0/management/web-text/models', { headers: { Authorization: 'Bearer ' + key }, signal: controller.signal })
+      .then(function (resp) {
+        if (session !== wtSession) return null;
+        if (wtAuthLost(resp)) return null;
+        if (resp.status === 404) throw new Error('接口不存在（Home 模式或服务端版本过旧）');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      })
+      .then(function (data) {
+        if (!data || session !== wtSession) return;
+        wt.snap = WebTextLogic.normalizeSnapshot(data);
+        wtEl('alert').hidden = true;
+        wtEl('updated').textContent = '状态 ' + new Date().toLocaleTimeString() + ' 更新';
+        wtRenderSnapshot();
+        wtCheckWaits();
+      })
+      .catch(function (e) {
+        if (e.name === 'AbortError' || session !== wtSession) return;
+        wtEl('alert').textContent = '状态加载失败：' + e.message + '；稍后自动重试';
+        wtEl('alert').hidden = false;
+      })
+      .finally(function () {
+        if (wt.snapController !== controller) return;
+        wt.snapController = null;
+        if (wt.snapAgain && wt.running) { wt.snapAgain = false; wtFetchSnapshot(); }
+      });
+  }
+  function wtRenderSnapshot() {
+    var s = wt.snap;
+    if (!s) return;
+    var line = s.enabled ? wtTag('启用', 'ok') : wtTag('停用', 'off') + (s.disabledReason ? '<small>' + escapeHtml(s.disabledReason) + '</small>' : '');
+    var d = s.discovery, discTone = !d.loopRunning ? 'off' : (d.state === 'idle' ? 'ok' : 'accent');
+    var success = wtTime(s.lastSuccessAt) + (s.stale ? ' ' + wtTag('目录已过期', 'warn') : '');
+    var items = [
+      ['线路', line], ['发现任务', wtTag(WebTextLogic.discoveryText(d), discTone)],
+      ['上次尝试', escapeHtml(wtTime(s.lastAttemptAt))], ['上次成功', success],
+      ['生效配置版本', '<span class="wt-mono">' + escapeHtml(s.appliedEtag ? s.appliedEtag.slice(0, 12) : '—') + '</span>']
+    ];
+    var html = items.map(function (it) { return '<div class="wt-stat"><dt>' + it[0] + '</dt><dd>' + it[1] + '</dd></div>'; }).join('');
+    if (s.lastError) html += '<div class="wt-stat wt-wide"><dt>最后错误</dt><dd>' + escapeHtml(s.lastError) + '</dd></div>';
+    wtSetHtml(wtEl('status'), html);
+    wtEl('discover').disabled = !d.loopRunning || !!wt.discoveryWait;
+    wtEl('discover').title = d.loopRunning ? '' : '发现循环未运行（Web 线未启用或未生效）';
+    var toneOf = { succeeded: 'ok', failed: 'bad', no_auth: 'warn', cancelled: 'off' };
+    wtEl('rounds-wrap').hidden = !d.recent.length;
+    wtSetHtml(wtEl('rounds'), d.recent.slice(0, 8).map(function (r) {
+      return '<li class="wt-' + (toneOf[r.outcome] || 'off') + '">#' + r.round + ' <b>' + escapeHtml(WebTextLogic.outcomeLabel(r.outcome)) + '</b> ' + escapeHtml(wtTime(r.finishedAt)) + '</li>';
+    }).join(''));
+
+    wtSetHtml(wtEl('counters'), s.counters.map(function (c) {
+      return '<div class="pool-metric">' + escapeHtml(c.label) + '<strong>' + c.value.toLocaleString('en-US') + '</strong></div>';
+    }).join(''));
+
+    var now = Date.now(), rows = '';
+    s.aliases.forEach(function (a) {
+      rows += '<tr class="wt-group"><td colspan="9"><b class="wt-mono">' + escapeHtml(a.alias) + '</b><span>' + a.usable + ' / ' + a.candidates.length + ' 可用</span></td></tr>';
+      a.candidates.forEach(function (c) {
+        var st = WebTextLogic.candidateState(c), probe = '—';
+        if (c.nextProbeAt) { var ms = new Date(c.nextProbeAt).getTime() - now; probe = wtTime(c.nextProbeAt) + (ms > 0 ? '（约 ' + fmtDur(ms) + ' 后）' : ''); }
+        var action = c.restorable ? '<button type="button" class="wt-small-btn" data-wt-restore data-alias="' + escapeHtml(a.alias) + '" data-model="' + escapeHtml(c.model) + '">恢复</button>' : '';
+        rows += '<tr' + (c.notDiscovered ? ' class="wt-dim"' : '') + '><td>' + c.order + '</td><td class="wt-mono">' + escapeHtml(c.model) + '</td><td class="wt-mono">' + escapeHtml(c.expandedFrom || '—') + '</td>' +
+          '<td>' + wtTag(st.label, st.tone) + '</td><td class="wt-num">' + (c.notDiscovered ? '—' : c.failures) + '</td><td>' + escapeHtml(probe) + '</td>' +
+          '<td class="wt-num">' + (c.contextLimit ? c.contextLimit.toLocaleString('en-US') : '—') + '</td><td class="wt-num">' + (c.maxChars ? c.maxChars.toLocaleString('en-US') : '不限') + '</td><td>' + action + '</td></tr>';
+      });
+    });
+    wtSetHtml(wtEl('alias-rows'), rows);
+    wtEl('alias-empty').hidden = s.aliases.length > 0;
+    wtEl('dropped-wrap').hidden = !s.dropped.length;
+    wtSetHtml(wtEl('dropped'), s.dropped.map(function (x) { return '<li><b>' + escapeHtml(x.alias) + '</b><span>' + escapeHtml(x.reason) + '</span></li>'; }).join(''));
+    wtRenderCatalog();
+  }
+  function wtRenderCatalog() {
+    var s = wt.snap;
+    if (!s) return;
+    var draft = wt.draft, disabled = !draft || wt.saving ? ' disabled' : '';
+    var options = draft ? draft.models.map(function (m, i) { return '<option value="' + i + '">' + escapeHtml(m.alias || '（未命名 ' + (i + 1) + '）') + '</option>'; }).join('') : '';
+    wtSetHtml(wtEl('catalog-rows'), s.catalog.map(function (c) {
+      var inAliases = draft ? WebTextLogic.aliasesWithModel(draft, c.slug) : [];
+      return '<tr><td class="wt-mono">' + escapeHtml(c.slug) + '</td><td>' + escapeHtml(wtTime(c.lastSeenAt)) + '</td><td class="wt-mono">' + escapeHtml(inAliases.join('、') || '—') + '</td>' +
+        '<td><span class="wt-row" style="flex-wrap:nowrap;gap:8px"><select class="wt-select" data-wt-join data-slug="' + escapeHtml(c.slug) + '" aria-label="把 ' + escapeHtml(c.slug) + ' 加入已有别名"' + (draft && draft.models.length ? '' : ' disabled') + disabled + '><option value="">加入别名…</option>' + options + '</select>' +
+        '<button type="button" class="wt-small-btn" data-wt-new data-slug="' + escapeHtml(c.slug) + '"' + disabled + '>新建别名</button></span></td></tr>';
+    }).join(''));
+    wtEl('catalog-empty').hidden = s.catalog.length > 0;
+  }
+  function wtCheckWaits() {
+    var s = wt.snap, now = Date.now(), hadWait = !!(wt.discoveryWait || wt.applyWait);
+    if (wt.discoveryWait) {
+      var result = WebTextLogic.discoveryWait(wt.discoveryWait, s);
+      if (result.status !== 'pending') {
+        var tone = result.status === 'done' ? ({ succeeded: 'ok', failed: 'err', no_auth: 'warn' }[result.outcome] || 'warn') : 'warn';
+        wtMsg('discover-msg', WebTextLogic.discoveryWaitText(wt.discoveryWait, result), tone);
+        wt.discoveryWait = null;
+      } else if (now - wt.discoveryWait.startedAt > DISCOVERY_WAIT_LIMIT_MS) {
+        wtMsg('discover-msg', '第 ' + wt.discoveryWait.round + ' 轮仍未结束，已停止等待；结果会出现在最近轮次中', 'warn');
+        wt.discoveryWait = null;
+      } else {
+        wtMsg('discover-msg', WebTextLogic.discoveryWaitText(wt.discoveryWait, result), '');
+      }
+      wtEl('discover').disabled = !s.discovery.loopRunning || !!wt.discoveryWait;
+    }
+    if (wt.applyWait) {
+      var state = WebTextLogic.applyWait(wt.applyWait, s.appliedEtag, now);
+      if (state === 'applied') { wtMsg('save-msg', '已保存，已生效', 'ok'); wt.applyWait = null; }
+      else if (state === 'timeout') { wtMsg('save-msg', '已写盘，尚未确认生效（热加载可能仍在进行或失败，请查看服务日志）', 'warn'); wt.applyWait = null; }
+    }
+    if (hadWait && !wt.discoveryWait && !wt.applyWait) wtSchedule();
+  }
+
+  // ---- Web line: config draft ----
+  function wtFetchConfig(force) {
+    var key = getStoredKey();
+    if (!key || !firstSuccess) return;
+    if (wt.configController) wt.configController.abort();
+    var session = wtSession, seq = ++wt.configSeq, controller = new AbortController();
+    wt.configController = controller;
+    fetch('/v0/management/web-text/config', { headers: { Authorization: 'Bearer ' + key }, signal: controller.signal })
+      .then(function (resp) {
+        if (session !== wtSession) return null;
+        if (wtAuthLost(resp)) return null;
+        if (!resp.ok) return wtJson(resp).then(function (body) { throw new Error(body.error || 'HTTP ' + resp.status); });
+        return resp.json();
+      })
+      .then(function (body) {
+        if (!body || session !== wtSession) return;
+        var action = WebTextLogic.configResponseAction(seq, wt.configSeq, wtDirty(), wt.saving, force);
+        if (action === 'drop') return;
+        wt.configError = '';
+        if (action === 'keep') {
+          wt.remoteEtag = String(body.etag || '');
+          if (wt.remoteEtag && wt.remoteEtag !== wt.etag) wtMsg('save-msg', '磁盘上的配置已被修改；保存会冲突，可「载入最新」后重新编辑', 'warn');
+          return;
+        }
+        wt.base = WebTextLogic.normalizeConfig(body.config);
+        wt.draft = WebTextLogic.cloneDraft(wt.base);
+        wt.etag = String(body.etag || '');
+        wt.remoteEtag = wt.etag;
+        wtEl('problems').hidden = true;
+        if (force) wtMsg('save-msg', '已载入最新配置', 'ok');
+        wtRenderEditor();
+      })
+      .catch(function (e) {
+        if (e.name === 'AbortError' || session !== wtSession || seq !== wt.configSeq) return;
+        wt.configError = e.message;
+        if (!wt.draft) wtEl('editor').innerHTML = '<p class="pv-alert">配置加载失败：' + escapeHtml(e.message) + '；可点「载入最新」重试</p>';
+        else wtMsg('save-msg', '配置读取失败：' + e.message, 'err');
+      })
+      .finally(function () { if (wt.configController === controller) wt.configController = null; });
+  }
+  function wtNumValue(v) { return v === 0 || v === '0' ? '' : escapeHtml(String(v)); }
+  function wtRenderEditor() {
+    var d = wt.draft;
+    if (!d) return;
+    var dis = wt.saving ? ' disabled' : '';
+    var html = '<div class="wt-fields">' +
+      '<label class="quota-switch"><span>启用 Web 线</span><input type="checkbox" role="switch" data-wt-g="enabled"' + (d.enabled ? ' checked' : '') + dis + '><i aria-hidden="true"></i></label>' +
+      '<label>错误状态码<input class="wt-input" type="number" min="400" max="599" step="1" placeholder="默认 529" data-wt-g="error-status" value="' + wtNumValue(d['error-status']) + '"' + dis + '></label>' +
+      '<label>发现间隔<input class="wt-input" type="text" spellcheck="false" placeholder="默认 30m，最小 1m" data-wt-g="discovery-interval" value="' + escapeHtml(d['discovery-interval']) + '"' + dis + '></label>' +
+      '<label>单号并发<input class="wt-input" type="number" min="1" step="1" placeholder="默认 2" data-wt-g="max-concurrency-per-account" value="' + wtNumValue(d['max-concurrency-per-account']) + '"' + dis + '></label>' +
+      '</div><h4 class="mt-5 mb-3">别名（' + d.models.length + '）</h4><div class="wt-aliases">';
+    d.models.forEach(function (m, ai) {
+      html += '<div class="wt-alias-card"><div class="wt-alias-head"><label>别名<input class="wt-input" type="text" spellcheck="false" data-wt-a="alias" data-ai="' + ai + '" value="' + escapeHtml(m.alias) + '" placeholder="客户端使用的模型名"' + dis + '></label>' +
+        '<span class="pv-note">' + m.candidates.length + ' 个候选，按顺序选用</span><span class="flex-1"></span>' +
+        '<button type="button" class="wt-text-btn" data-wt-act="del-alias" data-ai="' + ai + '"' + dis + '>删除别名</button></div>' +
+        '<div class="wt-table-wrap"><table class="data-table"><thead><tr><th>#</th><th>模型（支持 * 通配）</th><th>thinking-effort</th><th>上下文上限（token）</th><th>字数上限（-1 不限）</th><th>调整</th></tr></thead><tbody>';
+      m.candidates.forEach(function (c, ci) {
+        var at = ' data-ai="' + ai + '" data-ci="' + ci + '"';
+        html += '<tr><td>' + (ci + 1) + '</td>' +
+          '<td><input class="wt-input wt-cand-model" type="text" spellcheck="false" data-wt-c="model"' + at + ' value="' + escapeHtml(c.model) + '" placeholder="例如 gpt-5-2 或 *_gate_*"' + dis + '></td>' +
+          '<td><input type="checkbox" aria-label="thinking-effort" data-wt-c="thinking-effort"' + at + (c['thinking-effort'] ? ' checked' : '') + dis + '></td>' +
+          '<td><input class="wt-input wt-cand-num" type="number" min="0" step="1" placeholder="默认" data-wt-c="context-limit-tokens"' + at + ' value="' + wtNumValue(c['context-limit-tokens']) + '"' + dis + '></td>' +
+          '<td><input class="wt-input wt-cand-num" type="number" min="-1" step="1" placeholder="默认" data-wt-c="max-chars"' + at + ' value="' + wtNumValue(c['max-chars']) + '"' + dis + '></td>' +
+          '<td><span class="wt-row" style="flex-wrap:nowrap;gap:4px">' +
+          '<button type="button" class="wt-icon-btn" title="上移" aria-label="上移" data-wt-act="up"' + at + (ci === 0 || wt.saving ? ' disabled' : '') + '>↑</button>' +
+          '<button type="button" class="wt-icon-btn" title="下移" aria-label="下移" data-wt-act="down"' + at + (ci === m.candidates.length - 1 || wt.saving ? ' disabled' : '') + '>↓</button>' +
+          '<button type="button" class="wt-icon-btn wt-del" title="删除候选" aria-label="删除候选" data-wt-act="del-cand"' + at + dis + '>✕</button></span></td></tr>';
+      });
+      if (!m.candidates.length) html += '<tr><td colspan="6" class="muted">没有候选</td></tr>';
+      html += '</tbody></table></div><div><button type="button" class="wt-small-btn" data-wt-act="add-cand" data-ai="' + ai + '"' + dis + '>＋ 添加候选</button></div></div>';
+    });
+    if (!d.models.length) html += '<p class="wt-empty" style="border:1px dashed var(--line-2);border-radius:8px">没有别名：保存后 Web 线不提供任何模型</p>';
+    html += '</div><div class="mt-3"><button type="button" class="pv-btn" data-wt-act="add-alias"' + dis + '>＋ 新增别名</button></div>';
+    wtEl('editor').innerHTML = html;
+    wtSyncEditorControls();
+    wtRenderCatalog();
+  }
+  // wtSyncEditorControls refreshes the dirty marker, local hints and the footer buttons after any draft change.
+  function wtSyncEditorControls() {
+    var dirty = wtDirty(), local = wt.draft ? WebTextLogic.validateDraft(wt.draft) : [];
+    wtEl('dirty').hidden = !dirty;
+    wtEl('save').disabled = !wt.draft || !dirty || wt.saving || local.length > 0;
+    wtEl('discard').disabled = !dirty || wt.saving;
+    wtEl('reload').disabled = wt.saving || !firstSuccess;
+    var list = wtEl('local-problems');
+    list.hidden = !dirty || !local.length;
+    wtSetHtml(list, local.map(function (p) { return '<li>' + escapeHtml(p) + '</li>'; }).join(''));
+  }
+  function wtSetDraft(next) { wt.draft = next; wtRenderEditor(); }
+  function wtOnEditorInput(e) {
+    var t = e.target, d = wt.draft;
+    if (!d || wt.saving || !t.getAttribute) return;
+    var g = t.getAttribute('data-wt-g'), a = t.getAttribute('data-wt-a'), c = t.getAttribute('data-wt-c');
+    var ai = Number(t.getAttribute('data-ai')), ci = Number(t.getAttribute('data-ci'));
+    if (g === 'enabled') d.enabled = t.checked;
+    else if (g === 'discovery-interval') d[g] = t.value;
+    else if (g) d[g] = WebTextLogic.parseIntField(t.value);
+    else if (a === 'alias' && d.models[ai]) { d.models[ai].alias = t.value; wtRenderCatalog(); }
+    else if (c && d.models[ai] && d.models[ai].candidates[ci]) {
+      var cand = d.models[ai].candidates[ci];
+      if (c === 'thinking-effort') cand[c] = t.checked;
+      else if (c === 'model') cand.model = t.value;
+      else cand[c] = WebTextLogic.parseIntField(t.value);
+      if (c === 'model') wtRenderCatalog();
+    } else return;
+    wtSyncEditorControls();
+  }
+  function wtOnEditorClick(e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-wt-act]') : null;
+    if (!b || b.disabled || !wt.draft || wt.saving) return;
+    var d = wt.draft, act = b.getAttribute('data-wt-act'), ai = Number(b.getAttribute('data-ai')), ci = Number(b.getAttribute('data-ci'));
+    var m = d.models[ai];
+    if (act === 'add-alias') d.models.push({ alias: '', candidates: [{ model: '', 'thinking-effort': false, 'context-limit-tokens': 0, 'max-chars': 0 }] });
+    else if (act === 'del-alias' && m) d.models.splice(ai, 1);
+    else if (act === 'add-cand' && m) m.candidates.push({ model: '', 'thinking-effort': false, 'context-limit-tokens': 0, 'max-chars': 0 });
+    else if (act === 'del-cand' && m) m.candidates.splice(ci, 1);
+    else if ((act === 'up' || act === 'down') && m) WebTextLogic.moveItem(m.candidates, ci, act === 'up' ? -1 : 1);
+    else return;
+    wtRenderEditor();
+    var focus = act === 'add-alias' ? '[data-wt-a="alias"][data-ai="' + (d.models.length - 1) + '"]'
+      : act === 'add-cand' ? '[data-wt-c="model"][data-ai="' + ai + '"][data-ci="' + (m.candidates.length - 1) + '"]' : '';
+    if (focus) { var el = wtEl('editor').querySelector(focus); if (el) el.focus(); }
+  }
+  function wtSetSaving(saving) {
+    wt.saving = saving;
+    wtRenderEditor();
+  }
+  function wtSave() {
+    var key = getStoredKey();
+    if (!key || !wt.draft || wt.saving || !wtDirty()) return;
+    var local = WebTextLogic.validateDraft(wt.draft);
+    if (local.length) { wtSyncEditorControls(); return; }
+    var confirmText = WebTextLogic.enabledConfirm(wt.base.enabled, wt.draft.enabled);
+    if (confirmText && !window.confirm((wt.draft.enabled ? '开启 Web 线：' : '关闭 Web 线：') + confirmText + '。确定保存吗？')) return;
+    var session = wtSession, payload = WebTextLogic.toPayload(wt.draft), saved = WebTextLogic.cloneDraft(wt.draft);
+    var controller = new AbortController(), succeeded = false;
+    wt.saveController = controller;
+    wtEl('problems').hidden = true;
+    wtSetSaving(true);
+    wtMsg('save-msg', '保存中…', '');
+    fetch('/v0/management/web-text/config', { method: 'PUT', signal: controller.signal,
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', 'If-Match': '"' + wt.etag + '"' },
+      body: JSON.stringify(payload) })
+      .then(function (resp) {
+        if (session !== wtSession) return;
+        if (wtAuthLost(resp)) return;
+        return wtJson(resp).then(function (body) {
+          if (session !== wtSession) return;
+          if (!resp.ok) {
+            var err = WebTextLogic.saveError(resp.status, body);
+            if (body.etag) wt.remoteEtag = String(body.etag);
+            wtMsg('save-msg', err.message, 'err');
+            wtEl('problems').hidden = !err.problems.length;
+            wtEl('problems').innerHTML = err.problems.map(function (p) { return '<li>' + escapeHtml(p) + '</li>'; }).join('');
+            return;
+          }
+          // Success replaces the pair and invalidates every config read still in flight.
+          succeeded = true;
+          wt.configSeq++;
+          wt.base = saved;
+          wt.draft = WebTextLogic.cloneDraft(saved);
+          wt.etag = String(body.etag || '');
+          wt.remoteEtag = wt.etag;
+          wt.inactiveReason = String(body.inactive_reason || '');
+          wtEl('inactive').textContent = wt.inactiveReason ? '配置已保存，但 Web 线不会运行：' + wt.inactiveReason : '';
+          wtEl('inactive').hidden = !wt.inactiveReason;
+          wt.applyWait = { etag: wt.etag, startedAt: Date.now() };
+          wtMsg('save-msg', '已写盘，等待热加载生效…', '');
+          wtSchedule();
+          wtFetchSnapshot();
+        });
+      })
+      .catch(function (e) { if (e.name !== 'AbortError' && session === wtSession) wtMsg('save-msg', '保存失败：网络错误 ' + e.message, 'err'); })
+      .finally(function () {
+        if (session !== wtSession || wt.saveController !== controller) return;
+        wt.saveController = null;
+        wtSetSaving(false);
+        if (succeeded) wtFetchConfig(false);
+      });
+  }
+  function wtDiscard() {
+    if (!wtDirty() || wt.saving) return;
+    if (!window.confirm('放弃对 Web 线配置的全部未保存修改？')) return;
+    wtEl('problems').hidden = true;
+    wtMsg('save-msg', '已放弃修改', '');
+    wtSetDraft(WebTextLogic.cloneDraft(wt.base));
+  }
+  function wtLoadLatest() {
+    if (wt.saving) return;
+    if (wtDirty() && !window.confirm('载入磁盘上的最新配置会丢弃当前草稿，确定吗？')) return;
+    wtMsg('save-msg', '载入中…', '');
+    wtFetchConfig(true);
+  }
+
+  // ---- Web line: actions ----
+  function wtRestore(button) {
+    var key = getStoredKey();
+    if (!key) return;
+    var alias = button.getAttribute('data-alias') || '', model = button.getAttribute('data-model') || '';
+    var session = wtSession, controller = wtTrack(new AbortController());
+    button.disabled = true;
+    fetch('/v0/management/web-text/candidates/restore', { method: 'POST', signal: controller.signal,
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify({ alias: alias, model: model }) })
+      .then(function (resp) {
+        if (session !== wtSession) return;
+        return wtJson(resp).then(function (body) {
+          if (session !== wtSession) return;
+          var kind = WebTextLogic.restoreResult(resp.status, body);
+          if (kind === 'auth') { wtAuthLost(resp); return; }
+          if (kind === 'ok') wtMsg('action-msg', '已恢复 ' + alias + ' / ' + model, 'ok');
+          else if (kind === 'changed') wtMsg('action-msg', '候选已变化（' + alias + ' / ' + model + ' 已不在当前候选中），已刷新状态', 'warn');
+          else { button.disabled = false; wtMsg('action-msg', '恢复失败：' + (body.error || 'HTTP ' + resp.status), 'err'); }
+          wtFetchSnapshot();
+        });
+      })
+      .catch(function (e) { if (e.name !== 'AbortError' && session === wtSession) { button.disabled = false; wtMsg('action-msg', '恢复失败：网络错误 ' + e.message, 'err'); } })
+      .finally(function () { wtUntrack(controller); });
+  }
+  function wtDiscover() {
+    var key = getStoredKey();
+    if (!key || wt.discoveryWait) return;
+    var session = wtSession, controller = wtTrack(new AbortController());
+    wtEl('discover').disabled = true;
+    wtMsg('discover-msg', '请求中…', '');
+    fetch('/v0/management/web-text/discovery', { method: 'POST', signal: controller.signal, headers: { Authorization: 'Bearer ' + key } })
+      .then(function (resp) {
+        if (session !== wtSession) return;
+        if (wtAuthLost(resp)) return;
+        return wtJson(resp).then(function (body) {
+          if (session !== wtSession) return;
+          if (resp.status === 409) { wtMsg('discover-msg', '发现循环未运行：Web 线未启用或未生效', 'warn'); wtEl('discover').disabled = false; return; }
+          if (!resp.ok) { wtMsg('discover-msg', '触发失败：' + (body.error || 'HTTP ' + resp.status), 'err'); wtEl('discover').disabled = false; return; }
+          wt.discoveryWait = { round: Number(body.round) || 0, bootId: String(body.boot_id || ''), startedAt: Date.now() };
+          wtMsg('discover-msg', '第 ' + wt.discoveryWait.round + ' 轮已排队，等待结果…', '');
+          wtSchedule();
+          wtFetchSnapshot();
+        });
+      })
+      .catch(function (e) { if (e.name !== 'AbortError' && session === wtSession) { wtMsg('discover-msg', '触发失败：网络错误 ' + e.message, 'err'); wtEl('discover').disabled = false; } })
+      .finally(function () { wtUntrack(controller); });
+  }
+  function wtCatalogAction(result) {
+    wtMsg('action-msg', '', '');
+    wtMsg('save-msg', result.message, result.ok ? '' : 'warn');
+    if (result.ok) wtSetDraft(result.draft);
+  }
+  wtEl('refresh').addEventListener('click', function () { wtFetchSnapshot(); });
+  wtEl('discover').addEventListener('click', wtDiscover);
+  wtEl('save').addEventListener('click', wtSave);
+  wtEl('discard').addEventListener('click', wtDiscard);
+  wtEl('reload').addEventListener('click', wtLoadLatest);
+  wtEl('editor').addEventListener('input', wtOnEditorInput);
+  wtEl('editor').addEventListener('change', wtOnEditorInput);
+  wtEl('editor').addEventListener('click', wtOnEditorClick);
+  wtEl('alias-rows').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-wt-restore]') : null;
+    if (b && !b.disabled) wtRestore(b);
+  });
+  wtEl('catalog-rows').addEventListener('change', function (e) {
+    var sel = e.target && e.target.closest ? e.target.closest('[data-wt-join]') : null;
+    if (!sel || sel.value === '' || !wt.draft || wt.saving) return;
+    var result = WebTextLogic.addSlugToAlias(wt.draft, Number(sel.value), sel.getAttribute('data-slug') || '');
+    sel.value = '';
+    wtCatalogAction(result);
+  });
+  wtEl('catalog-rows').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-wt-new]') : null;
+    if (!b || b.disabled || !wt.draft || wt.saving) return;
+    wtCatalogAction(WebTextLogic.newAliasFromSlug(wt.draft, b.getAttribute('data-slug') || ''));
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && currentTab === 'webtext' && wt.running) { wtFetchSnapshot(); wtSchedule(); }
+  });
+
   // ---- Proxy settings ----
   var proxyLoaded = false;
   function setProxyResult(msg, kind) {
@@ -3980,7 +4864,7 @@
   els['account-page-size'].addEventListener('change', function () { renderAccountView({ resetPage: true, rebuildOptions: false }); });
   els['account-page-prev'].addEventListener('click', function () { accountPage--; renderAccountView({ resetPage: false, rebuildOptions: false }); });
   els['account-page-next'].addEventListener('click', function () { accountPage++; renderAccountView({ resetPage: false, rebuildOptions: false }); });
-  ['accounts', 'stats', 'health', 'proxy', 'pool'].forEach(function (n) {
+  ['accounts', 'stats', 'health', 'proxy', 'pool', 'webtext'].forEach(function (n) {
     var b = document.getElementById('tabbtn-' + n);
     if (b) b.addEventListener('click', function () { switchTab(n); });
   });

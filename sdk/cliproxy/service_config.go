@@ -212,7 +212,31 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 		s.refreshCodexOAuthModelRegistrations(registrationCtx)
 	}
 	s.syncWebTextDiscovery(cfg)
-	return ctx.Err() == nil
+	if ctx.Err() != nil {
+		return false
+	}
+	// Last step: report the web-text config as applied only once every
+	// runtime effect of this reload is in place.
+	publishAppliedWebTextETag(cfg)
+	return true
+}
+
+// publishStartupWebTextETag publishes the applied web-text etag of the startup
+// config, unless a config reload was already committed (that reload publishes
+// its own etag when its application completes).
+func (s *Service) publishStartupWebTextETag() {
+	if s == nil {
+		return
+	}
+	s.configRuntimeMu.Lock()
+	defer s.configRuntimeMu.Unlock()
+	s.configUpdateMu.Lock()
+	reloaded := s.configSequence != 0
+	s.configUpdateMu.Unlock()
+	if reloaded {
+		return
+	}
+	publishAppliedWebTextETag(s.currentConfig())
 }
 
 func (s *Service) applyManagerConfig(ctx context.Context, commit configCommit) bool {
