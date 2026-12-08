@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -990,8 +992,18 @@ func ParseWebTextSubtree(data []byte) (WebTextConfig, error) {
 func ReplaceWebTextSubtree(data []byte, wt WebTextConfig) ([]byte, error) {
 	var root yaml.Node
 	if len(bytes.TrimSpace(data)) > 0 {
-		if errUnmarshal := yaml.Unmarshal(data, &root); errUnmarshal != nil {
-			return nil, fmt.Errorf("failed to parse config file: %w", errUnmarshal)
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		if errDecode := dec.Decode(&root); errDecode != nil && !errors.Is(errDecode, io.EOF) {
+			return nil, fmt.Errorf("failed to parse config file: %w", errDecode)
+		}
+		// Only the first document would be written back; refuse instead of
+		// silently dropping the others.
+		var extra yaml.Node
+		if errExtra := dec.Decode(&extra); !errors.Is(errExtra, io.EOF) {
+			if errExtra != nil {
+				return nil, fmt.Errorf("failed to parse config file: %w", errExtra)
+			}
+			return nil, fmt.Errorf("config file contains more than one YAML document; web-text can only be saved in a single-document config")
 		}
 	}
 	if root.Kind == 0 {

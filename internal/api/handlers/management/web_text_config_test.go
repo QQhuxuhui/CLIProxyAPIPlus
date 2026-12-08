@@ -378,3 +378,16 @@ func TestPutWebTextConfigWriteFailureReports500(t *testing.T) {
 		t.Fatal("in-memory config must not change when the write fails")
 	}
 }
+
+func TestPutWebTextConfigRejectsMultiDocumentConfig(t *testing.T) {
+	disk := webTextHandlerFixture + "---\nstandby: true\n"
+	env := newWebTextHandlerEnv(t, disk, aliasConflictControl{})
+	etag, _ := env.get(t)
+	rec, _ := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if after := env.disk(t); after != disk {
+		t.Fatalf("multi-document config changed:\n%s", after)
+	}
+}
