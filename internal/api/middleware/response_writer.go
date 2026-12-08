@@ -400,6 +400,21 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 	return w.logRequest(w.extractRequestBody(c), finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), websocketTimelineSource, apiRequest, apiRequestSource, w.extractAPIResponse(c), apiResponseSource, w.extractAPIWebsocketTimeline(c), apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
 }
 
+// switchToMetadataOnly switches an error-only request log to metadata only and
+// drops every body captured so far, including a spooled request body. It is
+// idempotent and a no-op when full request logging was enabled at request entry.
+func (w *ResponseWriterWrapper) switchToMetadataOnly() {
+	if w == nil || w.metadataOnly || !w.logOnErrorOnly {
+		return
+	}
+	w.metadataOnly = true
+	w.body = &bytes.Buffer{}
+	if w.requestInfo != nil {
+		w.requestInfo.Body = nil
+		w.requestInfo.deferredBodyCapture.Drop()
+	}
+}
+
 // statusOnlyAPIErrors keeps only the status codes of upstream errors: their texts
 // usually carry the upstream response body, which metadata-only logs must not hold.
 func statusOnlyAPIErrors(apiErrors []*interfaces.ErrorMessage) []*interfaces.ErrorMessage {

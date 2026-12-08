@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -93,6 +94,12 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		c.Writer = wrapper
 		attachRequestLogSources(c, logger, loggerEnabled)
 		attachDeferredRequestBodyCapture(c.Request, logger, requestInfo, loggerEnabled, captureBody || metadataOnly)
+		if !loggerEnabled && !metadataOnly {
+			// A config reload may publish a web-text alias after the classification
+			// above; the handler then switches the log to metadata only when it routes
+			// the request to the web line.
+			logging.SetRequestLogMetadataOnlyHook(c, wrapper.switchToMetadataOnly)
+		}
 
 		// Finalize logging after request processing. It is deferred so a handler panic
 		// (recovered by an outer middleware) still releases streaming temp files and goroutines.
@@ -206,6 +213,10 @@ type fileBodySourceFactory interface {
 }
 
 type deferredRequestBodyCapture struct {
+	// mu guards file, source, dropped and the capture counters against a
+	// concurrent Drop.
+	mu            sync.Mutex
+	dropped       bool
 	body          io.ReadCloser
 	file          *os.File
 	source        *logging.FileBodySource
@@ -255,6 +266,8 @@ func (c *deferredRequestBodyCapture) Read(payload []byte) (int, error) {
 		return 0, io.EOF
 	}
 	n, errRead := c.body.Read(payload)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if errRead == io.EOF {
 		c.sawEOF = true
 	}
@@ -262,7 +275,7 @@ func (c *deferredRequestBodyCapture) Read(payload []byte) (int, error) {
 		return n, errRead
 	}
 	c.bytesRead += int64(n)
-	if c.file == nil || c.captureErr != nil {
+	if c.dropped || c.file == nil || c.captureErr != nil {
 		return n, errRead
 	}
 
@@ -307,6 +320,8 @@ func (c *deferredRequestBodyCapture) Finish() error {
 	if c == nil {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.finished {
 		return c.captureErr
 	}
@@ -321,13 +336,19 @@ func (c *deferredRequestBodyCapture) Finish() error {
 }
 
 func (c *deferredRequestBodyCapture) Bytes() ([]byte, string, error) {
-	if c == nil || c.source == nil {
+	if c == nil {
 		return nil, "", nil
 	}
 	if errFinish := c.Finish(); errFinish != nil {
 		return nil, "", errFinish
 	}
-	body, errBytes := c.source.Bytes()
+	c.mu.Lock()
+	source := c.source
+	c.mu.Unlock()
+	if source == nil {
+		return nil, "", nil
+	}
+	body, errBytes := source.Bytes()
 	if errBytes != nil {
 		return nil, "", errBytes
 	}
@@ -354,16 +375,45 @@ func (c *deferredRequestBodyCapture) statusMarker() string {
 }
 
 func (c *deferredRequestBodyCapture) Cleanup() {
-	if c == nil || c.source == nil {
+	if c == nil {
 		return
 	}
 	if errFinish := c.Finish(); errFinish != nil {
 		log.WithError(errFinish).Warn("failed to finish deferred request body capture")
 	}
-	if errCleanup := c.source.Cleanup(); errCleanup != nil {
+	c.mu.Lock()
+	source := c.source
+	c.source = nil
+	c.mu.Unlock()
+	if source == nil {
+		return
+	}
+	if errCleanup := source.Cleanup(); errCleanup != nil {
 		log.WithError(errCleanup).Warn("failed to clean up deferred request body capture")
 	}
-	c.source = nil
+}
+
+// Drop stops capturing and deletes the spooled body immediately. Later reads
+// still pass the body through but write nothing to disk.
+func (c *deferredRequestBodyCapture) Drop() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.dropped = true
+	file, source := c.file, c.source
+	c.file, c.source = nil, nil
+	c.mu.Unlock()
+	if file != nil {
+		if errClose := file.Close(); errClose != nil {
+			log.WithError(errClose).Debug("failed to close dropped request body capture")
+		}
+	}
+	if source != nil {
+		if errCleanup := source.Cleanup(); errCleanup != nil {
+			log.WithError(errCleanup).Warn("failed to clean up dropped request body capture")
+		}
+	}
 }
 
 func attachRequestLogSources(c *gin.Context, logger logging.RequestLogger, loggerEnabled bool) {

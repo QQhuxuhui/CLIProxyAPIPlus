@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
@@ -59,7 +60,20 @@ func CaptureClientRequestBody(c *gin.Context, model string, body []byte) {
 	if c == nil || len(body) == 0 || !IsWebTextModel(model) {
 		return
 	}
+	logging.SwitchRequestLogToMetadataOnly(c)
 	c.Set(clientRequestBodyContextKey, cloneBytes(body))
+}
+
+// markWebTextRequestLog switches the request log to metadata only once routing
+// sends a request to the web line: the request-log middleware classified the
+// request at entry, and a config reload may have published the alias since (G33).
+func markWebTextRequestLog(ctx context.Context, model string) {
+	if ctx == nil || !IsWebTextModel(model) {
+		return
+	}
+	if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil {
+		logging.SwitchRequestLogToMetadataOnly(ginCtx)
+	}
 }
 
 // webTextClientRequestBody returns the client body snapshot for a web-text

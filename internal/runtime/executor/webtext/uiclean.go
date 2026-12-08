@@ -42,6 +42,15 @@ import (
 // the innermost item that continues. A non-blank line inside a fence indented
 // less than the content start of the fence's list item ends the item and with
 // it the fence. Lazy paragraph continuation is not modelled.
+//
+// Outside a fence, a line whose content starts 4 or more columns right of its
+// container's content start is an indented code line unless it continues a
+// paragraph (the previous line was a non-blank paragraph line): the whole line
+// is code. Consecutive such lines, with blank lines between them, form an
+// indented code block; a non-blank line indented less than 4 columns ends it.
+// ATX headings, thematic breaks and setext heading underlines are single-line
+// blocks that leave no open paragraph, so an indented line after them is code;
+// a thematic break also ends the list items opened on its line.
 type codeState struct {
 	fenceChar byte // 0 = not in a fence
 	fenceLen  int
@@ -88,6 +97,101 @@ type codeState struct {
 	// start) of the open list items at quote depth listsQuote.
 	lists      []int
 	listsQuote int
+
+	// para is true when the previous line was a paragraph line, so a line
+	// indented 4+ columns continues it instead of starting indented code.
+	para bool
+	// codeLine is true on an indented code line; fenceLine is true on a line
+	// that opened, continued or closed a fence.
+	codeLine  bool
+	fenceLine bool
+
+	// scan classifies the current line as an ATX heading, thematic break or
+	// setext underline (indented 0-3 columns, outside a fence); see feed.
+	scan lineScan
+}
+
+// lineScan is the per-line state of the single-line block classifier.
+type lineScan struct {
+	state   uint8 // scanNone, scanActive or scanRejected
+	ind     int   // line indentation relative to the blockquote content start
+	hashes  int   // leading '#' count while hScan
+	heading uint8 // hScan, hYes or hNo
+	brkCh   byte  // thematic break character
+	brkN    int   // thematic break character count
+	brkOK   bool  // only brkCh, spaces and tabs so far
+	setCh   byte  // setext underline character
+	setext  uint8 // setNo, setRun or setTrail
+}
+
+const (
+	scanNone uint8 = iota
+	scanActive
+	scanRejected
+)
+
+const (
+	hScan uint8 = iota
+	hYes
+	hNo
+)
+
+const (
+	setNo uint8 = iota
+	setRun
+	setTrail
+)
+
+func isLineSpace(ch byte) bool { return ch == ' ' || ch == '\t' || ch == '\r' }
+
+// startScan starts classifying the line at its first content character ch.
+func (c *codeState) startScan(ch byte) {
+	if c.scan.state != scanNone {
+		return
+	}
+	c.scan.state = scanRejected
+	if c.fenceChar != 0 || c.indentedAt(c.col) {
+		return
+	}
+	c.scan = lineScan{state: scanActive, ind: c.col - c.quoteCol, heading: hScan, brkCh: ch, brkOK: ch == '-' || ch == '*' || ch == '_', setCh: ch}
+	if c.para && (ch == '=' || ch == '-') {
+		c.scan.setext = setRun
+	}
+	c.feed(ch)
+}
+
+// feed advances the single-line block classifier by one line character.
+func (c *codeState) feed(ch byte) {
+	s := &c.scan
+	if s.heading == hScan {
+		switch {
+		case ch == '#' && s.hashes < 6:
+			s.hashes++
+		case isLineSpace(ch) && s.hashes > 0:
+			s.heading = hYes
+		default:
+			s.heading = hNo
+		}
+	}
+	if s.brkOK {
+		if ch == s.brkCh {
+			s.brkN++
+		} else if !isLineSpace(ch) {
+			s.brkOK = false
+		}
+	}
+	switch s.setext {
+	case setRun:
+		if isLineSpace(ch) {
+			s.setext = setTrail
+		} else if ch != s.setCh {
+			s.setext = setNo
+		}
+	case setTrail:
+		if !isLineSpace(ch) {
+			s.setext = setNo
+		}
+	}
 }
 
 // listMarkerState is the progress of a list item marker in the line prefix.
@@ -108,17 +212,27 @@ func (c *codeState) listMarkerText() {
 	}
 }
 
-func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline > 0 }
+func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline > 0 || c.codeLine }
 
 // isMarkRun reports whether ch starts a backtick or tilde run.
 func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
 
 // run applies one run of n backticks or tildes.
 func (c *codeState) run(ch byte, n int) {
+	if c.scan.state == scanActive {
+		for k := 0; k < n; k++ {
+			c.feed(ch)
+		}
+	} else {
+		c.scan.state = scanRejected
+	}
 	c.listMarkerText()
 	atStart := !c.midLine
 	if atStart {
 		c.startContent(c.col)
+	}
+	if c.codeLine {
+		return
 	}
 	if c.closing {
 		// Text after a closing-fence candidate makes the line fence content.
@@ -135,6 +249,7 @@ func (c *codeState) run(ch byte, n int) {
 			// line, so the opener started an inline code span instead.
 			c.inline = c.fenceLen
 			c.endFence()
+			c.fenceLine = false
 			if n == c.inline {
 				c.inline = 0
 			}
@@ -147,6 +262,7 @@ func (c *codeState) run(ch byte, n int) {
 		// A fence interrupts the paragraph, so an open inline span was unmatched.
 		c.inline = 0
 		c.fenceChar, c.fenceLen, c.openLine, c.fenceQuote, c.fenceBase = ch, n, ch == '`', c.quote, c.lineBase
+		c.fenceLine = true
 	case c.inline > 0:
 		if ch == '`' && n == c.inline {
 			c.inline = 0
@@ -158,6 +274,9 @@ func (c *codeState) run(ch byte, n int) {
 
 // char records one ordinary character for line-start tracking.
 func (c *codeState) char(ch byte) {
+	if c.scan.state == scanActive {
+		c.feed(ch)
+	}
 	if ch == ' ' || ch == '\t' || ch == '\r' {
 		if c.midLine {
 			return
@@ -191,11 +310,16 @@ func (c *codeState) char(ch byte) {
 			return
 		}
 		c.containerEnd(c.col)
+		if c.fenceChar == 0 && c.indentedAt(c.col) {
+			// Content indented 4+ columns: neither a blockquote nor a list marker.
+			break
+		}
 		if c.fenceChar == 0 {
 			if ch == '>' {
 				c.quoteMarker()
 				return
 			}
+			c.startScan(ch)
 			if ch == '-' || ch == '*' || ch == '+' || (ch >= '0' && ch <= '9') {
 				c.popLists(c.col - c.quoteCol)
 				if c.col-c.quoteCol-c.listTop() <= 3 {
@@ -226,6 +350,7 @@ func (c *codeState) char(ch byte) {
 		c.listMarkerText()
 		return
 	}
+	c.startScan(ch)
 	c.startContent(c.col)
 	c.closing = false
 }
@@ -262,6 +387,8 @@ func (c *codeState) finishItem(col int, blank bool) {
 		content = c.itemEnd + 1
 	}
 	c.lists = append(c.lists, content-c.quoteCol)
+	// The item's first line starts a new block, not a paragraph continuation.
+	c.para = false
 }
 
 // popLists syncs the open list items with the quote depth of the line and
@@ -305,16 +432,38 @@ func (c *codeState) startContent(col int) {
 		c.popLists(c.lineInd)
 	}
 	c.lineBase = c.listTop()
+	c.codeLine = c.fenceChar == 0 && !c.para && c.lineInd-c.lineBase >= 4
+	c.fenceLine = c.fenceLine || c.fenceChar != 0
 	c.midLine = true
+}
+
+// indentedAt reports, without changing the open list items, whether content at
+// column col would be indented 4+ columns relative to its container's content
+// start: a paragraph continuation or, outside a paragraph, indented code.
+func (c *codeState) indentedAt(col int) bool {
+	ind := col - c.quoteCol
+	top := 0
+	if c.listsQuote == c.quote {
+		for i := len(c.lists) - 1; i >= 0; i-- {
+			if c.lists[i] <= ind {
+				top = c.lists[i]
+				break
+			}
+		}
+	}
+	return ind-top >= 4
 }
 
 // settle applies the container checks that a content character at the current
 // prefix column triggers, so inCode is accurate for that character before it is
 // recorded with char (a line that ends a fence's container may start a call).
 func (c *codeState) settle() {
-	if !c.midLine && c.marker == markerNone && c.fenceChar != 0 {
-		c.containerEnd(c.col)
+	if c.midLine || c.marker != markerNone {
+		return
 	}
+	c.finishItem(c.col, false)
+	c.containerEnd(c.col)
+	c.codeLine = c.fenceChar == 0 && !c.para && c.indentedAt(c.col)
 }
 
 func (c *codeState) endFence() {
@@ -329,6 +478,19 @@ func (c *codeState) newline() {
 	if c.closing {
 		c.endFence()
 	}
+	c.para = c.midLine && !c.codeLine && !c.fenceLine
+	if s := c.scan; s.state == scanActive {
+		heading := s.heading == hYes || (s.heading == hScan && s.hashes > 0)
+		thematicBreak := s.brkOK && s.brkN >= 3
+		if heading || thematicBreak || s.setext != setNo {
+			c.para = false
+		}
+		if thematicBreak {
+			// List markers read on a thematic break line opened no items.
+			c.popLists(s.ind)
+		}
+	}
+	c.scan = lineScan{}
 	if !c.midLine {
 		c.finishItem(c.col, true)
 		// A blank line with fewer blockquote markers ends the blockquote.
@@ -343,6 +505,7 @@ func (c *codeState) newline() {
 	c.marker, c.markerDigits = markerNone, 0
 	c.col, c.quoteCol, c.quoteSpace = 0, 0, false
 	c.lineInd, c.lineBase = 0, 0
+	c.codeLine, c.fenceLine = false, false
 }
 
 // markRun returns the length of the run of s[i] starting at i.

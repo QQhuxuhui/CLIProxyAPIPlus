@@ -438,3 +438,76 @@ func TestRequestLoggingInteractionsResourceNameNonWebTextKeepsBody(t *testing.T)
 		t.Fatal("error log does not contain the non web-text request body")
 	}
 }
+
+// TestRequestLoggingMetadataOnlySwitchMidBody switches the log to metadata only
+// while the handler is still reading a chunked body: the spooled part is
+// deleted at once, no further bytes are written, and the error log holds no body.
+func TestRequestLoggingMetadataOnlySwitchMidBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logsDir := t.TempDir()
+	logger := logging.NewFileRequestLogger(false, logsDir, "", 10)
+	payload := largeWebTextPayload("web-a")
+	partsAfterSwitch, partsAtEnd := -1, -1
+	router := gin.New()
+	router.Use(RequestLoggingMiddleware(logger))
+	router.POST("/v1/responses", func(c *gin.Context) {
+		head := make([]byte, len(payload)/2)
+		if _, errRead := io.ReadFull(c.Request.Body, head); errRead != nil {
+			t.Errorf("read head: %v", errRead)
+		}
+		logging.SwitchRequestLogToMetadataOnly(c)
+		logging.SwitchRequestLogToMetadataOnly(c) // idempotent
+		partsAfterSwitch = countTempParts(t, logsDir)
+		tail, errRead := io.ReadAll(c.Request.Body)
+		if errRead != nil || !bytes.Equal(append(head, tail...), payload) {
+			t.Errorf("handler did not receive the complete body (err=%v)", errRead)
+		}
+		partsAtEnd = countTempParts(t, logsDir)
+		c.Set("API_RESPONSE_ERROR", []*interfaces.ErrorMessage{{StatusCode: 529, Error: errors.New("upstream body " + webTextBodyMarker)}})
+		c.Data(529, "application/json", []byte(`{"echo":"`+webTextBodyMarker+`"}`))
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	request.ContentLength = -1
+	router.ServeHTTP(httptest.NewRecorder(), request)
+
+	if partsAfterSwitch != 0 || partsAtEnd != 0 {
+		t.Fatalf("temp part dirs after switch = %d, after full read = %d, want 0", partsAfterSwitch, partsAtEnd)
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 {
+		t.Fatalf("error logs = %d, want 1", len(logs))
+	}
+	if bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+		t.Fatalf("error log contains a body:\n%.2000s", logs[0])
+	}
+}
+
+// TestRequestLoggingMetadataOnlySwitchNoopWhenLoggerEnabled keeps full logs.
+func TestRequestLoggingMetadataOnlySwitchNoopWhenLoggerEnabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logsDir := t.TempDir()
+	logger := logging.NewFileRequestLogger(true, logsDir, "", 10)
+	payload := []byte(`{"model":"plain","input":"` + webTextBodyMarker + `"}`)
+	router := gin.New()
+	router.Use(RequestLoggingMiddleware(logger))
+	router.POST("/v1/responses", func(c *gin.Context) {
+		_, _ = io.ReadAll(c.Request.Body)
+		logging.SwitchRequestLogToMetadataOnly(c)
+		c.Data(http.StatusOK, "application/json", []byte(`{}`))
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(httptest.NewRecorder(), request)
+	entries, _ := os.ReadDir(logsDir)
+	found := false
+	for _, entry := range entries {
+		content, _ := os.ReadFile(filepath.Join(logsDir, entry.Name()))
+		if bytes.Contains(content, []byte(webTextBodyMarker)) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("enabled request log lost the request body")
+	}
+}
