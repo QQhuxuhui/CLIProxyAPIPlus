@@ -516,6 +516,52 @@ func countOutcome(o *Outcome) {
 	counters.malformedToolCall.Add(int64(o.Counters.MalformedToolCall))
 	counters.extraToolCallDropped.Add(int64(o.Counters.ExtraToolCallDropped))
 	counters.builtinToolCalls.Add(int64(o.Counters.BuiltinToolCalls))
+	tagStats.add(o.Counters.UITags, o.Counters.UnknownTags)
+}
+
+// maxTagStatNames bounds the distinct tag names kept process-wide; further
+// names are counted under "(other)".
+const maxTagStatNames = 200
+
+// tagStats aggregates the UI cleaner's per-name counts process-wide.
+var tagStats = &tagStatsState{removed: map[string]int64{}, unknown: map[string]int64{}}
+
+type tagStatsState struct {
+	mu      sync.Mutex
+	removed map[string]int64
+	unknown map[string]int64
+}
+
+func (t *tagStatsState) add(removed, unknown map[string]int) {
+	if len(removed) == 0 && len(unknown) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	merge := func(dst map[string]int64, src map[string]int) {
+		for name, n := range src {
+			if _, ok := dst[name]; !ok && len(dst) >= maxTagStatNames {
+				name = "(other)"
+			}
+			dst[name] += int64(n)
+		}
+	}
+	merge(t.removed, removed)
+	merge(t.unknown, unknown)
+}
+
+func (t *tagStatsState) snapshot() (removed, unknown map[string]int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	removed = make(map[string]int64, len(t.removed))
+	for k, v := range t.removed {
+		removed[k] = v
+	}
+	unknown = make(map[string]int64, len(t.unknown))
+	for k, v := range t.unknown {
+		unknown[k] = v
+	}
+	return removed, unknown
 }
 
 // StatusSnapshot is the management payload of GET /v0/management/web-text/models.
@@ -576,6 +622,11 @@ type CountersSnapshot struct {
 	BuiltinToolCalls      int64 `json:"builtin_tool_calls"`
 	ModelMismatch         int64 `json:"model_mismatch"`
 	ModelUnknown          int64 `json:"model_unknown"`
+	// UITagsRemoved counts removed UI component tags (and <CodeBlock>
+	// components turned into fences) by name; UnknownTags counts kept tag
+	// names seen in answer prose, to spot UI components the cleaner misses.
+	UITagsRemoved map[string]int64 `json:"ui_tags_removed"`
+	UnknownTags   map[string]int64 `json:"ui_tags_unknown"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -646,6 +697,7 @@ func Snapshot() StatusSnapshot {
 		ModelMismatch:         counters.modelMismatch.Load(),
 		ModelUnknown:          counters.modelUnknown.Load(),
 	}
+	snap.Counters.UITagsRemoved, snap.Counters.UnknownTags = tagStats.snapshot()
 	fillControlSnapshot(&snap)
 	return snap
 }

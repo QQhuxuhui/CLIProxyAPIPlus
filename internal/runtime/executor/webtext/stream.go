@@ -51,6 +51,9 @@ type Counters struct {
 	PossibleEcho         int
 	EchoMessagesDropped  int
 	UITagsRemoved        int
+	// UITags and UnknownTags are the cleaner's per-name tag counts.
+	UITags      map[string]int
+	UnknownTags map[string]int
 }
 
 // Outcome describes a finished stream.
@@ -277,6 +280,7 @@ func (p *Processor) replaceCurrent(text string) {
 	p.counters.MalformedToolCall = 0
 	p.counters.ExtraToolCallDropped = 0
 	p.counters.UITagsRemoved = 0
+	p.counters.UITags, p.counters.UnknownTags = nil, nil
 	p.anyText = len(p.texts) > 0
 	for i := range p.texts {
 		if p.proxyEnd != EndNone {
@@ -404,6 +408,7 @@ func (p *Processor) flushUI() {
 // emitClean records visible text after UI cleaning and passes it on.
 func (p *Processor) emitClean(s string) {
 	p.counters.UITagsRemoved = p.ui.Removed
+	p.counters.UITags, p.counters.UnknownTags = p.ui.Tags, p.ui.Unknown
 	p.emitText(s)
 }
 

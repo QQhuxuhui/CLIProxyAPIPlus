@@ -121,3 +121,54 @@ func TestUICleanCodeBlockUnclosedAndNoLanguage(t *testing.T) {
 		t.Fatalf("\n got %q\nwant %q", got, want)
 	}
 }
+
+func TestUICleanKeepsUserMarkupInProse(t *testing.T) {
+	cases := []string{
+		// A raw HTML document: <title> is also a UI component name.
+		"<!DOCTYPE html>\n<html lang=\"zh\">\n<head><title>我的页面</title></head>\n<body><div class=\"box\">hi</div></body>\n</html>",
+		// MathML.
+		"<math><mi>x</mi><mo>=</mo><mn>1</mn></math>",
+		// JSX with expression attributes and an unknown component.
+		"<Button onClick={() => setOpen(true)} variant=\"primary\">打开</Button>",
+		// Android layout XML.
+		"<LinearLayout android:orientation=\"vertical\"><TextView android:text=\"@string/hi\"/></LinearLayout>",
+		// Self-closing unknown tags and Vue directives.
+		"<my-widget v-if=\"show\" :items=\"list\"/> <br/> <img src=\"a.png\"/>",
+	}
+	for _, in := range cases {
+		if got, _ := cleanChunks(in); got != in {
+			t.Errorf("changed\n got %q\nwant %q", got, in)
+		}
+	}
+}
+
+func TestUICleanCountsTagsByName(t *testing.T) {
+	var u uiCleaner
+	_ = u.Push("a<badge color=\"x\">b</badge> <LinearLayout a=\"1\"></LinearLayout> <CodeBlock language=\"go\">\nx\n</CodeBlock> <svg><title>t</title></svg>")
+	_ = u.Flush()
+	if u.Tags["badge"] != 1 || u.Tags["codeblock"] != 1 || len(u.Tags) != 2 {
+		t.Fatalf("Tags = %v", u.Tags)
+	}
+	if u.Unknown["linearlayout"] != 1 || u.Unknown["title"] != 0 || len(u.Unknown) != 1 {
+		t.Fatalf("Unknown = %v", u.Unknown)
+	}
+	for i := 0; i < maxUnknownTagNames+10; i++ {
+		countTag(&u.Unknown, strings.Repeat("x", i+1), maxUnknownTagNames)
+	}
+	if len(u.Unknown) > maxUnknownTagNames {
+		t.Fatalf("unknown names not bounded: %d", len(u.Unknown))
+	}
+}
+
+func TestTagStatsAggregateBounded(t *testing.T) {
+	st := &tagStatsState{removed: map[string]int64{}, unknown: map[string]int64{}}
+	st.add(map[string]int{"badge": 2}, map[string]int{"div": 1})
+	st.add(map[string]int{"badge": 1}, nil)
+	for i := 0; i < maxTagStatNames+5; i++ {
+		st.add(nil, map[string]int{strings.Repeat("y", i+1): 1})
+	}
+	removed, unknown := st.snapshot()
+	if removed["badge"] != 3 || unknown["div"] != 1 || unknown["(other)"] == 0 || len(unknown) > maxTagStatNames+1 {
+		t.Fatalf("removed=%v unknown size=%d other=%d", removed, len(unknown), unknown["(other)"])
+	}
+}

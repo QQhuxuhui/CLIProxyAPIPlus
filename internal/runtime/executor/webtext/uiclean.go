@@ -561,24 +561,8 @@ var uiKnownTags = map[string]struct{}{
 	"weatherlivesource": {},
 }
 
-// htmlTags are common HTML element names left untouched in prose.
-var htmlTags = func() map[string]struct{} {
-	names := `a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption code col
-colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6
-head header hr html i iframe img input ins kbd label legend li link main map mark meta meter nav noscript object ol optgroup
-option output p param picture pre progress q rp rt ruby s samp script section select slot small source span strong style
-sub summary sup table tbody td template textarea tfoot th thead time tr track u ul var video wbr svg path g circle rect line
-polyline polygon`
-	out := map[string]struct{}{}
-	for _, n := range strings.Fields(names) {
-		out[n] = struct{}{}
-	}
-	return out
-}()
-
 var (
 	uiTagRe     = regexp.MustCompile(`^<(/?)([A-Za-z][\w.:-]*)((?:\s+[^<>]*?)?)\s*(/?)>$`)
-	uiAttrKV    = regexp.MustCompile(`[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+)`)
 	uiValueAttr = regexp.MustCompile(`(?:^|\s)value\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 )
 
@@ -593,6 +577,9 @@ const maxPendingDirective = 4096
 
 // uiTag is the classification of a complete "<...>" candidate.
 type uiTag struct {
+	// name is the lower-case tag name ("" when tag is not a tag candidate
+	// or is a bare generic like List<Text>).
+	name   string
 	remove bool
 	// known is true for a name in uiKnownTags.
 	known   bool
@@ -617,7 +604,7 @@ func classifyUITag(tag string, prev rune) uiTag {
 	if !closing && bare && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
 		return uiTag{}
 	}
-	out := uiTag{closing: closing, self: selfClose}
+	out := uiTag{name: name, closing: closing, self: selfClose}
 	if _, ok := uiKnownTags[name]; ok {
 		out.remove, out.known = true, true
 		if name == "entity" && !closing {
@@ -627,18 +614,10 @@ func classifyUITag(tag string, prev rune) uiTag {
 		}
 		return out
 	}
-	if !closing && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
-		return uiTag{}
-	}
-	if strings.Contains(strings.ReplaceAll(attrs, " ", ""), "={") {
-		out.remove = true
-		return out
-	}
-	if _, ok := htmlTags[name]; ok {
-		return uiTag{}
-	}
-	out.remove = selfClose || uiAttrKV.MatchString(attrs)
-	return out
+	// Unknown tags are always kept: downstream answers carry every kind of
+	// markup (XML, JSX, Vue, Android layouts, SVG...), and deleting a user's
+	// tag is worse than leaving an unrecognised UI tag visible.
+	return uiTag{name: name, closing: closing, self: selfClose}
 }
 
 // isUITag reports whether a complete "<...>" candidate is UI markup.
@@ -672,16 +651,38 @@ type uiCleaner struct {
 	lineTag     bool
 	// skip counts the open {#each} template loops whose body lines are dropped.
 	skip int
-	// svgDepth counts the open <svg> elements in prose. Inside an SVG every
-	// tag is kept: SVG element names (title, text, linearGradient, stop,
-	// filter...) overlap with UI component names or carry attributes, and a
-	// model answering with raw SVG outside a code fence must not lose them.
+	// svgDepth counts the open <svg>, <math> and <html> elements in prose.
+	// Inside them every tag is kept: their element names (title, text,
+	// linearGradient, stop...) overlap with UI component names, and a model
+	// answering with a raw document outside a code fence must not lose them.
 	svgDepth int
 	// codeBlock is true inside a <CodeBlock> component, which ChatGPT uses
 	// instead of a Markdown fence; its content is emitted unchanged inside a
 	// fence. codeBlockStart drops the line break right after the opening tag.
 	codeBlock      bool
 	codeBlockStart bool
+
+	// Tags counts removed UI tags (and converted <CodeBlock> components) by
+	// lower-case name; Unknown counts the names of kept tags in prose that
+	// are not UI components, so operators can spot new components.
+	Tags    map[string]int
+	Unknown map[string]int
+}
+
+// maxUnknownTagNames bounds the distinct unknown tag names one cleaner records.
+const maxUnknownTagNames = 64
+
+func countTag(m *map[string]int, name string, limit int) {
+	if name == "" {
+		return
+	}
+	if *m == nil {
+		*m = map[string]int{}
+	}
+	if _, ok := (*m)[name]; !ok && limit > 0 && len(*m) >= limit {
+		return
+	}
+	(*m)[name]++
 }
 
 var codeBlockLangAttr = regexp.MustCompile(`(?i)(?:^|\s)(?:language|lang)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
@@ -722,7 +723,15 @@ func (u *uiCleaner) classify(tag string) uiTag {
 	if u.svgDepth > 0 {
 		return uiTag{}
 	}
-	return classifyUITag(tag, u.prev)
+	t := classifyUITag(tag, u.prev)
+	if !t.closing {
+		if t.remove {
+			countTag(&u.Tags, t.name, 0)
+		} else {
+			countTag(&u.Unknown, t.name, maxUnknownTagNames)
+		}
+	}
+	return t
 }
 
 // openCodeBlock starts a Markdown fence for a <CodeBlock> component.
@@ -733,17 +742,18 @@ func (u *uiCleaner) openCodeBlock(lang string, emit func(string)) {
 	emit("```" + lang + "\n")
 	u.codeBlock, u.codeBlockStart = true, true
 	u.Removed++
+	countTag(&u.Tags, "codeblock", 0)
 }
 
-// svgTagAt reports whether buf[i:] starts an SVG tag: 1 for "<svg", -1 for
-// "</svg", 0 otherwise (case-insensitive, the name must end at a space,
+// svgTagAt reports whether buf[i:] starts a document element tag (svg, math
+// or html): 1 for an opening tag, -1 for a closing tag, 0 otherwise (case-insensitive, the name must end at a space,
 // '>' or '/'). hold is true when buf ends before that can be decided.
 func svgTagAt(buf string, i int, final bool) (kind int, hold bool) {
 	rest := buf[i:]
 	for _, cand := range [...]struct {
 		prefix string
 		kind   int
-	}{{"</svg", -1}, {"<svg", 1}} {
+	}{{"</svg", -1}, {"<svg", 1}, {"</math", -1}, {"<math", 1}, {"</html", -1}, {"<html", 1}} {
 		n := len(cand.prefix)
 		if len(rest) <= n {
 			if !final && strings.HasPrefix(cand.prefix, strings.ToLower(rest)) {

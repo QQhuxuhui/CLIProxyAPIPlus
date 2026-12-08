@@ -1153,3 +1153,14 @@ test('web text confirms enabling and disabling, and classifies save and restore 
   assert.equal(wtl.restoreResult(404, {}), 'error');
   assert.equal(wtl.restoreResult(401, {}), 'auth');
 });
+
+test('web text counterRows skips map fields and tagRows sorts by count', () => {
+  const rows = plain(wtl.counterRows({ requests: 3, ui_tags_removed: { badge: 2 }, future_count: 4 }));
+  assert.ok(rows.some((r) => r.key === 'future_count' && r.value === 4));
+  assert.ok(!rows.some((r) => r.key === 'ui_tags_removed'));
+  assert.deepEqual(plain(wtl.tagRows({ box: 1, badge: 5, cite: 5, zero: 0 })), [
+    { name: 'badge', count: 5 }, { name: 'cite', count: 5 }, { name: 'box', count: 1 }
+  ]);
+  assert.equal(plain(wtl.tagRows({ a: 1, b: 2, c: 3 }, 2)).length, 2);
+  assert.deepEqual(plain(wtl.tagRows(undefined)), []);
+});

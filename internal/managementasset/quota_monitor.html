@@ -595,6 +595,7 @@
   .wt-small-btn:disabled { opacity: .45; cursor: default; }
   .wt-select { height: 26px; padding: 0 6px; font-size: 12px; color: var(--text-2); border: 1px solid var(--line-2); border-radius: 6px; }
   .wt-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+  .wt-tags { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
   .wt-list li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
   .wt-list li b { color: var(--text); font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
   .wt-list li span { color: var(--text-3); overflow-wrap: anywhere; }
@@ -1153,6 +1154,14 @@
       <section class="pv-section" aria-labelledby="wt-h-counters">
         <header><h3 id="wt-h-counters">计数器</h3><span class="pv-note">服务启动以来累计</span></header>
         <div id="wt-counters" class="pool-cards" style="margin:0"></div>
+      </section>
+
+      <section class="pv-section" aria-labelledby="wt-h-tags">
+        <header><h3 id="wt-h-tags">标签清洗</h3><span class="pv-note">服务启动以来累计；「保留的未知标签」里若出现网页组件名，说明有漏删</span></header>
+        <div class="wt-tags">
+          <div><div class="pv-note">已清洗的网页组件（CodeBlock 为转成代码块）</div><ul id="wt-tags-removed" class="wt-list"></ul></div>
+          <div><div class="pv-note">保留的未知标签（正文中见到的）</div><ul id="wt-tags-unknown" class="wt-list"></ul></div>
+        </div>
       </section>
 
       <section class="pv-section" aria-labelledby="wt-h-aliases">
@@ -3644,9 +3653,21 @@
         rows.push({ key: entry[0], label: entry[1], value: Number(counters[entry[0]]) || 0 });
       });
       Object.keys(counters).sort().forEach(function (key) {
-        if (!seen[key]) rows.push({ key: key, label: key, value: Number(counters[key]) || 0 });
+        var v = counters[key];
+        if (seen[key] || (v !== null && typeof v === 'object')) return;
+        rows.push({ key: key, label: key, value: Number(v) || 0 });
       });
       return rows;
+    },
+    // tagRows turns a {name: count} map into rows sorted by count (desc), then name.
+    tagRows: function (map, limit) {
+      var rows = [];
+      Object.keys(map || {}).forEach(function (name) {
+        var n = Number(map[name]) || 0;
+        if (n > 0) rows.push({ name: String(name), count: n });
+      });
+      rows.sort(function (a, b) { return b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+      return limit ? rows.slice(0, limit) : rows;
     },
     // validTime returns the ISO string when it names a real instant (Go zero times are dropped).
     validTime: function (value) {
@@ -3694,7 +3715,9 @@
           currentRound: Number(d.current_round) || 0, latestRound: Number(d.latest_round) || 0,
           recent: (d.recent || []).map(function (r) { return { round: Number(r.round) || 0, outcome: String(r.outcome || ''), finishedAt: t(r.finished_at) }; })
         },
-        counters: WebTextLogic.counterRows(raw.counters)
+        counters: WebTextLogic.counterRows(raw.counters),
+        tagsRemoved: WebTextLogic.tagRows((raw.counters || {}).ui_tags_removed, 40),
+        tagsUnknown: WebTextLogic.tagRows((raw.counters || {}).ui_tags_unknown, 40)
       };
     },
     discoveryText: function (d) {
@@ -4023,6 +4046,12 @@
     wtSetHtml(wtEl('counters'), s.counters.map(function (c) {
       return '<div class="pool-metric">' + escapeHtml(c.label) + '<strong>' + c.value.toLocaleString('en-US') + '</strong></div>';
     }).join(''));
+    var tagList = function (rows) {
+      if (!rows.length) return '<li class="pv-note">暂无</li>';
+      return rows.map(function (r) { return '<li><span class="wt-mono">&lt;' + escapeHtml(r.name) + '&gt;</span> × ' + r.count.toLocaleString('en-US') + '</li>'; }).join('');
+    };
+    wtSetHtml(wtEl('tags-removed'), tagList(s.tagsRemoved));
+    wtSetHtml(wtEl('tags-unknown'), tagList(s.tagsUnknown));
 
     var now = Date.now(), rows = '';
     s.aliases.forEach(function (a) {
