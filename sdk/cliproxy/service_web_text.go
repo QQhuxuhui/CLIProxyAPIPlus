@@ -118,6 +118,15 @@ func (s *Service) webTextConflictNames(cfg *config.Config) map[string]string {
 				add(model.Name, "codex-api-key model")
 				add(model.Alias, "codex-api-key model alias")
 			}
+			// The exact IDs codex API-key registration publishes, account prefix forms included.
+			entry := &cfg.CodexKey[i]
+			models := applyExcludedModels(buildCodexConfigModels(entry), entry.ExcludedModels)
+			models = s.appendPluginModels("codex", models)
+			for _, model := range applyModelPrefixes(models, strings.TrimSpace(entry.Prefix), cfg.ForceModelPrefix) {
+				if model != nil {
+					add(model.ID, "codex-api-key model")
+				}
+			}
 		}
 		for _, entry := range cfg.OAuthModelAlias["codex"] {
 			add(entry.Alias, "oauth-model-alias.codex alias")

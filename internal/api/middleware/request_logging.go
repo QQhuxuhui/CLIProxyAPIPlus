@@ -16,7 +16,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -49,6 +51,22 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		loggerEnabled := logger.IsEnabled()
 		captureBody := shouldCaptureRequestBody(loggerEnabled, c.Request)
 
+		// With request logging disabled, web-text requests must never have their bodies
+		// persisted: they are logged on error with metadata only and never spooled to disk.
+		// The check is skipped entirely when no web-text alias is published.
+		checkWebText := !loggerEnabled && coreauth.HasCodexWebTextModels()
+		metadataOnly := false
+		if checkWebText {
+			metadataOnly = coreauth.IsCodexWebTextModel(modelFromRequestPath(c.Request))
+			if !metadataOnly && !captureBody {
+				model, determined := peekRequestBodyModel(c.Request)
+				// When the model cannot be determined within the peek bound (for example a
+				// large body whose "model" key comes after the messages), stay conservative
+				// and keep the body off disk: it may belong to a web-text alias.
+				metadataOnly = !determined || coreauth.IsCodexWebTextModel(model)
+			}
+		}
+
 		// Capture request information
 		requestInfo, err := captureRequestInfo(c, captureBody)
 		if err != nil {
@@ -57,15 +75,23 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if checkWebText && !metadataOnly && captureBody {
+			metadataOnly = coreauth.IsCodexWebTextModel(gjson.GetBytes(requestInfo.Body, "model").String())
+		}
+		if metadataOnly {
+			// The raw bytes stay on the context for handler reuse (memory only).
+			requestInfo.Body = nil
+		}
 
 		// Create response writer wrapper
 		wrapper := NewResponseWriterWrapper(c.Writer, logger, requestInfo)
 		if !loggerEnabled {
 			wrapper.logOnErrorOnly = true
 		}
+		wrapper.metadataOnly = metadataOnly
 		c.Writer = wrapper
 		attachRequestLogSources(c, logger, loggerEnabled)
-		attachDeferredRequestBodyCapture(c.Request, logger, requestInfo, loggerEnabled, captureBody)
+		attachDeferredRequestBodyCapture(c.Request, logger, requestInfo, loggerEnabled, captureBody || metadataOnly)
 
 		// Finalize logging after request processing. It is deferred so a handler panic
 		// (recovered by an outer middleware) still releases streaming temp files and goroutines.
@@ -78,6 +104,91 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		// Process the request
 		c.Next()
 	}
+}
+
+// modelFromRequestPath returns the model named in a Gemini-style URL path
+// (".../models/{model}:{method}"), or "" when the path names none.
+func modelFromRequestPath(req *http.Request) string {
+	if req == nil || req.URL == nil {
+		return ""
+	}
+	path := req.URL.Path
+	idx := strings.LastIndex(path, "/models/")
+	if idx < 0 {
+		return ""
+	}
+	rest := path[idx+len("/models/"):]
+	if cut := strings.IndexAny(rest, ":/"); cut >= 0 {
+		rest = rest[:cut]
+	}
+	return strings.TrimSpace(rest)
+}
+
+// peekedRequestBody replays the peeked prefix before the unread remainder of a body.
+type peekedRequestBody struct {
+	io.Reader
+	io.Closer
+}
+
+// peekRequestBodyModel reads at most maxErrorOnlyCapturedRequestBodyBytes of a JSON
+// request body to find its top-level "model" field, then restores req.Body so the
+// handler still receives the complete body. Nothing is written to disk. determined is
+// false when the body may carry a model that could not be read within the bound.
+func peekRequestBodyModel(req *http.Request) (model string, determined bool) {
+	if req == nil || req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0 {
+		return "", true
+	}
+	contentType := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		return "", true
+	}
+	original := req.Body
+	prefix, errRead := io.ReadAll(io.LimitReader(original, maxErrorOnlyCapturedRequestBodyBytes))
+	req.Body = &peekedRequestBody{Reader: io.MultiReader(bytes.NewReader(prefix), original), Closer: original}
+	if errRead != nil {
+		return "", false
+	}
+	if len(prefix) == 0 {
+		return "", true
+	}
+	payload := decodePeekedRequestBody(prefix, req.Header.Get("Content-Encoding"))
+	if payload == nil {
+		return "", false
+	}
+	model = gjson.GetBytes(payload, "model").String()
+	if model != "" {
+		return model, true
+	}
+	// A body that fit entirely inside the bound and has no model is not a web-text request.
+	return "", int64(len(prefix)) < maxErrorOnlyCapturedRequestBodyBytes
+}
+
+// decodePeekedRequestBody decodes a possibly truncated body prefix. A truncated zstd
+// stream yields the bytes decoded so far; unsupported encodings yield nil.
+func decodePeekedRequestBody(prefix []byte, encoding string) []byte {
+	encoding = strings.TrimSpace(encoding)
+	if encoding == "" || strings.EqualFold(encoding, "identity") {
+		return prefix
+	}
+	parts := strings.Split(encoding, ",")
+	body := prefix
+	for i := len(parts) - 1; i >= 0; i-- {
+		switch strings.ToLower(strings.TrimSpace(parts[i])) {
+		case "", "identity":
+			continue
+		case "zstd":
+			decoder, errNewReader := zstd.NewReader(bytes.NewReader(body))
+			if errNewReader != nil {
+				return nil
+			}
+			decoded, _ := io.ReadAll(io.LimitReader(decoder, maxErrorOnlyCapturedRequestBodyBytes))
+			decoder.Close()
+			body = decoded
+		default:
+			return nil
+		}
+	}
+	return body
 }
 
 type fileBodySourceFactory interface {

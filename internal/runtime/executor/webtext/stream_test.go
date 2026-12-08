@@ -420,8 +420,10 @@ func TestPipelineFenceVariantsExampleKept(t *testing.T) {
 		"inline triple":    "Use ```" + call + "``` inline.",
 		"tilde not fence":  "a ~~~ b " + call,
 		"backticks closer": "Example:\n````\n" + call + "\n`````\n" + call,
+		"double inline":    "Use `` ` " + call + " `` inline.",
+		"double closed":    "Use `` ` `` then " + call,
 	}
-	wantCalls := map[string]int{"tilde not fence": 1, "backticks closer": 1}
+	wantCalls := map[string]int{"tilde not fence": 1, "backticks closer": 1, "double closed": 1}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
 			// Feed one byte per chunk so fences and tags are split across chunks.

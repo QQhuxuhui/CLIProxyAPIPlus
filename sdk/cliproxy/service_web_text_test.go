@@ -510,3 +510,65 @@ func TestWebTextDiscoveryLoopRunsAndStopsOnReload(t *testing.T) {
 		t.Fatal("discovery loop must stop at shutdown")
 	}
 }
+
+func TestWebTextAliasConflictsWithPrefixedCodexAPIKeyModels(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		stubWebTextHooks(t)
+		cfg := webTextTestConfig("team/lookup", "team/web-ok", "web-ok")
+		cfg.ForceModelPrefix = force
+		cfg.CodexKey = []config.CodexKey{{APIKey: "k1", Prefix: "team", Models: []internalconfig.CodexModel{{Name: "upstream", Alias: "lookup"}}}}
+		service := &Service{cfg: cfg}
+		service.applyWebTextConfig(cfg)
+
+		apiKeyAuth := &coreauth.Auth{
+			ID:       "wt-prefixed-apikey",
+			Provider: "codex",
+			Prefix:   "team",
+			Status:   coreauth.StatusActive,
+			Attributes: map[string]string{
+				coreauth.AttributeAPIKey:      "k1",
+				coreauth.AttributeConfigIndex: "0",
+				coreauth.AttributeSource:      "config:codex:test",
+			},
+		}
+		if _, ok := registerForTest(t, service, apiKeyAuth)["team/lookup"]; !ok {
+			t.Fatalf("force=%v: API key must register team/lookup", force)
+		}
+		got := service.effectiveWebTextAliases()
+		if len(got) != 2 || got[0] != "team/web-ok" || got[1] != "web-ok" {
+			t.Fatalf("force=%v: effective aliases = %v, want [team/web-ok web-ok]", force, got)
+		}
+		if coreauth.IsCodexWebTextModel("team/lookup") {
+			t.Fatalf("force=%v: team/lookup must be dropped", force)
+		}
+	}
+}
+
+func TestWebTextAliasConflictsWithPrefixedPluginAPIKeyModels(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		stubWebTextHooks(t)
+		cfg := webTextTestConfig("team/lookup", "web-ok")
+		cfg.ForceModelPrefix = force
+		service := &Service{cfg: cfg}
+		service.applyWebTextConfig(cfg)
+
+		auth := &coreauth.Auth{
+			ID:         "wt-plugin-prefixed-apikey",
+			Provider:   "codex",
+			Prefix:     "team",
+			Status:     coreauth.StatusActive,
+			Attributes: map[string]string{coreauth.AttributeAuthKind: coreauth.AuthKindAPIKey, coreauth.AttributeAPIKey: "pk"},
+		}
+		reg := internalregistry.GetGlobalRegistry()
+		reg.UnregisterClient(auth.ID)
+		t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+		service.registerPluginCatalogModels(auth, "codex", coreauth.AuthKindAPIKey, nil, []*ModelInfo{{ID: "lookup"}})
+		if _, ok := registeredModels(t, auth.ID)["team/lookup"]; !ok {
+			t.Fatalf("force=%v: plugin API key must register team/lookup", force)
+		}
+		got := service.effectiveWebTextAliases()
+		if len(got) != 1 || got[0] != "web-ok" {
+			t.Fatalf("force=%v: effective aliases = %v, want [web-ok]", force, got)
+		}
+	}
+}

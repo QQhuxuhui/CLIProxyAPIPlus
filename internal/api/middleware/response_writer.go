@@ -48,6 +48,7 @@ type ResponseWriterWrapper struct {
 	statusCode          int                        // statusCode stores the HTTP status code of the response.
 	headers             map[string][]string        // headers stores the response headers.
 	logOnErrorOnly      bool                       // logOnErrorOnly enables logging only when an error response is detected.
+	metadataOnly        bool                       // metadataOnly drops every request/response body from the log (web-text with logging off).
 	firstChunkTimestamp time.Time                  // firstChunkTimestamp captures TTFB for streaming responses.
 	finalized           bool                       // finalized marks that Finalize already ran.
 }
@@ -107,6 +108,9 @@ func (w *ResponseWriterWrapper) Write(data []byte) (int, error) {
 }
 
 func (w *ResponseWriterWrapper) shouldBufferResponseBody() bool {
+	if w.metadataOnly {
+		return false
+	}
 	if w.logger != nil && w.logger.IsEnabled() {
 		return true
 	}
@@ -168,7 +172,7 @@ func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
 	// If streaming, initialize streaming log writer.
 	// Skip it once Finalize ran, otherwise a late write (for example from a recovery
 	// middleware after a handler panic) would allocate temp files nobody closes.
-	if w.isStreaming && !w.finalized && w.logger.IsEnabled() {
+	if w.isStreaming && !w.finalized && !w.metadataOnly && w.logger.IsEnabled() {
 		streamWriter, err := w.logger.LogStreamingRequest(
 			w.requestInfo.URL,
 			w.requestInfo.Method,
@@ -383,11 +387,33 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 		return nil
 	}
 
+	if w.metadataOnly {
+		// Record method, path, status, timing and headers only; no body of any kind.
+		cleanupFileBodySources(websocketTimelineSource, apiRequestSource, apiResponseSource, apiWebsocketTimelineSource)
+		return w.logRequest(nil, finalStatusCode, w.cloneHeaders(), nil, nil, nil, nil, nil, nil, nil, nil, nil, w.extractAPIResponseTimestamp(c), statusOnlyAPIErrors(slicesAPIResponseError), forceLog)
+	}
+
 	apiRequest := w.extractAPIRequest(c)
 	if forceLog && len(apiRequest) == 0 {
 		apiRequest = w.extractDeferredAPIRequest(c)
 	}
 	return w.logRequest(w.extractRequestBody(c), finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), websocketTimelineSource, apiRequest, apiRequestSource, w.extractAPIResponse(c), apiResponseSource, w.extractAPIWebsocketTimeline(c), apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
+}
+
+// statusOnlyAPIErrors keeps only the status codes of upstream errors: their texts
+// usually carry the upstream response body, which metadata-only logs must not hold.
+func statusOnlyAPIErrors(apiErrors []*interfaces.ErrorMessage) []*interfaces.ErrorMessage {
+	if len(apiErrors) == 0 {
+		return nil
+	}
+	out := make([]*interfaces.ErrorMessage, 0, len(apiErrors))
+	for _, apiError := range apiErrors {
+		if apiError == nil {
+			continue
+		}
+		out = append(out, &interfaces.ErrorMessage{StatusCode: apiError.StatusCode})
+	}
+	return out
 }
 
 // discardableStreamWriter is implemented by streaming log writers that can release their

@@ -1126,3 +1126,52 @@ func TestReplacedContentNonStreamAndStream(t *testing.T) {
 		t.Fatalf("stream must not complete with replaced text:\n%s", text)
 	}
 }
+
+func TestMultiBacktickInlineExampleKeptNonStreamAndStream(t *testing.T) {
+	call := `<tool_call>{"name":"get_weather","arguments":{"city":"Paris"}}</tool_call>`
+	cases := map[string]string{
+		"double with single inside": "Example: `` ` " + call + " `` done",
+		"triple with double inside": "Example: ``` `` " + call + " ``` done",
+		"single with double inside": "Example: ` `` " + call + " ` done",
+		"line-start quad with pair": "```` `` " + call + " ```` done",
+	}
+	responses := `{"model":"gpt-6-web","input":"weather?","tools":[{"type":"function","name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}`
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			// One byte per chunk splits every backtick run across chunks.
+			split := []string{assistantMsg("m1", "", "gpt-6-t-mini"), appendLine(text[:1])}
+			for i := 1; i < len(text); i++ {
+				split = append(split, contLine(text[i:i+1]))
+			}
+			bodies := map[string]string{
+				"one chunk":      sseBody(assistantMsg("m1", text, "gpt-6-t-mini")),
+				"byte per chunk": sseBody(split...),
+			}
+			for mode, body := range bodies {
+				h := newHarness(t, webTextConfig(defaultCandidate()))
+				h.web.reply = func(int, string) fakeReply { return fakeReply{body: body} }
+				resp, err := h.execute(t, sdktranslator.FormatOpenAIResponse, responses)
+				if err != nil {
+					t.Fatalf("%s non-stream: %v", mode, err)
+				}
+				out := gjson.ParseBytes(resp.Payload)
+				if strings.Contains(string(resp.Payload), `"function_call"`) || out.Get("output.0.content.0.text").String() != text {
+					t.Fatalf("%s non-stream output %s", mode, resp.Payload)
+				}
+				streamText, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responses)
+				if err != nil {
+					t.Fatalf("%s stream: %v", mode, err)
+				}
+				var got strings.Builder
+				for _, p := range dataPayloads(streamText) {
+					if p.Get("type").String() == "response.output_text.delta" {
+						got.WriteString(p.Get("delta").String())
+					}
+				}
+				if strings.Contains(streamText, `"function_call"`) || got.String() != text {
+					t.Fatalf("%s stream text %q\n%s", mode, got.String(), streamText)
+				}
+			}
+		})
+	}
+}

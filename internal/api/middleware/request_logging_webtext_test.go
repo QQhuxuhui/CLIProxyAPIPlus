@@ -1,0 +1,281 @@
+package middleware
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+)
+
+const webTextBodyMarker = "WEBTEXT-SECRET-MARKER-7f3a"
+
+func publishWebTextAliases(t *testing.T, names ...string) {
+	t.Helper()
+	coreauth.SetCodexWebTextModels(names)
+	t.Cleanup(func() { coreauth.SetCodexWebTextModels(nil) })
+}
+
+// largeWebTextPayload builds a JSON body above the in-memory capture threshold so the
+// disabled logger would normally spool it to a temp file.
+func largeWebTextPayload(model string) []byte {
+	payload := []byte(`{"model":"` + model + `","input":"` + webTextBodyMarker)
+	payload = append(payload, bytes.Repeat([]byte("x"), int(maxErrorOnlyCapturedRequestBodyBytes)+1024)...)
+	return append(payload, []byte(`"}`)...)
+}
+
+func countTempParts(t *testing.T, dir string) int {
+	t.Helper()
+	entries, errRead := os.ReadDir(dir)
+	if errRead != nil {
+		t.Fatalf("read logs dir: %v", errRead)
+	}
+	count := 0
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "request-log-parts-") {
+			count++
+		}
+	}
+	return count
+}
+
+func readErrorLogs(t *testing.T, dir string) [][]byte {
+	t.Helper()
+	entries, errRead := os.ReadDir(dir)
+	if errRead != nil {
+		t.Fatalf("read logs dir: %v", errRead)
+	}
+	var logs [][]byte
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "error-") && strings.HasSuffix(entry.Name(), ".log") {
+			content, errFile := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if errFile != nil {
+				t.Fatalf("read error log: %v", errFile)
+			}
+			logs = append(logs, content)
+		}
+	}
+	return logs
+}
+
+type webTextCase struct {
+	path    string
+	payload []byte
+	status  int
+	chunked bool
+}
+
+func runWebTextRequest(t *testing.T, tc webTextCase) (logsDir string, tempPartsDuring int) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	logsDir = t.TempDir()
+	logger := logging.NewFileRequestLogger(false, logsDir, "", 10)
+
+	tempPartsDuring = -1
+	router := gin.New()
+	router.Use(RequestLoggingMiddleware(logger))
+	router.POST("/*path", func(c *gin.Context) {
+		body, errRead := io.ReadAll(c.Request.Body)
+		if errRead != nil || !bytes.Equal(body, tc.payload) {
+			t.Errorf("handler did not receive the complete body (err=%v, len=%d want %d)", errRead, len(body), len(tc.payload))
+		}
+		tempPartsDuring = countTempParts(t, logsDir)
+		if tc.status >= http.StatusBadRequest {
+			_ = c.Error(errors.New("upstream said " + webTextBodyMarker))
+			c.Set("API_RESPONSE_ERROR", []*interfaces.ErrorMessage{{StatusCode: tc.status, Error: errors.New("upstream body " + webTextBodyMarker)}})
+		}
+		c.Data(tc.status, "application/json", []byte(`{"echo":"`+webTextBodyMarker+`"}`))
+	})
+
+	request := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.payload))
+	request.Header.Set("Content-Type", "application/json")
+	if tc.chunked {
+		request.ContentLength = -1
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != tc.status {
+		t.Fatalf("response status = %d, want %d", response.Code, tc.status)
+	}
+	return logsDir, tempPartsDuring
+}
+
+func TestRequestLoggingWebTextLargeErrorLogsMetadataOnly(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	for _, chunked := range []bool{false, true} {
+		payload := largeWebTextPayload("web-a")
+		logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/responses", payload: payload, status: 529, chunked: chunked})
+		if during != 0 {
+			t.Fatalf("chunked=%v: %d temp part dirs during processing, want 0", chunked, during)
+		}
+		logs := readErrorLogs(t, logsDir)
+		if len(logs) != 1 {
+			t.Fatalf("chunked=%v: error logs = %d, want 1", chunked, len(logs))
+		}
+		if bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+			t.Fatalf("chunked=%v: error log contains body marker:\n%s", chunked, logs[0])
+		}
+		if !bytes.Contains(logs[0], []byte("/v1/responses")) || !bytes.Contains(logs[0], []byte("529")) {
+			t.Fatalf("chunked=%v: error log is missing metadata:\n%s", chunked, logs[0])
+		}
+	}
+}
+
+func TestRequestLoggingWebTextSmallErrorLogsMetadataOnly(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	payload := []byte(`{"input":"` + webTextBodyMarker + `","model":"WEB-A(high)"}`)
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/chat/completions", payload: payload, status: 529})
+	if during != 0 {
+		t.Fatalf("%d temp part dirs during processing, want 0", during)
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 || bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+		t.Fatalf("want one error log without body marker, got %d logs", len(logs))
+	}
+}
+
+func TestRequestLoggingWebTextSuccessCreatesNoTempFile(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/responses", payload: largeWebTextPayload("web-a"), status: http.StatusOK})
+	if during != 0 {
+		t.Fatalf("%d temp part dirs during processing, want 0", during)
+	}
+	if logs := readErrorLogs(t, logsDir); len(logs) != 0 {
+		t.Fatalf("error logs = %d, want 0", len(logs))
+	}
+}
+
+func TestRequestLoggingWebTextGeminiPathModel(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	payload := append([]byte(`{"contents":"`+webTextBodyMarker), bytes.Repeat([]byte("y"), int(maxErrorOnlyCapturedRequestBodyBytes)+10)...)
+	payload = append(payload, []byte(`"}`)...)
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1beta/models/web-a:streamGenerateContent", payload: payload, status: 529})
+	if during != 0 {
+		t.Fatalf("%d temp part dirs during processing, want 0", during)
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 || bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+		t.Fatalf("want one error log without body marker, got %d logs", len(logs))
+	}
+}
+
+func TestRequestLoggingNonWebTextModelKeepsBodyOnError(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	payload := largeWebTextPayload("gpt-5")
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/responses", payload: payload, status: 529})
+	if during == 0 {
+		t.Fatal("non web-text large body was not spooled")
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 || !bytes.Contains(logs[0], payload) {
+		t.Fatal("error log does not contain the non web-text request body")
+	}
+	if !bytes.Contains(logs[0], []byte(`{"echo":"`+webTextBodyMarker+`"}`)) {
+		t.Fatal("error log does not contain the non web-text response body")
+	}
+}
+
+type countingReadCloser struct {
+	reader io.Reader
+	reads  int
+}
+
+func (r *countingReadCloser) Read(p []byte) (int, error) {
+	r.reads++
+	return r.reader.Read(p)
+}
+
+func (r *countingReadCloser) Close() error { return nil }
+
+func TestRequestLoggingNoBodyPeekWithoutWebTextAliases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	coreauth.SetCodexWebTextModels(nil)
+	for _, published := range []bool{false, true} {
+		if published {
+			publishWebTextAliases(t, "web-a")
+		}
+		logger := logging.NewFileRequestLogger(false, t.TempDir(), "", 10)
+		body := &countingReadCloser{reader: strings.NewReader(`{"model":"web-a"}`)}
+		readsBeforeHandler := -1
+		router := gin.New()
+		router.Use(RequestLoggingMiddleware(logger))
+		router.POST("/v1/responses", func(c *gin.Context) {
+			readsBeforeHandler = body.reads
+			c.Status(http.StatusOK)
+		})
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		request.Body = body
+		request.ContentLength = -1
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(httptest.NewRecorder(), request)
+		if !published && readsBeforeHandler != 0 {
+			t.Fatalf("body read %d times before handler with no web-text aliases, want 0", readsBeforeHandler)
+		}
+		if published && readsBeforeHandler == 0 {
+			t.Fatal("body was not peeked with web-text aliases published")
+		}
+	}
+}
+
+// largeModelLastPayload puts "model" after a large field, as openai-python does with
+// "messages" first, so the model cannot be read within the peek bound.
+func largeModelLastPayload(model string) []byte {
+	payload := []byte(`{"input":"` + webTextBodyMarker)
+	payload = append(payload, bytes.Repeat([]byte("x"), int(maxErrorOnlyCapturedRequestBodyBytes)+1024)...)
+	return append(payload, []byte(`","model":"`+model+`"}`)...)
+}
+
+func TestRequestLoggingWebTextUndeterminedLargeBodyStaysOffDisk(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	for _, model := range []string{"web-a", "gpt-5"} {
+		for _, chunked := range []bool{false, true} {
+			payload := largeModelLastPayload(model)
+			logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1/chat/completions", payload: payload, status: 529, chunked: chunked})
+			if during != 0 {
+				t.Fatalf("model=%s chunked=%v: %d temp part dirs during processing, want 0", model, chunked, during)
+			}
+			logs := readErrorLogs(t, logsDir)
+			if len(logs) != 1 {
+				t.Fatalf("model=%s chunked=%v: error logs = %d, want 1", model, chunked, len(logs))
+			}
+			if bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+				t.Fatalf("model=%s chunked=%v: error log contains body marker", model, chunked)
+			}
+		}
+	}
+}
+
+func TestPeekRequestBodyModelDetermination(t *testing.T) {
+	cases := []struct {
+		name           string
+		payload        []byte
+		wantModel      string
+		wantDetermined bool
+	}{
+		{"small with model", []byte(`{"messages":[],"model":"web-a"}`), "web-a", true},
+		{"small without model", []byte(`{"messages":[]}`), "", true},
+		{"large model first", largeWebTextPayload("web-a"), "web-a", true},
+		{"large model last", largeModelLastPayload("web-a"), "", false},
+	}
+	for _, tc := range cases {
+		request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(tc.payload))
+		request.Header.Set("Content-Type", "application/json")
+		model, determined := peekRequestBodyModel(request)
+		if model != tc.wantModel || determined != tc.wantDetermined {
+			t.Fatalf("%s: got (%q, %v), want (%q, %v)", tc.name, model, determined, tc.wantModel, tc.wantDetermined)
+		}
+		body, errRead := io.ReadAll(request.Body)
+		if errRead != nil || !bytes.Equal(body, tc.payload) {
+			t.Fatalf("%s: body not restored (err=%v)", tc.name, errRead)
+		}
+	}
+}

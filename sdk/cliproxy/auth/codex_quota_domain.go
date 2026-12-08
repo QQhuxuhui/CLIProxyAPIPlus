@@ -34,6 +34,13 @@ func SetCodexWebTextModels(names []string) {
 	codexWebTextModels.Store(&set)
 }
 
+// HasCodexWebTextModels reports whether any effective web-text alias is published.
+// Callers use it to skip web-text specific work entirely when the line is off.
+func HasCodexWebTextModels() bool {
+	set := codexWebTextModels.Load()
+	return set != nil && len(*set) > 0
+}
+
 // IsCodexWebTextModel reports whether name is an effective web-text alias.
 // A thinking suffix is ignored; the comparison is case-insensitive and exact.
 func IsCodexWebTextModel(name string) bool {

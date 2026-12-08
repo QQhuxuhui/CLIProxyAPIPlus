@@ -12,19 +12,21 @@ import (
 // start of a line (after optional indentation; deeper indentation is accepted
 // so fences nested in list items are recognized). It closes only at the start
 // of a line with a run of the same character at least as long as the opener.
-// The state persists across streaming chunks.
+// An inline code span opened by a run of N backticks closes only on a run of
+// exactly N backticks (CommonMark). The state persists across streaming chunks.
 type codeState struct {
 	fenceChar byte // 0 = not in a fence
 	fenceLen  int
 	// openLine is true while still on the line that opened a backtick fence;
 	// a closing backtick run there means it was an inline code span instead.
 	openLine bool
-	inline   bool
+	// inline is the backtick run length that opened the inline code span (0 = none).
+	inline int
 	// midLine is true once a non-indentation character was seen on the line.
 	midLine bool
 }
 
-func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline }
+func (c *codeState) inCode() bool { return c.fenceChar != 0 || c.inline > 0 }
 
 // isMarkRun reports whether ch starts a backtick or tilde run.
 func isMarkRun(ch byte) bool { return ch == '`' || ch == '~' }
@@ -38,17 +40,27 @@ func (c *codeState) run(ch byte, n int) {
 		if ch != c.fenceChar {
 			return
 		}
-		if (atStart && n >= c.fenceLen) || (c.openLine && ch == '`') {
+		if c.openLine && ch == '`' {
+			// A backtick fence opener cannot be followed by backticks on its
+			// line, so the opener started an inline code span instead.
+			c.inline = c.fenceLen
+			c.fenceChar, c.fenceLen, c.openLine = 0, 0, false
+			if n == c.inline {
+				c.inline = 0
+			}
+			return
+		}
+		if atStart && n >= c.fenceLen {
 			c.fenceChar, c.fenceLen, c.openLine = 0, 0, false
 		}
-	case c.inline:
-		if ch == '`' {
-			c.inline = false
+	case c.inline > 0:
+		if ch == '`' && n == c.inline {
+			c.inline = 0
 		}
 	case atStart && n >= 3:
 		c.fenceChar, c.fenceLen, c.openLine = ch, n, ch == '`'
 	case ch == '`':
-		c.inline = true
+		c.inline = n
 	}
 }
 
@@ -60,7 +72,7 @@ func (c *codeState) char(ch byte) {
 }
 
 func (c *codeState) newline() {
-	c.inline = false
+	c.inline = 0
 	c.openLine = false
 	c.midLine = false
 }
