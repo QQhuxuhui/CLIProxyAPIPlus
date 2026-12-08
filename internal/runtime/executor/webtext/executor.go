@@ -133,7 +133,7 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if !bytes.Equal(originalPayload, req.Payload) {
 		originalTranslated = helps.RestoreCodexClientParallelToolCalls(from.String(), original, sdktranslator.TranslateRequest(from, to, alias, originalPayload, opts.Stream))
 	}
-	body = helps.RestoreCodexMaxOutputTokens(body, from, original)
+	originalTranslated, body = helps.RestoreCodexMaxOutputTokensPair(originalTranslated, body, from, original)
 	body, errThinking := helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if errThinking != nil {
 		return nil, errThinking

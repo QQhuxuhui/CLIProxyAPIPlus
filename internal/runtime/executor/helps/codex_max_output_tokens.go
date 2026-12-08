@@ -49,6 +49,15 @@ func RestoreCodexMaxOutputTokens(body []byte, from sdktranslator.Format, origina
 	return body
 }
 
+// RestoreCodexMaxOutputTokensPair restores the client's output budget into
+// both the translated body and the originalTranslated snapshot that payload
+// default/default-raw rules use to decide whether a field is missing, so a
+// default never overwrites an explicit client value while override rules
+// still win.
+func RestoreCodexMaxOutputTokensPair(originalTranslated, body []byte, from sdktranslator.Format, original []byte) ([]byte, []byte) {
+	return RestoreCodexMaxOutputTokens(originalTranslated, from, original), RestoreCodexMaxOutputTokens(body, from, original)
+}
+
 func positiveIntegerTokens(value gjson.Result) (int64, bool) {
 	if value.Type != gjson.Number {
 		return 0, false

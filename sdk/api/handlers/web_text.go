@@ -13,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webtext"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
 
 // UsageEstimatedHeader marks responses whose usage was estimated locally (web
@@ -71,18 +72,30 @@ func CaptureClientRequestBody(c *gin.Context, model string, body []byte) {
 // When the middleware already captured or spooled the body at entry, the body may
 // have touched disk, so the request is rejected with web_text_config_changed
 // instead of being executed on the web line.
-func markWebTextRequestLog(ctx context.Context, model string) *interfaces.ErrorMessage {
-	if ctx == nil || !IsWebTextModel(model) {
-		return nil
+//
+// The returned context records the routing decision so the Codex executor can
+// refuse a request routed as normal whose model became a web alias later.
+func markWebTextRequestLog(ctx context.Context, model string) (context.Context, *interfaces.ErrorMessage) {
+	if ctx == nil {
+		return ctx, nil
 	}
+	if !IsWebTextModel(model) {
+		return coreexecutor.WithWebTextRouting(ctx, false), nil
+	}
+	ctx = coreexecutor.WithWebTextRouting(ctx, true)
 	ginCtx, ok := ctx.Value("gin").(*gin.Context)
 	if !ok || ginCtx == nil {
-		return nil
+		return ctx, nil
 	}
 	logging.SwitchRequestLogToMetadataOnly(ginCtx)
 	if !logging.RequestLogBodyCaptureActiveAtEntry(ginCtx) {
-		return nil
+		return ctx, nil
 	}
+	return ctx, webTextConfigChangedError()
+}
+
+// webTextConfigChangedError is the web_text_config_changed gateway error.
+func webTextConfigChangedError() *interfaces.ErrorMessage {
 	status := WebTextErrorStatus()
 	return &interfaces.ErrorMessage{StatusCode: status, Error: &webtext.GatewayError{
 		Status:  status,

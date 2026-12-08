@@ -729,10 +729,17 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 						if hasUpstreamExecutionAttempt(errExec) {
 							upstreamErr = errExec
 						}
-						warnLogUpstreamFailure(execCtx, entry, provider, upstreamModel, auth, durationRetry, errExec)
 						if errCtx := execCtx.Err(); errCtx != nil {
 							return cliproxyexecutor.Response{}, errCtx
 						}
+						if isAccountBusyError(errExec) {
+							// Same busy handling as the first attempt: rotate
+							// without recording a result.
+							busyErr = errExec
+							accountBusy = true
+							break
+						}
+						warnLogUpstreamFailure(execCtx, entry, provider, upstreamModel, auth, durationRetry, errExec)
 					}
 				} else {
 					warnLogUpstreamFailure(execCtx, entry, provider, upstreamModel, auth, durationExec, errExec)
@@ -896,6 +903,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			continue
 		}
 		var authErr error
+		accountBusy := false
 		didRefreshOnUnauthorized := false
 		for _, upstreamModel := range models {
 			execCtx = newUpstreamAttemptContext(execCtx)
@@ -979,6 +987,13 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 					warnLogUpstreamFailure(execCtx, entry, provider, upstreamModel, auth, durationExec, errExec)
 				}
 			}
+			if isAccountBusyError(errExec) {
+				// Busy credential (first attempt or retry after a 401 refresh):
+				// rotate to the next one without recording a result.
+				lastErr = errExec
+				accountBusy = true
+				break
+			}
 			if errCancel := claudeOAuthRequestCancellation(execCtx, auth, errExec); errCancel != nil {
 				return cliproxyexecutor.Response{}, errCancel
 			}
@@ -1023,6 +1038,12 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			attemptAliasResult := resolveAttemptAliasResult(routing, auth, routeModel, upstreamModel, aliasResult)
 			rewriteForceMappedResponse(&resp, attemptAliasResult)
 			return resp, nil
+		}
+		if accountBusy {
+			if homeMode {
+				homeAuthCount++
+			}
+			continue
 		}
 		if authErr != nil {
 			action, okAction := matchRequestScopedErrorAction(auth, authErr, m.runtimeConfigSnapshot())

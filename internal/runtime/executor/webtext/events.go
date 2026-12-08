@@ -24,6 +24,9 @@ type outputItem struct {
 	text  strings.Builder
 	call  *ToolCall
 	done  bool
+	// status is the final status stored when the item is closed; the
+	// output_item.done event and the terminal snapshot both use it.
+	status string
 }
 
 // ResponseBuilder renders codex Responses SSE events (one "data: {json}" line
@@ -69,7 +72,7 @@ func (b *ResponseBuilder) line(event map[string]any) []byte {
 func (b *ResponseBuilder) responseObject(status string) map[string]any {
 	output := make([]any, 0, len(b.items))
 	for _, item := range b.items {
-		output = append(output, b.itemObject(item, itemStatus(item, status)))
+		output = append(output, b.itemObject(item, itemStatus(item)))
 	}
 	return map[string]any{
 		"id":         b.id,
@@ -81,14 +84,11 @@ func (b *ResponseBuilder) responseObject(status string) map[string]any {
 	}
 }
 
-func itemStatus(item *outputItem, responseStatus string) string {
+func itemStatus(item *outputItem) string {
 	if !item.done {
 		return "in_progress"
 	}
-	if responseStatus == "incomplete" && item.typ == "message" {
-		return "incomplete"
-	}
-	return "completed"
+	return item.status
 }
 
 func (b *ResponseBuilder) itemObject(item *outputItem, status string) map[string]any {
@@ -136,7 +136,7 @@ func (b *ResponseBuilder) Apply(ops []Op) [][]byte {
 		case OpText:
 			lines = append(lines, b.text(op.Text)...)
 		case OpCall:
-			lines = append(lines, b.closeMessage()...)
+			lines = append(lines, b.closeMessage("completed")...)
 			lines = append(lines, b.call(op.Call)...)
 		}
 	}
@@ -169,7 +169,9 @@ func (b *ResponseBuilder) text(s string) [][]byte {
 	return lines
 }
 
-func (b *ResponseBuilder) closeMessage() [][]byte {
+// closeMessage closes the open message item with its final status:
+// "incomplete" only for the message interrupted by the output budget.
+func (b *ResponseBuilder) closeMessage(status string) [][]byte {
 	b.pendingWS = ""
 	item := b.open
 	if item == nil {
@@ -177,12 +179,13 @@ func (b *ResponseBuilder) closeMessage() [][]byte {
 	}
 	b.open = nil
 	item.done = true
+	item.status = status
 	full := item.text.String()
 	return [][]byte{
 		b.line(map[string]any{"type": "response.output_text.done", "item_id": item.id, "output_index": item.index, "content_index": 0, "text": full}),
 		b.line(map[string]any{"type": "response.content_part.done", "item_id": item.id, "output_index": item.index, "content_index": 0,
 			"part": map[string]any{"type": "output_text", "text": full, "annotations": []any{}}}),
-		b.line(map[string]any{"type": "response.output_item.done", "output_index": item.index, "item": b.itemObject(item, "completed")}),
+		b.line(map[string]any{"type": "response.output_item.done", "output_index": item.index, "item": b.itemObject(item, status)}),
 	}
 }
 
@@ -212,7 +215,8 @@ func (b *ResponseBuilder) call(call *ToolCall) [][]byte {
 		)
 	}
 	item.done = true
-	lines = append(lines, b.line(map[string]any{"type": "response.output_item.done", "output_index": item.index, "item": b.itemObject(item, "completed")}))
+	item.status = "completed"
+	lines = append(lines, b.line(map[string]any{"type": "response.output_item.done", "output_index": item.index, "item": b.itemObject(item, item.status)}))
 	return lines
 }
 
@@ -220,12 +224,12 @@ func (b *ResponseBuilder) call(call *ToolCall) [][]byte {
 // response.completed, or response.incomplete with reason max_output_tokens
 // when incomplete is true. Usage carries input/output/total tokens only.
 func (b *ResponseBuilder) Finish(incomplete bool) [][]byte {
-	lines := b.closeMessage()
-	b.usage = b.computeUsage()
 	status, typ := "completed", "response.completed"
 	if incomplete {
 		status, typ = "incomplete", "response.incomplete"
 	}
+	lines := b.closeMessage(status)
+	b.usage = b.computeUsage()
 	resp := b.responseObject(status)
 	if incomplete {
 		resp["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}

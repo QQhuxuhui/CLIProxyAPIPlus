@@ -2,6 +2,7 @@ package webtext
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -96,7 +97,11 @@ type Processor struct {
 	ui       uiCleaner
 	counters Counters
 
-	queue     []Op
+	queue []Op
+	// tail accumulates the text after the last queued operation; it becomes
+	// one OpText at a tool call boundary or on release, so buffered streams do
+	// not copy the accumulated text on each delta.
+	tail      strings.Builder
 	committed bool
 	delivered bool
 	finished  bool
@@ -114,21 +119,38 @@ type Processor struct {
 	curEchoHit bool
 	anyText    bool
 
-	stopHold   string
-	emitted    strings.Builder
-	proxyEnd   EndReason
-	upstream   bool
-	complete   bool
-	streamErr  *Event
-	visible    bool
-	invalid    bool
-	calls      int
-	visSlug    string
-	visSlugSet bool
-	callSlug   string
+	stopHold string
+	// Output budget stage (max_output_tokens): budgetText is all text that
+	// entered the stage since the last hard boundary (a tool call), of which
+	// budgetSent bytes were delivered. budgetBase is the last o200k piece
+	// boundary that later text cannot move, budgetTokens the token count of
+	// budgetText[:budgetBase] and budgetPrior the tokens of earlier text
+	// segments. budgetScan is the next position to examine for a boundary.
+	budgetText   strings.Builder
+	budgetSent   int
+	budgetBase   int
+	budgetTokens int
+	budgetPrior  int
+	budgetScan   int
+	proxyEnd     EndReason
+	upstream     bool
+	complete     bool
+	streamErr    *Event
+	visible      bool
+	invalid      bool
+	calls        int
+	visSlug      string
+	visSlugSet   bool
+	callSlug     string
+	// visMsg and callMsg are the ids of the messages that carried the last
+	// visible text and the last valid call, so a slug that arrives later for
+	// the same message updates visSlug/callSlug.
+	visMsg  string
+	callMsg string
 }
 
 type messageText struct {
+	id   string
 	slug string
 	text strings.Builder
 }
@@ -187,7 +209,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 				text = "\n\n" + text
 			}
 			p.anyText = true
-			p.texts = append(p.texts, messageText{slug: p.curSlug})
+			p.texts = append(p.texts, messageText{id: p.curID, slug: p.curSlug})
 		}
 		p.texts[len(p.texts)-1].text.WriteString(ev.Text)
 		p.observeEcho(ev.Text)
@@ -197,6 +219,11 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 			break
 		}
 		p.replaceCurrent(ev.Text)
+	case EventMessageSlug:
+		if p.curEcho || ev.MsgID != p.curID {
+			break
+		}
+		p.updateSlug(ev.Slug)
 	case EventBuiltinToolCall:
 		p.counters.BuiltinToolCalls++
 	case EventStreamError:
@@ -227,23 +254,26 @@ func (p *Processor) replaceCurrent(text string) {
 	}
 	p.curStarted = text != ""
 	if p.curStarted {
-		p.texts = append(p.texts, messageText{slug: p.curSlug})
+		p.texts = append(p.texts, messageText{id: p.curID, slug: p.curSlug})
 		p.texts[len(p.texts)-1].text.WriteString(text)
 	}
 	p.curRaw.Reset()
 	p.curRaw.WriteString(text)
 
 	// Reset the pipeline and replay every message from scratch.
-	curSlug := p.curSlug
+	curID, curSlug := p.curID, p.curSlug
 	p.seg = toolSegmenter{}
 	p.ui = uiCleaner{}
 	p.queue = nil
+	p.tail.Reset()
 	p.committed = false
 	p.stopHold = ""
-	p.emitted.Reset()
+	p.resetBudget()
+	p.budgetPrior = 0
 	p.visible, p.invalid = false, false
 	p.calls = 0
 	p.visSlug, p.visSlugSet, p.callSlug = "", false, ""
+	p.visMsg, p.callMsg = "", ""
 	p.counters.MalformedToolCall = 0
 	p.counters.ExtraToolCallDropped = 0
 	p.counters.UITagsRemoved = 0
@@ -252,14 +282,30 @@ func (p *Processor) replaceCurrent(text string) {
 		if p.proxyEnd != EndNone {
 			break
 		}
-		p.curSlug = p.texts[i].slug
+		p.curID, p.curSlug = p.texts[i].id, p.texts[i].slug
 		replay := p.texts[i].text.String()
 		if i > 0 {
 			replay = "\n\n" + replay
 		}
 		p.feed(replay)
 	}
-	p.curSlug = curSlug
+	p.curID, p.curSlug = curID, curSlug
+}
+
+// updateSlug applies a model slug that a later snapshot of the current
+// message carried: text and calls of this message, delivered or still held,
+// report the latest slug.
+func (p *Processor) updateSlug(slug string) {
+	p.curSlug = slug
+	if p.curStarted {
+		p.texts[len(p.texts)-1].slug = slug
+	}
+	if p.visSlugSet && p.visMsg == p.curID {
+		p.visSlug = slug
+	}
+	if p.calls > 0 && p.callMsg == p.curID {
+		p.callSlug = slug
+	}
 }
 
 func (p *Processor) historyIDs() map[string]struct{} {
@@ -316,11 +362,11 @@ func (p *Processor) handleSegment(seg segment) {
 		p.emitText(seg.text)
 	case segCall:
 		p.flushUI()
-		p.flushStop()
 		if p.proxyEnd != EndNone {
 			return
 		}
 		if !p.tools.Parallel && p.calls >= 1 {
+			p.flushStop()
 			p.counters.ExtraToolCallDropped++
 			return
 		}
@@ -331,12 +377,22 @@ func (p *Processor) handleSegment(seg segment) {
 				p.invalid = true
 				return
 			}
+			// The segment falls back to text: the stop matcher keeps its held
+			// tail, so a stop sequence spanning it and this text still matches.
 			p.emitText(seg.text)
 			return
 		}
+		// Only a valid call is a tool boundary that settles the stop tail and
+		// the held budget text.
+		p.flushStop()
+		p.flushBudget()
+		if p.proxyEnd != EndNone {
+			return
+		}
 		p.calls++
-		p.callSlug = p.curSlug
+		p.callSlug, p.callMsg = p.curSlug, p.curID
 		p.committed = true
+		p.flushTail()
 		p.queue = append(p.queue, Op{Kind: OpCall, Call: call})
 	}
 }
@@ -370,6 +426,7 @@ func (p *Processor) emitText(s string) {
 	}
 	if idx >= 0 {
 		p.budget(buf[:idx])
+		p.flushBudget()
 		p.end(EndProxyStop)
 		return
 	}
@@ -393,50 +450,213 @@ func (p *Processor) flushStop() {
 	p.budget(hold)
 }
 
-// budget applies max_output_tokens to the delivered text.
+// budgetCount counts tokens for the output budget stage (a variable so tests
+// can measure the tokenizer work).
+var budgetCount = CountTokens
+
+func (p *Processor) budgetLimit() int {
+	if p.opts.Request == nil {
+		return 0
+	}
+	return p.opts.Request.MaxOutputTokens
+}
+
+// budget applies max_output_tokens to the delivered text. The result equals
+// truncating the full text with one o200k encoding, while each byte is
+// tokenized about once:
+//   - o200k splits text into pieces with a regular expression and encodes each
+//     piece on its own, so tokens before a piece boundary that later text
+//     cannot move (stableBoundary) are final and counted once;
+//   - every token starts at a distinct byte, so text after that boundary is
+//     delivered while the final tokens plus its byte length stay within the
+//     budget; the rest is held until it is decided.
 func (p *Processor) budget(s string) {
 	if s == "" || p.proxyEnd != EndNone {
 		return
 	}
-	limit := 0
-	if p.opts.Request != nil {
-		limit = p.opts.Request.MaxOutputTokens
-	}
+	limit := p.budgetLimit()
 	if limit <= 0 {
 		p.out(s)
 		return
 	}
-	prev := p.emitted.String()
-	total := prev + s
-	if len(total) > limit {
-		n, errCount := CountTokens(total)
-		if errCount == nil && n > limit {
-			truncated, errTruncate := truncateToTokens(total, limit)
-			if errTruncate == nil && strings.HasPrefix(truncated, prev) {
-				p.out(truncated[len(prev):])
-			}
-			p.end(EndProxyBudget)
+	p.budgetText.WriteString(s)
+	p.advanceBudget(limit, false)
+}
+
+// flushBudget decides the held text once no more text follows it: at the end
+// of the stream, a stop sequence or a tool call (a hard boundary).
+func (p *Processor) flushBudget() {
+	limit := p.budgetLimit()
+	if limit <= 0 || p.proxyEnd != EndNone {
+		return
+	}
+	p.advanceBudget(limit, true)
+	if p.proxyEnd == EndNone {
+		p.budgetPrior += p.budgetTokens
+		p.resetBudget()
+	}
+}
+
+func (p *Processor) resetBudget() {
+	p.budgetText.Reset()
+	p.budgetSent, p.budgetBase, p.budgetTokens, p.budgetScan = 0, 0, 0, 0
+}
+
+func (p *Processor) advanceBudget(limit int, final bool) {
+	all := p.budgetText.String()
+	remaining := limit - p.budgetPrior
+	if len(all) <= remaining {
+		// Fewer bytes than tokens left: the text fits whatever follows.
+		p.sendBudget(all, len(all))
+		if final {
+			p.budgetTokens = p.countBudget(all, len(all))
+		}
+		return
+	}
+	if b := lastStableBoundary(all, p.budgetScan, p.budgetBase); b > p.budgetBase {
+		n, errCount := budgetCount(all[p.budgetBase:b])
+		if errCount != nil {
+			p.sendBudget(all, len(all))
 			return
 		}
+		p.budgetTokens += n
+		p.budgetBase = b
 	}
-	p.out(s)
+	// A long run without a stable boundary advances at the same forced
+	// segment cuts CountTokens uses, so the held tail stays bounded.
+	for len(all)-p.budgetBase > maxTokenSegment {
+		cut := p.budgetBase + nextSegmentCut(all[p.budgetBase:])
+		n, errCount := budgetCount(all[p.budgetBase:cut])
+		if errCount != nil {
+			p.sendBudget(all, len(all))
+			return
+		}
+		p.budgetTokens += n
+		p.budgetBase = cut
+	}
+	p.budgetScan = len(all)
+	if final {
+		n, errCount := budgetCount(all[p.budgetBase:])
+		if errCount != nil {
+			p.sendBudget(all, len(all))
+			return
+		}
+		p.budgetTokens += n
+		p.budgetBase = len(all)
+		if p.budgetTokens > remaining {
+			p.truncateBudget(all, remaining)
+			return
+		}
+		p.sendBudget(all, len(all))
+		return
+	}
+	if p.budgetTokens > remaining {
+		// The budget ends inside the final pieces.
+		p.truncateBudget(all[:p.budgetBase], remaining)
+		return
+	}
+	q := p.budgetBase + remaining - p.budgetTokens
+	if q > len(all) {
+		q = len(all)
+	}
+	for q > p.budgetSent && q < len(all) && !utf8.RuneStart(all[q]) {
+		q--
+	}
+	p.sendBudget(all, q)
+}
+
+// countBudget counts the tokens of all[:end] (0 on error).
+func (p *Processor) countBudget(all string, end int) int {
+	n, errCount := budgetCount(all[:end])
+	if errCount != nil {
+		return 0
+	}
+	return n
+}
+
+// sendBudget delivers all[budgetSent:end].
+func (p *Processor) sendBudget(all string, end int) {
+	if end > p.budgetSent {
+		chunk := all[p.budgetSent:end]
+		p.budgetSent = end
+		p.out(chunk)
+	}
+}
+
+// truncateBudget delivers the first n tokens of text (a prefix whose
+// encoding is final) and ends the stream on the budget.
+func (p *Processor) truncateBudget(text string, n int) {
+	truncated, errTruncate := truncateToTokens(text, n)
+	sent := p.budgetText.String()[:p.budgetSent]
+	if errTruncate == nil && strings.HasPrefix(truncated, sent) {
+		p.out(truncated[len(sent):])
+	}
+	p.end(EndProxyBudget)
+}
+
+// lastStableBoundary returns the last stable piece boundary b with
+// base < b < len(s), examining positions from from on (base if none).
+func lastStableBoundary(s string, from, base int) int {
+	last := base
+	b := from
+	if b <= base {
+		b = base + 1
+	}
+	for b < len(s) && !utf8.RuneStart(s[b]) {
+		b++
+	}
+	for b < len(s) {
+		r, size := utf8.DecodeRuneInString(s[b:])
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		prev, _ := utf8.DecodeLastRuneInString(s[:b])
+		if stableBoundary(prev, r) {
+			last = b
+		}
+		b += size
+	}
+	return last
+}
+
+// stableBoundary reports whether a position between rune prev and rune next
+// is always an o200k piece boundary, whatever text follows next, and no piece
+// before it depends on text after next. The o200k split pattern is
+//
+//	[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|
+//	[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|
+//	\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+
+//
+// with no look-behind, and a space can only be the first character of a
+// non-whitespace piece. The boundaries used are:
+//   - a space or tab after a non-whitespace rune;
+//   - a non-whitespace rune other than '/' after a newline;
+//   - after a letter, a rune that is not whitespace, a letter, a number, a
+//     mark or an apostrophe (it cannot extend a letter piece).
+func stableBoundary(prev, next rune) bool {
+	switch {
+	case next == ' ' || next == '\t':
+		return !unicode.IsSpace(prev)
+	case unicode.IsSpace(next):
+		return false
+	case prev == '\n':
+		return next != '/'
+	case unicode.IsLetter(prev):
+		return !unicode.IsLetter(next) && !unicode.IsNumber(next) && !unicode.IsMark(next) && next != '\''
+	}
+	return false
 }
 
 func (p *Processor) out(s string) {
 	if s == "" {
 		return
 	}
-	p.emitted.WriteString(s)
 	if strings.TrimSpace(s) != "" {
 		p.visible = true
-		p.visSlug = p.curSlug
+		p.visSlug, p.visMsg = p.curSlug, p.curID
 		p.visSlugSet = true
 	}
-	if n := len(p.queue); n > 0 && p.queue[n-1].Kind == OpText {
-		p.queue[n-1].Text += s
-	} else {
-		p.queue = append(p.queue, Op{Kind: OpText, Text: s})
-	}
+	p.tail.WriteString(s)
 	if !p.forced && !p.committed && p.visible {
 		p.committed = true
 	}
@@ -453,8 +673,21 @@ func (p *Processor) end(reason EndReason) {
 	}
 }
 
+// flushTail materializes the accumulated tail text as one OpText.
+func (p *Processor) flushTail() {
+	if p.tail.Len() == 0 {
+		return
+	}
+	p.queue = append(p.queue, Op{Kind: OpText, Text: p.tail.String()})
+	p.tail.Reset()
+}
+
 func (p *Processor) release(final bool) []Op {
-	if !p.committed || len(p.queue) == 0 || (p.opts.Buffered && !final) {
+	if !p.committed || (p.opts.Buffered && !final) {
+		return nil
+	}
+	p.flushTail()
+	if len(p.queue) == 0 {
 		return nil
 	}
 	ops := p.queue
@@ -500,6 +733,7 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 		}
 		p.flushUI()
 		p.flushStop()
+		p.flushBudget()
 	}
 	outcome.Counters = p.counters
 	end := p.proxyEnd

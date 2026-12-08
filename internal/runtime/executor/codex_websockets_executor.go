@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/client/grokbuild"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
@@ -77,6 +78,38 @@ func (e *CodexAutoExecutor) isCodexWebTextRequest(auth *cliproxyauth.Auth, model
 	return webtext.IsEffectiveAlias(thinking.ParseSuffix(model).ModelName)
 }
 
+// webTextRoutingConflict rejects a web text dispatch whose request the handler
+// routed as normal: a config reload published the alias after routing, so the
+// request log may already hold or have spooled the body (G33). The request log is
+// switched to metadata only and the request fails with web_text_config_changed
+// without running. Requests without a recorded routing decision (non-HTTP
+// callers) are refused only when their body was captured at request-log entry.
+func (e *CodexAutoExecutor) webTextRoutingConflict(ctx context.Context) error {
+	routedAsWebText, decided := cliproxyexecutor.WebTextRouting(ctx)
+	if routedAsWebText {
+		return nil
+	}
+	var ginCtx *gin.Context
+	if ctx != nil {
+		ginCtx, _ = ctx.Value("gin").(*gin.Context)
+	}
+	if !decided && !logging.RequestLogBodyCaptureActiveAtEntry(ginCtx) {
+		return nil
+	}
+	logging.SwitchRequestLogToMetadataOnly(ginCtx)
+	status := config.DefaultWebTextErrorStatus
+	if e.httpExec != nil && e.httpExec.cfg != nil {
+		if configured := e.httpExec.cfg.WebText.ErrorStatus; configured >= 400 && configured <= 599 {
+			status = configured
+		}
+	}
+	return &webtext.GatewayError{
+		Status:  status,
+		Code:    "web_text_config_changed",
+		Message: "web text configuration changed while the request was in flight; retry the request",
+	}
+}
+
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
 
 func (e *CodexAutoExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
@@ -98,6 +131,9 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 		return e.executeWebImage(ctx, auth, req, opts)
 	}
 	if e.isCodexWebTextRequest(auth, req.Model) {
+		if errConflict := e.webTextRoutingConflict(ctx); errConflict != nil {
+			return cliproxyexecutor.Response{}, errConflict
+		}
 		return e.webTextExec.Execute(ctx, auth, req, opts)
 	}
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
@@ -117,6 +153,9 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 		return nil, badRequestErr(fmt.Errorf("web image streaming is not supported"))
 	}
 	if e.isCodexWebTextRequest(auth, req.Model) {
+		if errConflict := e.webTextRoutingConflict(ctx); errConflict != nil {
+			return nil, errConflict
+		}
 		return e.webTextExec.ExecuteStream(ctx, auth, req, opts)
 	}
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
@@ -143,6 +182,9 @@ func (e *CodexAutoExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth
 
 func (e *CodexAutoExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	if e.isCodexWebTextRequest(auth, req.Model) {
+		if errConflict := e.webTextRoutingConflict(ctx); errConflict != nil {
+			return cliproxyexecutor.Response{}, errConflict
+		}
 		return e.webTextExec.CountTokens(ctx, auth, req, opts)
 	}
 	if e == nil || e.httpExec == nil {

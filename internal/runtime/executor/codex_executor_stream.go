@@ -50,7 +50,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 	originalPayload := originalPayloadSource
 	originalTranslated, body := translateCodexRequestPair(from, to, baseModel, originalPayload, req.Payload, true, helps.APIKeyModelIsCompat(req))
-	body = restoreCodexMaxOutputTokens(body, from, originalPayload)
+	originalTranslated, body = restoreCodexMaxOutputTokens(originalTranslated, body, from, originalPayload)
 
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {

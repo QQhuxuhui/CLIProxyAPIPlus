@@ -166,7 +166,8 @@ func NewInvalidToolSchema(name string, err error) *GatewayError {
 	return &GatewayError{Status: http.StatusBadRequest, Code: CodeInvalidToolSchema, Message: msg}
 }
 
-// NewInvalidToolChoice reports a tool_choice naming an undeclared tool.
+// NewInvalidToolChoice reports a tool_choice that cannot be honored: an
+// undeclared tool, or a forced call without an emulatable tool.
 func NewInvalidToolChoice(detail string) *GatewayError {
 	return &GatewayError{Status: http.StatusBadRequest, Code: CodeInvalidToolChoice, Message: "invalid tool_choice: " + detail}
 }

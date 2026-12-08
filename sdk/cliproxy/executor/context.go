@@ -94,3 +94,26 @@ func ObserveUpstreamRequestRetry(ctx context.Context) {
 		observe()
 	}
 }
+
+type webTextRoutingContextKey struct{}
+
+// WithWebTextRouting records the handler's web-text routing decision for the
+// request: routedAsWebText is true when the handler routed it to the web text
+// line (request log switched to metadata only), false when it routed it as a
+// normal request.
+func WithWebTextRouting(ctx context.Context, routedAsWebText bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, webTextRoutingContextKey{}, routedAsWebText)
+}
+
+// WebTextRouting returns the handler's web-text routing decision and whether one
+// was recorded. Callers that did not go through the HTTP handlers record none.
+func WebTextRouting(ctx context.Context) (routedAsWebText bool, decided bool) {
+	if ctx == nil {
+		return false, false
+	}
+	routedAsWebText, decided = ctx.Value(webTextRoutingContextKey{}).(bool)
+	return routedAsWebText, decided
+}

@@ -27,6 +27,9 @@ const (
 	// current visible assistant message with content that does not extend
 	// the text seen so far. Text is the complete new content.
 	EventReplaceText
+	// EventMessageSlug reports a model slug carried by a later snapshot of
+	// the current visible assistant message (Slug is the new value).
+	EventMessageSlug
 )
 
 // Event is one decoded stream event.
@@ -34,7 +37,8 @@ type Event struct {
 	Kind EventKind
 	// MsgID is the upstream message id (new message and deltas).
 	MsgID string
-	// Slug is metadata.model_slug (or resolved_model_slug) of a new message.
+	// Slug is metadata.model_slug (or resolved_model_slug) of a new message,
+	// or the updated slug for EventMessageSlug.
 	Slug string
 	// Text is the delta text, the full new text for EventReplaceText, or the
 	// recipient for EventBuiltinToolCall.
@@ -299,13 +303,15 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 		// The same visible message sent again in full: an update of its
 		// content, not a new message. An empty part keeps the text seen.
 		m.text = prev.text
+		var out []Event
 		if m.slug == "" {
 			m.slug = prev.slug
+		} else if m.slug != prev.slug {
+			out = append(out, Event{Kind: EventMessageSlug, MsgID: m.id, Slug: m.slug})
 		}
 		d.cur = m
-		var out []Event
 		if first != "" {
-			out = d.setText(first)
+			out = append(out, d.setText(first)...)
 		}
 		return append(out, d.statusEvent()...)
 	}

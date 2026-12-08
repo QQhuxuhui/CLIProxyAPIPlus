@@ -65,7 +65,7 @@ func (e *webTextTestExecutor) Refresh(_ context.Context, auth *coreauth.Auth) (*
 
 func (e *webTextTestExecutor) CountTokens(_ context.Context, _ *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (coreexecutor.Response, error) {
 	e.record(req, opts)
-	return coreexecutor.Response{Payload: []byte(`{"input_tokens":1}`)}, nil
+	return coreexecutor.Response{Payload: []byte(`{"input_tokens":1}`), Headers: e.headers.Clone(), UsageEstimated: e.estimated}, nil
 }
 
 func (e *webTextTestExecutor) HttpRequest(context.Context, *coreauth.Auth, *http.Request) (*http.Response, error) {
@@ -284,5 +284,33 @@ func TestUpstreamUsageEstimatedHeaderIsDropped(t *testing.T) {
 	drainStream(t, data, errs)
 	if got := streamHeaders.Get("X-CPA-Usage-Estimated"); got != "" {
 		t.Fatalf("stream upstream X-CPA-Usage-Estimated leaked: %q", got)
+	}
+}
+
+// Count endpoints (Claude count_tokens, Gemini countTokens) mark web-text
+// estimates with X-CPA-Usage-Estimated like the generate path, and never pass
+// an upstream copy of the header through for a normal model.
+func TestWebTextCountUsageEstimatedHeader(t *testing.T) {
+	for _, handlerType := range []string{"claude", "gemini"} {
+		t.Run(handlerType, func(t *testing.T) {
+			fixture := newWebTextHandlerFixture(t, &sdkconfig.SDKConfig{PassthroughHeaders: true})
+			_, headers, errMsg := fixture.handler.ExecuteCountWithAuthManager(context.Background(), handlerType, "web-a", []byte(`{"model":"web-a"}`), "")
+			if errMsg != nil {
+				t.Fatalf("web count: %v", errMsg.Error)
+			}
+			if got := headers.Get("X-CPA-Usage-Estimated"); got != "true" {
+				t.Fatalf("web count X-CPA-Usage-Estimated = %q, want true", got)
+			}
+
+			fixture.codex.estimated = false
+			fixture.codex.headers = http.Header{"X-Cpa-Usage-Estimated": []string{"true"}}
+			_, headers, errMsg = fixture.handler.ExecuteCountWithAuthManager(context.Background(), handlerType, "plain-model", []byte(`{"model":"plain-model"}`), "")
+			if errMsg != nil {
+				t.Fatalf("normal count: %v", errMsg.Error)
+			}
+			if got := headers.Get("X-CPA-Usage-Estimated"); got != "" {
+				t.Fatalf("normal count X-CPA-Usage-Estimated = %q, want none", got)
+			}
+		})
 	}
 }

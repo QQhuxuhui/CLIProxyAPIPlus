@@ -34,7 +34,63 @@ func o200k() (tokenizer.Codec, error) {
 	return codec, codecErr
 }
 
-// CountTokens counts o200k tokens of text.
+// maxTokenSegment bounds the text fed to the o200k encoder at once. BPE cost
+// grows quadratically within one pre-token (a long run such as "xxxx..." or a
+// CJK run without punctuation), so long texts are encoded in segments.
+const maxTokenSegment = 512
+
+// forEachTokenSegment calls fn for consecutive segments of s of at most
+// maxTokenSegment bytes (or one rune). A segment ends at the last stable o200k
+// piece boundary (stableBoundary) within the limit, where splitting does not
+// change the encoding; only a run without such a boundary is cut at a rune
+// boundary, which may count a few more tokens than one encoding (conservative
+// for limits).
+func forEachTokenSegment(s string, fn func(seg string) (bool, error)) error {
+	for len(s) > maxTokenSegment {
+		cut := nextSegmentCut(s)
+		more, errSeg := fn(s[:cut])
+		if errSeg != nil || !more {
+			return errSeg
+		}
+		s = s[cut:]
+	}
+	if s == "" {
+		return nil
+	}
+	_, errSeg := fn(s)
+	return errSeg
+}
+
+// nextSegmentCut returns the end of the first segment of s (len(s) >
+// maxTokenSegment): the last stable boundary at or before maxTokenSegment,
+// else the last rune boundary there. It depends only on the first
+// maxTokenSegment bytes and the rune that follows them.
+func nextSegmentCut(s string) int {
+	cut, last := 0, 0
+	prev := rune(-1)
+	for i, r := range s {
+		if i > maxTokenSegment {
+			break
+		}
+		if i > 0 {
+			last = i
+			if stableBoundary(prev, r) {
+				cut = i
+			}
+		}
+		prev = r
+	}
+	if cut == 0 {
+		cut = last
+	}
+	if cut == 0 {
+		cut = len(s)
+	}
+	return cut
+}
+
+// CountTokens counts o200k tokens of text, encoding long texts in bounded
+// segments (forEachTokenSegment).
 func CountTokens(text string) (int, error) {
 	if text == "" {
 		return 0, nil
@@ -43,7 +99,13 @@ func CountTokens(text string) (int, error) {
 	if errCodec != nil {
 		return 0, fmt.Errorf("webtext: tokenizer init failed: %w", errCodec)
 	}
-	return enc.Count(text)
+	total := 0
+	errSeg := forEachTokenSegment(text, func(seg string) (bool, error) {
+		n, errCount := enc.Count(seg)
+		total += n
+		return true, errCount
+	})
+	return total, errSeg
 }
 
 // Measure counts o200k tokens and Unicode characters over all texts.
@@ -84,9 +146,16 @@ func truncateToTokens(text string, n int) (string, error) {
 	if errCodec != nil {
 		return "", errCodec
 	}
-	ids, _, errEncode := enc.Encode(text)
-	if errEncode != nil {
-		return "", errEncode
+	// Segments are encoded in order until more than n tokens are known; the
+	// first n tokens decode to a prefix of text.
+	var ids []uint
+	errSeg := forEachTokenSegment(text, func(seg string) (bool, error) {
+		segIDs, _, errEncode := enc.Encode(seg)
+		ids = append(ids, segIDs...)
+		return len(ids) <= n, errEncode
+	})
+	if errSeg != nil {
+		return "", errSeg
 	}
 	if len(ids) <= n {
 		return text, nil

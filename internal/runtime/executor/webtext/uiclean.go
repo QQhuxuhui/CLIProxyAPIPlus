@@ -177,6 +177,9 @@ func (c *codeState) feed(ch byte) {
 			s.hashes++
 		case isLineSpace(ch) && s.hashes > 0:
 			s.heading = hYes
+			// An ATX heading interrupts the paragraph: an inline span left open
+			// by earlier lines was unmatched.
+			c.inline = 0
 		default:
 			s.heading = hNo
 		}
@@ -495,7 +498,9 @@ func (c *codeState) endFence() {
 }
 
 // newline ends a line. An inline code span continues over a soft line break
-// but ends at a blank (whitespace-only) line, which closes the paragraph.
+// within a paragraph but ends at every block boundary that ends the paragraph:
+// a blank (whitespace-only) line, an ATX heading, thematic break or setext
+// underline line, a fence line or an indented code line.
 func (c *codeState) newline() {
 	// An unconfirmed list marker ("-", "12.") alone on a line is text.
 	c.listMarkerText()
@@ -503,11 +508,15 @@ func (c *codeState) newline() {
 		c.endFence()
 	}
 	c.para = c.midLine && !c.codeLine && !c.fenceLine
+	if c.midLine && !c.para {
+		c.inline = 0
+	}
 	if s := c.scan; s.state == scanActive {
 		heading := s.heading == hYes || (s.heading == hScan && s.hashes > 0)
 		thematicBreak := s.brkOK && s.brkN >= 3
 		if heading || thematicBreak || s.setext != setNo {
 			c.para = false
+			c.inline = 0
 		}
 		if thematicBreak {
 			// List markers read on a thematic break line opened no items.

@@ -397,6 +397,11 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 						if errCtx := ctx.Err(); errCtx != nil {
 							return nil, errCtx
 						}
+						if isAccountBusyError(retryErr) {
+							// Same busy handling as a busy first attempt: no
+							// recorded result, the caller rotates to the next auth.
+							return nil, retryErr
+						}
 						bootstrapErr = retryErr
 						warnLogUpstreamFailure(ctx, entry, provider, execModel, auth, time.Since(startRetry), bootstrapErr)
 						streamResult = &cliproxyexecutor.StreamResult{}

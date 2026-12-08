@@ -315,7 +315,8 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
-	if errWebText := markWebTextRequestLog(ctx, normalizedModel); errMsg == nil {
+	ctx, errWebText := markWebTextRequestLog(ctx, normalizedModel)
+	if errMsg == nil {
 		errMsg = errWebText
 	}
 	if errMsg != nil {

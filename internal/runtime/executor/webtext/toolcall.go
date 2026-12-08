@@ -410,11 +410,16 @@ func (t *ToolSet) applyToolChoice(choice gjson.Result) error {
 				mode = ChoiceRequired
 			}
 		default:
-			// Built-in tool choices cannot be honored on the web; fall back to auto.
-			allowAll()
+			// A forced built-in tool cannot be emulated on the web.
+			return NewInvalidToolChoice(fmt.Sprintf("tool type %q cannot be forced on web text models", choice.Get("type").String()))
 		}
 	default:
 		allowAll()
+	}
+	if len(t.Allowed) == 0 && mode.Forced() {
+		// A required call with no function or custom tool to call cannot be
+		// satisfied; reject before sending instead of silently dropping tools.
+		return NewInvalidToolChoice("tool_choice requires a call but no function or custom tool is allowed")
 	}
 	if len(t.Allowed) == 0 {
 		mode = ChoiceNone

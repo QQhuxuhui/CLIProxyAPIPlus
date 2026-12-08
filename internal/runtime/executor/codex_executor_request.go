@@ -32,10 +32,11 @@ const (
 var dataTag = []byte("data:")
 
 // restoreCodexMaxOutputTokens restores the client's output budget as
-// max_output_tokens on a translated codex body (chat: max_completion_tokens,
-// else max_tokens; responses: max_output_tokens). Other sources are unchanged.
-func restoreCodexMaxOutputTokens(body []byte, from sdktranslator.Format, original []byte) []byte {
-	return helps.RestoreCodexMaxOutputTokens(body, from, original)
+// max_output_tokens (chat: max_completion_tokens, else max_tokens; responses:
+// max_output_tokens) on the translated codex body and on the originalTranslated
+// snapshot used by payload default rules. Other sources are unchanged.
+func restoreCodexMaxOutputTokens(originalTranslated, body []byte, from sdktranslator.Format, original []byte) ([]byte, []byte) {
+	return helps.RestoreCodexMaxOutputTokensPair(originalTranslated, body, from, original)
 }
 
 func translateCodexRequestPair(from, to sdktranslator.Format, model string, originalPayload, payload []byte, stream bool, preserveEmptyThinkingBlocks ...bool) ([]byte, []byte) {
