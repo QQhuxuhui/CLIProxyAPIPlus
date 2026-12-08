@@ -446,3 +446,27 @@ func TestPutWebTextConfigAccessMismatchRewritesInPlace(t *testing.T) {
 		t.Fatalf("temporary files left: %v", entries)
 	}
 }
+
+func TestPutWebTextConfigWithoutRenameNeverCreatesTemp(t *testing.T) {
+	env := newWebTextHandlerEnv(t, webTextHandlerFixture, aliasConflictControl{})
+	prevReplace, prevCreate := webTextReplaceByRename, webTextCreateTemp
+	t.Cleanup(func() { webTextReplaceByRename, webTextCreateTemp = prevReplace, prevCreate })
+	webTextReplaceByRename = false
+	webTextCreateTemp = func(string, string) (*os.File, error) {
+		t.Fatal("no temporary config copy may be created when rename is not used")
+		return nil, errors.New("unreachable")
+	}
+	before, _ := os.Stat(env.path)
+	etag, _ := env.get(t)
+	rec, body := env.do(t, http.MethodPut, etag, validPutBody, env.h.PutWebTextConfig)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	after, _ := os.Stat(env.path)
+	if !os.SameFile(before, after) {
+		t.Fatal("config file was replaced instead of rewritten in place")
+	}
+	if got, _ := env.get(t); got != body["etag"] {
+		t.Fatalf("etag = %s, want %v", got, body["etag"])
+	}
+}

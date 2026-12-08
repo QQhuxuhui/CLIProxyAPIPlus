@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -36,6 +37,10 @@ var (
 	webTextCreateTemp = os.CreateTemp
 	// webTextMatchAccess gives the temp file the target's owner and group.
 	webTextMatchAccess = matchConfigFileAccess
+	// webTextReplaceByRename selects the temp file + rename write path. Only
+	// Linux can verify that the temp file's owner, group and ACL match the
+	// config; other platforms rewrite the config file in place.
+	webTextReplaceByRename = runtime.GOOS == "linux"
 )
 
 // GetWebTextModels reports the web text line state: activation, hidden-model
@@ -230,6 +235,14 @@ func writeConfigFileAtomic(path string, data []byte) error {
 	perm := os.FileMode(0o644)
 	if info, errStat := os.Stat(target); errStat == nil {
 		perm = info.Mode().Perm()
+	}
+	if !webTextReplaceByRename {
+		// No temp copy at all: on this platform a new file could get wider
+		// access (inherited DACL) than the config, even briefly.
+		if errWrite := writeConfigFileInPlace(target, data, perm); errWrite != nil {
+			return fmt.Errorf("write failed, the config file may be incomplete: %w", errWrite)
+		}
+		return nil
 	}
 	tmpName, created, errTemp := writeTempConfigFile(filepath.Dir(target), data)
 	if errTemp == nil {
