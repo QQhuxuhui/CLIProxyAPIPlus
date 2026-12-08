@@ -30,6 +30,17 @@ func matchConfigFileAccess(tmpName, target string) error {
 	if size, errACL := syscall.Getxattr(tmpName, "system.posix_acl_access", nil); errACL == nil && size > 0 {
 		return fmt.Errorf("temporary config file inherited a POSIX ACL")
 	}
+	// A rename keeps the temp file's SELinux label; a config with a dedicated
+	// type must keep it, so any label difference (or an unreadable label)
+	// sends the caller to the in-place write.
+	targetLabel, errTargetLabel := readXattr(target, "security.selinux")
+	tmpLabel, errTmpLabel := readXattr(tmpName, "security.selinux")
+	if errTargetLabel != nil || errTmpLabel != nil {
+		return fmt.Errorf("config file SELinux label is unreadable")
+	}
+	if targetLabel != tmpLabel {
+		return fmt.Errorf("config file SELinux label differs from a new file's label")
+	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fmt.Errorf("config file owner is unavailable")
@@ -45,4 +56,25 @@ func matchConfigFileAccess(tmpName, target string) error {
 		return fmt.Errorf("keep config file owner: %w", errChown)
 	}
 	return nil
+}
+
+// readXattr returns the value of attribute name, "" when the file has none or
+// the filesystem does not support extended attributes.
+func readXattr(path, name string) (string, error) {
+	size, errSize := syscall.Getxattr(path, name, nil)
+	if errSize != nil {
+		if errors.Is(errSize, syscall.ENODATA) || errors.Is(errSize, syscall.ENOTSUP) {
+			return "", nil
+		}
+		return "", errSize
+	}
+	if size <= 0 {
+		return "", nil
+	}
+	buf := make([]byte, size)
+	n, errRead := syscall.Getxattr(path, name, buf)
+	if errRead != nil {
+		return "", errRead
+	}
+	return string(buf[:n]), nil
 }
