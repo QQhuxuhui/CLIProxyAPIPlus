@@ -677,6 +677,43 @@ type uiCleaner struct {
 	// filter...) overlap with UI component names or carry attributes, and a
 	// model answering with raw SVG outside a code fence must not lose them.
 	svgDepth int
+	// codeBlock is true inside a <CodeBlock> component, which ChatGPT uses
+	// instead of a Markdown fence; its content is emitted unchanged inside a
+	// fence. codeBlockStart drops the line break right after the opening tag.
+	codeBlock      bool
+	codeBlockStart bool
+}
+
+var codeBlockLangAttr = regexp.MustCompile(`(?i)(?:^|\s)(?:language|lang)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+
+// codeBlockOpen reports whether tag is an opening <CodeBlock ...> tag and
+// returns its language attribute.
+func codeBlockOpen(tag string) (string, bool) {
+	m := uiTagRe.FindStringSubmatch(tag)
+	if m == nil || m[1] != "" || m[4] != "" || !strings.EqualFold(m[2], "codeblock") {
+		return "", false
+	}
+	lang := ""
+	if v := codeBlockLangAttr.FindStringSubmatch(m[3]); v != nil {
+		lang = strings.TrimSpace(v[1] + v[2])
+	}
+	if strings.ContainsAny(lang, "`\n") {
+		lang = ""
+	}
+	return lang, true
+}
+
+const codeBlockClose = "</codeblock>"
+
+// heldCloseSuffix returns the length of the longest suffix of s that is a
+// case-insensitive prefix of "</codeblock>".
+func heldCloseSuffix(s string) int {
+	for n := min(len(s), len(codeBlockClose)-1); n > 0; n-- {
+		if strings.EqualFold(s[len(s)-n:], codeBlockClose[:n]) {
+			return n
+		}
+	}
+	return 0
 }
 
 // classify is classifyUITag, except that nothing inside an open <svg>
@@ -686,6 +723,16 @@ func (u *uiCleaner) classify(tag string) uiTag {
 		return uiTag{}
 	}
 	return classifyUITag(tag, u.prev)
+}
+
+// openCodeBlock starts a Markdown fence for a <CodeBlock> component.
+func (u *uiCleaner) openCodeBlock(lang string, emit func(string)) {
+	if u.prev != 0 && u.prev != '\n' {
+		emit("\n")
+	}
+	emit("```" + lang + "\n")
+	u.codeBlock, u.codeBlockStart = true, true
+	u.Removed++
 }
 
 // svgTagAt reports whether buf[i:] starts an SVG tag: 1 for "<svg", -1 for
@@ -853,6 +900,36 @@ func (u *uiCleaner) run(s string, final bool) string {
 	}
 	i := 0
 	for i < len(buf) {
+		if u.codeBlock {
+			rest := buf[i:]
+			idx := strings.Index(strings.ToLower(rest), codeBlockClose)
+			content, closed := rest, idx >= 0
+			if closed {
+				content = rest[:idx]
+			} else if !final {
+				content = rest[:len(rest)-heldCloseSuffix(rest)]
+			}
+			if u.codeBlockStart && content != "" {
+				content = strings.TrimPrefix(content, "\n")
+				u.codeBlockStart = false
+			}
+			emit(content)
+			if !closed && !final {
+				u.pending = rest[len(rest)-heldCloseSuffix(rest):]
+				return out.String()
+			}
+			if u.prev != '\n' {
+				emit("\n")
+			}
+			emit("```")
+			u.codeBlock, u.codeBlockStart = false, false
+			u.lineContent = true
+			if !closed {
+				return out.String()
+			}
+			i += idx + len(codeBlockClose)
+			continue
+		}
 		c := buf[i]
 		if u.leadPhase() && u.skip > 0 && c != '\n' && c != ' ' && c != '\t' {
 			// Inside a template loop: the body lines are placeholders such as
@@ -936,6 +1013,15 @@ func (u *uiCleaner) run(s string, final bool) string {
 					u.pending = buf[i:]
 					return out.String()
 				}
+				if end >= 0 && u.svgDepth == 0 {
+					if lang, ok := codeBlockOpen(buf[i : end+1]); ok {
+						u.lead = ""
+						endLead()
+						u.openCodeBlock(lang, emit)
+						i = end + 1
+						continue
+					}
+				}
 				if end >= 0 {
 					if t := u.classify(buf[i : end+1]); t.remove {
 						removed(t)
@@ -983,6 +1069,11 @@ func (u *uiCleaner) run(s string, final bool) string {
 				i++
 				continue
 			}
+			if lang, ok := codeBlockOpen(buf[i : end+1]); ok && u.svgDepth == 0 {
+				u.openCodeBlock(lang, emit)
+				i = end + 1
+				continue
+			}
 			if t := u.classify(buf[i : end+1]); t.remove {
 				removed(t)
 				i = end + 1
@@ -997,6 +1088,14 @@ func (u *uiCleaner) run(s string, final bool) string {
 			emit(buf[i : i+size])
 			i += size
 		}
+	}
+	if final && u.codeBlock {
+		// An unclosed <CodeBlock> still ends with a closed fence.
+		if u.prev != '\n' {
+			emit("\n")
+		}
+		emit("```")
+		u.codeBlock, u.codeBlockStart = false, false
 	}
 	if final && u.lead != "" {
 		if u.lineTag {

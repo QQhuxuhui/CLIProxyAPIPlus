@@ -82,3 +82,42 @@ func TestUICleanSVGInsideCodeFenceUnchanged(t *testing.T) {
 		t.Fatalf("\n got %q\nwant %q", got, want)
 	}
 }
+
+const codeBlockAnswer = "下面是代码：<CodeBlock language=\"svg\" title=\"pelican.svg\">\n" +
+	"<svg viewBox=\"0 0 10 10\"><title>t</title><linearGradient id=\"g\"><stop offset=\"0\"/></linearGradient>\n" +
+	"<text x=\"1\">hi</text></svg>\n" +
+	"</CodeBlock>\n\n" +
+	"保存即可。<badge color=\"info\">完成</badge>"
+
+const codeBlockClean = "下面是代码：\n```svg\n" +
+	"<svg viewBox=\"0 0 10 10\"><title>t</title><linearGradient id=\"g\"><stop offset=\"0\"/></linearGradient>\n" +
+	"<text x=\"1\">hi</text></svg>\n" +
+	"```\n\n" +
+	"保存即可。完成"
+
+func TestUICleanCodeBlockBecomesFence(t *testing.T) {
+	if got, _ := cleanChunks(codeBlockAnswer); got != codeBlockClean {
+		t.Fatalf("\n got %q\nwant %q", got, codeBlockClean)
+	}
+	for cut := 1; cut < len(codeBlockAnswer); cut++ {
+		if got, _ := cleanChunks(codeBlockAnswer[:cut], codeBlockAnswer[cut:]); got != codeBlockClean {
+			t.Fatalf("cut %d\n got %q\nwant %q", cut, got, codeBlockClean)
+		}
+	}
+	for _, size := range []int{1, 2, 3, 7} {
+		var chunks []string
+		for i := 0; i < len(codeBlockAnswer); i += size {
+			chunks = append(chunks, codeBlockAnswer[i:min(i+size, len(codeBlockAnswer))])
+		}
+		if got, _ := cleanChunks(chunks...); got != codeBlockClean {
+			t.Fatalf("size %d\n got %q\nwant %q", size, got, codeBlockClean)
+		}
+	}
+}
+
+func TestUICleanCodeBlockUnclosedAndNoLanguage(t *testing.T) {
+	got, _ := cleanChunks("<CodeBlock>\nx <badge color=\"a\">y</badge>")
+	if want := "```\nx <badge color=\"a\">y</badge>\n```"; got != want {
+		t.Fatalf("\n got %q\nwant %q", got, want)
+	}
+}
