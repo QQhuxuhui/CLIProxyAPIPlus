@@ -552,6 +552,8 @@ func (h *OpenAIResponsesAPIHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	// Keep the client body of a web-text request before any Codex compatibility rewrite.
+	handlers.CaptureClientRequestBody(c, gjson.GetBytes(rawJSON, "model").String(), rawJSON)
 	rawJSON = h.prepareCodexMultiAgentV2Tools(c, rawJSON)
 	rawJSON = h.prepareCodexOrphanDelegation(c, rawJSON)
 
@@ -577,6 +579,7 @@ func (h *OpenAIResponsesAPIHandler) Compact(c *gin.Context) {
 		return
 	}
 
+	handlers.CaptureClientRequestBody(c, gjson.GetBytes(rawJSON, "model").String(), rawJSON)
 	rawJSON = h.prepareCodexOrphanDelegation(c, rawJSON)
 
 	streamResult := gjson.GetBytes(rawJSON, "stream")

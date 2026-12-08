@@ -14,6 +14,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webimage"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webtext"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
@@ -47,14 +49,32 @@ type CodexAutoExecutor struct {
 	httpExec     *CodexExecutor
 	wsExec       *CodexWebsocketsExecutor
 	webImageExec codexWebImageGenerator
+	// webTextExec serves web text aliases; it shares the web image executor
+	// (session pool and conversation transport).
+	webTextExec *webtext.Executor
 }
 
 func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
+	imageExec := webimage.NewExecutor(cfg)
 	return &CodexAutoExecutor{
 		httpExec:     NewCodexExecutor(cfg),
 		wsExec:       NewCodexWebsocketsExecutor(cfg),
-		webImageExec: webimage.NewExecutor(cfg),
+		webImageExec: imageExec,
+		webTextExec:  webtext.New(cfg, imageExec),
 	}
+}
+
+// isCodexWebTextRequest reports whether a request for model on auth belongs to
+// the web text line: the credential is Codex OAuth and the base model (thinking
+// suffix stripped) is a published effective web text alias.
+func (e *CodexAutoExecutor) isCodexWebTextRequest(auth *cliproxyauth.Auth, model string) bool {
+	if e == nil || e.webTextExec == nil || auth == nil {
+		return false
+	}
+	if auth.AuthKind() != cliproxyauth.AuthKindOAuth {
+		return false
+	}
+	return webtext.IsEffectiveAlias(thinking.ParseSuffix(model).ModelName)
 }
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
@@ -77,6 +97,9 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 	if isCodexWebImageRequest(opts) {
 		return e.executeWebImage(ctx, auth, req, opts)
 	}
+	if e.isCodexWebTextRequest(auth, req.Model) {
+		return e.webTextExec.Execute(ctx, auth, req, opts)
+	}
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
 		return cliproxyexecutor.Response{}, fmt.Errorf("codex auto executor: executor is nil")
 	}
@@ -92,6 +115,9 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 	if isCodexWebImageRequest(opts) {
 		return nil, badRequestErr(fmt.Errorf("web image streaming is not supported"))
+	}
+	if e.isCodexWebTextRequest(auth, req.Model) {
+		return e.webTextExec.ExecuteStream(ctx, auth, req, opts)
 	}
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
 		return nil, fmt.Errorf("codex auto executor: executor is nil")
@@ -116,6 +142,9 @@ func (e *CodexAutoExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth
 }
 
 func (e *CodexAutoExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	if e.isCodexWebTextRequest(auth, req.Model) {
+		return e.webTextExec.CountTokens(ctx, auth, req, opts)
+	}
 	if e == nil || e.httpExec == nil {
 		return cliproxyexecutor.Response{}, fmt.Errorf("codex auto executor: http executor is nil")
 	}

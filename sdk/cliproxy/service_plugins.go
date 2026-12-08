@@ -326,49 +326,58 @@ func (s *Service) registerModelRefreshCallback() {
 	// When remote model definitions change, re-register models for affected providers.
 	// This intentionally rebuilds per-auth model availability from the latest catalog
 	// snapshot instead of preserving prior registry suppression state.
-	registry.SetModelRefreshCallback(func(changedProviders []string) {
-		if s == nil || s.coreManager == nil || len(changedProviders) == 0 {
-			return
-		}
+	registry.SetModelRefreshCallback(s.handleModelCatalogRefresh)
+}
 
-		providerSet := make(map[string]bool, len(changedProviders))
-		for _, p := range changedProviders {
-			providerSet[strings.ToLower(strings.TrimSpace(p))] = true
-		}
+// handleModelCatalogRefresh re-registers models of the auths whose provider
+// catalog changed after a remote model catalog refresh.
+func (s *Service) handleModelCatalogRefresh(changedProviders []string) {
+	if s == nil || s.coreManager == nil || len(changedProviders) == 0 {
+		return
+	}
 
-		auths := s.coreManager.List()
-		refreshed := 0
-		var refreshedMu sync.Mutex
-		tasks := make([]modelRegistrationTask, 0, len(auths))
-		for _, item := range auths {
-			if item == nil || item.ID == "" {
-				continue
-			}
-			auth, ok := s.coreManager.GetByID(item.ID)
-			if !ok || auth == nil || auth.Disabled {
-				continue
-			}
-			provider := strings.ToLower(strings.TrimSpace(auth.Provider))
-			if !providerSet[provider] {
-				continue
-			}
-			authForRefresh := auth
-			tasks = append(tasks, modelRegistrationTask{
-				phase:    modelRegistrationPhase(authForRefresh),
-				category: modelRegistrationCategory(authForRefresh),
-				run: func(compatCache *openAICompatibilityRegistrationCache) {
-					if s.refreshModelRegistrationForAuthWithCache(authForRefresh, compatCache) {
-						refreshedMu.Lock()
-						refreshed++
-						refreshedMu.Unlock()
-					}
-				},
-			})
-		}
-		s.runModelRegistrationTasks(context.Background(), tasks)
+	providerSet := make(map[string]bool, len(changedProviders))
+	for _, p := range changedProviders {
+		providerSet[strings.ToLower(strings.TrimSpace(p))] = true
+	}
+	if providerSet["codex"] {
+		// The effective web-text alias set depends on the native codex
+		// catalog; codex credentials are re-registered below.
+		s.applyWebTextConfig(s.currentConfig())
+	}
 
-		if refreshed > 0 {
-			log.Infof("re-registered models for %d auth(s) due to model catalog changes: %v", refreshed, changedProviders)
+	auths := s.coreManager.List()
+	refreshed := 0
+	var refreshedMu sync.Mutex
+	tasks := make([]modelRegistrationTask, 0, len(auths))
+	for _, item := range auths {
+		if item == nil || item.ID == "" {
+			continue
 		}
-	})
+		auth, ok := s.coreManager.GetByID(item.ID)
+		if !ok || auth == nil || auth.Disabled {
+			continue
+		}
+		provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+		if !providerSet[provider] {
+			continue
+		}
+		authForRefresh := auth
+		tasks = append(tasks, modelRegistrationTask{
+			phase:    modelRegistrationPhase(authForRefresh),
+			category: modelRegistrationCategory(authForRefresh),
+			run: func(compatCache *openAICompatibilityRegistrationCache) {
+				if s.refreshModelRegistrationForAuthWithCache(authForRefresh, compatCache) {
+					refreshedMu.Lock()
+					refreshed++
+					refreshedMu.Unlock()
+				}
+			},
+		})
+	}
+	s.runModelRegistrationTasks(context.Background(), tasks)
+
+	if refreshed > 0 {
+		log.Infof("re-registered models for %d auth(s) due to model catalog changes: %v", refreshed, changedProviders)
+	}
 }

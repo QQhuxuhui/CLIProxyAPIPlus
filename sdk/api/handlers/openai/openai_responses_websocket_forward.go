@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -227,10 +229,14 @@ func responsesWebsocketErrorStatus(errMsg *interfaces.ErrorMessage) int {
 // credential rotation or retry can make the request succeed. Credential, quota
 // and transport failures stay silent so the client simply reconnects and retries;
 // a fresh connection carries no server-side transcript, so reconnecting already
-// implies a full context resend.
+// implies a full context resend. Local-terminal errors (CPA's own gateway
+// rejections) are always exposed so the client sees their status and code.
 func shouldExposeResponsesUpstreamError(errMsg *interfaces.ErrorMessage) bool {
 	if errMsg == nil {
 		return false
+	}
+	if isResponsesLocalTerminalError(errMsg) {
+		return true
 	}
 	if coreauth.IsTerminalAuthError(errMsg.Error) {
 		return true
@@ -277,7 +283,21 @@ func writeResponsesWebsocketTerminalError(
 	return payload, wrote, websocket.ErrCloseSent
 }
 
+// isResponsesLocalTerminalError reports whether the error chain carries a
+// local-terminal error produced by CPA itself rather than by an upstream.
+func isResponsesLocalTerminalError(errMsg *interfaces.ErrorMessage) bool {
+	if errMsg == nil || errMsg.Error == nil {
+		return false
+	}
+	var localErr cliproxyexecutor.LocalTerminalError
+	return errors.As(errMsg.Error, &localErr) && localErr != nil && localErr.IsLocalTerminal()
+}
+
 func shouldReplayResponsesWebsocketPinnedAuthFailure(errMsg *interfaces.ErrorMessage) bool {
+	// A local rejection is returned as an error frame, never replayed.
+	if isResponsesLocalTerminalError(errMsg) {
+		return false
+	}
 	switch responsesWebsocketErrorStatus(errMsg) {
 	case http.StatusUnauthorized, http.StatusTooManyRequests:
 		return true

@@ -294,8 +294,11 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 		key = strings.ToLower(strings.TrimSpace(a.Provider))
 	}
 	models = s.appendPluginModels(key, models)
-	if len(models) > 0 {
-		s.registerResolvedModelsForAuth(a, key, applyModelPrefixes(models, a.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix))
+	// Web-text aliases go on codex OAuth credentials under their base name only,
+	// after prefixes, so force-model-prefix never hides them.
+	webTextModels := s.webTextAliasModels(provider, authKind, excluded)
+	if len(models) > 0 || len(webTextModels) > 0 {
+		s.registerResolvedModelsForAuth(a, key, appendWebTextAliasModels(applyModelPrefixes(models, a.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix), webTextModels))
 		if strings.EqualFold(strings.TrimSpace(a.Provider), "antigravity") {
 			s.asyncProbeAntigravityCapabilities(ctx, a, key)
 		}
@@ -981,11 +984,11 @@ func applyOAuthModelAliasForAuth(cfg *config.Config, provider, authKind string, 
 }
 
 func oauthModelAliasesForAuth(cfg *config.Config, channel string, attributes map[string]string) []config.OAuthModelAlias {
-	perAuthAliases := coreauth.OAuthModelAliasesFromAttributes(attributes)
+	perAuthAliases := filterWebTextAliasConflicts(channel, "account model_aliases", coreauth.OAuthModelAliasesFromAttributes(attributes))
 	if cfg == nil || len(cfg.OAuthModelAlias) == 0 {
 		return perAuthAliases
 	}
-	globalAliases := cfg.OAuthModelAlias[channel]
+	globalAliases := filterWebTextAliasConflicts(channel, "oauth-model-alias."+channel, cfg.OAuthModelAlias[channel])
 	if len(perAuthAliases) == 0 {
 		return globalAliases
 	}

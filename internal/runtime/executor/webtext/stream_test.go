@@ -1,0 +1,410 @@
+package webtext
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+)
+
+type runResult struct {
+	ops            []Op
+	outcome        *Outcome
+	err            error
+	committedAfter int // number of lines fed before commit (-1 = never)
+}
+
+func (r runResult) text() string {
+	var b strings.Builder
+	for _, op := range r.ops {
+		if op.Kind == OpText {
+			b.WriteString(op.Text)
+		}
+	}
+	return b.String()
+}
+
+func (r runResult) calls() []*ToolCall {
+	var out []*ToolCall
+	for _, op := range r.ops {
+		if op.Kind == OpCall {
+			out = append(out, op.Call)
+		}
+	}
+	return out
+}
+
+func callIDs() func() string {
+	n := 0
+	return func() string {
+		n++
+		return fmt.Sprintf("call_%d", n)
+	}
+}
+
+func run(req *Request, readErr error, lines ...string) runResult {
+	p := NewProcessor(ProcessorOptions{Request: req, GatewayStatus: 529, CandidateModel: "cand", NewCallID: callIDs()})
+	d := NewDecoder()
+	res := runResult{committedAfter: -1}
+	for i, line := range lines {
+		stop := false
+		for _, ev := range d.FeedLine(line) {
+			ops, done := p.Handle(ev)
+			res.ops = append(res.ops, ops...)
+			if done {
+				stop = true
+				break
+			}
+		}
+		if p.Committed() && res.committedAfter < 0 {
+			res.committedAfter = i + 1
+		}
+		if stop {
+			break
+		}
+	}
+	ops, outcome, err := p.Finish(readErr)
+	res.ops = append(res.ops, ops...)
+	res.outcome, res.err = outcome, err
+	return res
+}
+
+func reqFor(t *testing.T, body string) *Request {
+	t.Helper()
+	return mustBuild(t, formatResponses, body, body)
+}
+
+const toolsAuto = `{"input":"hi","tools":[{"type":"function","name":"get","strict":false,"parameters":{"type":"object","properties":{"k":{"type":"string"}},"required":["k"]}},{"type":"custom","name":"patch"}]}`
+
+func TestPipelineToolTagSplitAcrossChunks(t *testing.T) {
+	req := reqFor(t, toolsAuto)
+	res := run(req, nil,
+		assistantMsg("m1", "", "gpt-6"),
+		appendLine("Let me check. <tool_"),
+		contLine(`call>{"name":"get","argu`),
+		contLine(`ments":{"k":"a</tool_call> \"q\""}}</tool`),
+		contLine(`_call>`),
+		`data: [DONE]`,
+	)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	calls := res.calls()
+	if len(calls) != 1 || calls[0].Arguments != `{"k":"a</tool_call> \"q\""}` || calls[0].CallID != "call_1" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if res.text() != "Let me check. " {
+		t.Fatalf("text = %q", res.text())
+	}
+	if res.ops[0].Kind != OpText || res.ops[1].Kind != OpCall {
+		t.Fatalf("order = %+v", res.ops)
+	}
+	if res.outcome.ModelSlug != "gpt-6" || res.outcome.ToolCalls != 1 {
+		t.Fatalf("outcome = %+v", res.outcome)
+	}
+}
+
+func TestPipelineCustomCallWithEscapes(t *testing.T) {
+	req := reqFor(t, toolsAuto)
+	res := run(req, nil,
+		assistantMsg("m1", "", ""),
+		appendLine(`<tool_call>{"name":"patch","input":"line \"1\"\n</tool_call>`),
+		contLine(` end"}</tool_call>`),
+		`data: [DONE]`,
+	)
+	calls := res.calls()
+	if res.err != nil || len(calls) != 1 || calls[0].Input != "line \"1\"\n</tool_call> end" {
+		t.Fatalf("calls=%+v err=%v", calls, res.err)
+	}
+}
+
+func TestPipelineCodeFenceExampleKept(t *testing.T) {
+	req := reqFor(t, toolsAuto)
+	text := "Example:\n```\n<tool_call>{\"name\":\"get\",\"arguments\":{\"k\":\"x\"}}</tool_call>\n```\nand `<tool_call>` inline."
+	res := run(req, nil, assistantMsg("m1", "", ""), appendLine(text[:20]), contLine(text[20:]), `data: [DONE]`)
+	if res.err != nil || len(res.calls()) != 0 || res.text() != text {
+		t.Fatalf("text=%q calls=%d err=%v", res.text(), len(res.calls()), res.err)
+	}
+}
+
+func TestPipelineUITagsAcrossChunks(t *testing.T) {
+	req := reqFor(t, `{"input":"hi"}`)
+	res := run(req, nil,
+		assistantMsg("m1", "", ""),
+		appendLine("Hello <ba"),
+		contLine(`dge type="x">new</badge> <div>keep</div> <file> `),
+		contLine("<icon name=\"a\"/> `<badge>` <foo>paired</foo> <cite>"),
+		contLine("x</cite>"),
+		`data: [DONE]`,
+	)
+	want := "Hello new <div>keep</div> <file>  `<badge>` <foo>paired</foo> x"
+	if res.err != nil || res.text() != want {
+		t.Fatalf("text=%q err=%v", res.text(), res.err)
+	}
+	if res.outcome.Counters.UITagsRemoved != 5 {
+		t.Fatalf("removed = %d", res.outcome.Counters.UITagsRemoved)
+	}
+}
+
+func TestPipelineUITagsInsideToolArgumentsKept(t *testing.T) {
+	req := reqFor(t, toolsAuto)
+	res := run(req, nil, assistantMsg("m1", "", ""), appendLine(`<tool_call>{"name":"get","arguments":{"k":"<badge>v</badge>"}}</tool_call>`), `data: [DONE]`)
+	calls := res.calls()
+	if len(calls) != 1 || calls[0].Arguments != `{"k":"<badge>v</badge>"}` {
+		t.Fatalf("calls = %+v err=%v", calls, res.err)
+	}
+}
+
+func TestPipelineEchoByIDOnly(t *testing.T) {
+	body := `{"input":[{"role":"user","content":"q1"},{"role":"assistant","content":"This is the earlier long answer text."},{"role":"user","content":"q2"}]}`
+	req := reqFor(t, body)
+	var assistantID string
+	for _, m := range req.Messages {
+		if m.Role == RoleAssistant {
+			assistantID = m.ID
+		}
+	}
+	res := run(req, nil,
+		assistantMsg(assistantID, "This is the earlier long answer text.", ""),
+		assistantMsg("new1", "This is the earlier long answer text. Plus more.", "gpt-6"),
+		`data: [DONE]`,
+	)
+	if res.err != nil || res.text() != "This is the earlier long answer text. Plus more." {
+		t.Fatalf("text=%q err=%v", res.text(), res.err)
+	}
+	if res.outcome.Counters.EchoMessagesDropped != 1 || res.outcome.Counters.PossibleEcho != 1 {
+		t.Fatalf("counters = %+v", res.outcome.Counters)
+	}
+}
+
+func TestPipelineMultipleAssistantMessagesJoined(t *testing.T) {
+	req := reqFor(t, `{"input":"hi"}`)
+	res := run(req, nil, assistantMsg("a", "first", "s1"), assistantMsg("b", "", "s2"), appendLine("second"), `data: [DONE]`)
+	if res.text() != "first\n\nsecond" || res.outcome.ModelSlug != "s2" {
+		t.Fatalf("text=%q outcome=%+v", res.text(), res.outcome)
+	}
+}
+
+func chatReq(t *testing.T, stop string, extra string) *Request {
+	t.Helper()
+	original := `{"model":"m","messages":[{"role":"user","content":"x"}],"stop":` + stop + `}`
+	body := `{"input":"x"` + extra + `}`
+	req, err := Build(BuildOptions{SourceFormat: formatOpenAI, Original: []byte(original), Body: []byte(body), Parallel: ParallelToolCalls([]byte(body)), GatewayStatus: 529})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+func TestPipelineStopAtFirstCharAcrossChunks(t *testing.T) {
+	req := chatReq(t, `"END"`, "")
+	res := run(req, nil, assistantMsg("m", "", ""), appendLine("E"), contLine("ND and more"), `data: [DONE]`)
+	if res.err != nil || res.text() != "" || res.outcome.End != EndProxyStop {
+		t.Fatalf("text=%q outcome=%+v err=%v", res.text(), res.outcome, res.err)
+	}
+}
+
+func TestPipelineStopTextBeforeStop(t *testing.T) {
+	req := chatReq(t, `["\n\n","STOP"]`, "")
+	res := run(req, nil, assistantMsg("m", "", ""), appendLine("hello S"), contLine("TOP tail"))
+	if res.err != nil || res.text() != "hello " || res.outcome.End != EndProxyStop {
+		t.Fatalf("text=%q outcome=%+v err=%v", res.text(), res.outcome, res.err)
+	}
+}
+
+func TestPipelineStopDoesNotSpanToolBoundary(t *testing.T) {
+	req := chatReq(t, `"END"`, `,"tools":[{"type":"function","name":"f","strict":false}]`)
+	res := run(req, nil,
+		assistantMsg("m", "", ""),
+		appendLine(`E<tool_call>{"name":"f","arguments":{}}</tool_call>ND`),
+		`data: [DONE]`,
+	)
+	if res.err != nil || res.outcome.End != EndUpstreamComplete {
+		t.Fatalf("outcome=%+v err=%v", res.outcome, res.err)
+	}
+	if len(res.ops) != 3 || res.ops[0].Text != "E" || res.ops[1].Kind != OpCall || res.ops[2].Text != "ND" {
+		t.Fatalf("ops = %+v", res.ops)
+	}
+}
+
+func TestPipelineStopAfterCallKeepsCall(t *testing.T) {
+	req := chatReq(t, `"END"`, `,"tools":[{"type":"function","name":"f","strict":false}]`)
+	res := run(req, nil, assistantMsg("m", "", ""), appendLine(`<tool_call>{"name":"f","arguments":{}}</tool_call> then END x`))
+	if res.err != nil || res.outcome.End != EndProxyStop || len(res.calls()) != 1 || res.text() != " then " {
+		t.Fatalf("ops=%+v outcome=%+v err=%v", res.ops, res.outcome, res.err)
+	}
+}
+
+func TestPipelineBudgetMultiTokenCharZeroText(t *testing.T) {
+	req := reqFor(t, `{"input":"x","max_output_tokens":1}`)
+	res := run(req, nil, assistantMsg("m", "", ""), appendLine("🚀🚀 launch"))
+	if res.err != nil || res.outcome.End != EndProxyBudget || !res.outcome.Incomplete || res.text() != "" {
+		t.Fatalf("text=%q outcome=%+v err=%v", res.text(), res.outcome, res.err)
+	}
+}
+
+func TestPipelineBudgetTruncates(t *testing.T) {
+	req := reqFor(t, `{"input":"x","max_output_tokens":3}`)
+	res := run(req, nil, assistantMsg("m", "", ""), appendLine("one two"), contLine(" three four five six"), `data: [DONE]`)
+	n, _ := CountTokens(res.text())
+	if res.err != nil || res.outcome.End != EndProxyBudget || n != 3 || !strings.HasPrefix("one two three four five six", res.text()) {
+		t.Fatalf("text=%q tokens=%d outcome=%+v err=%v", res.text(), n, res.outcome, res.err)
+	}
+}
+
+func TestPipelineRequiredOnlyText(t *testing.T) {
+	body := `{"input":"x","tool_choice":"required","tools":[{"type":"function","name":"f","strict":false}]}`
+	res := run(reqFor(t, body), nil, assistantMsg("m", "just text", ""), `data: [DONE]`)
+	if code, _ := gatewayCode(res.err); code != CodeToolProtocolError || res.committedAfter != -1 || len(res.ops) != 0 {
+		t.Fatalf("err=%v ops=%+v", res.err, res.ops)
+	}
+}
+
+func TestPipelineRequiredOnlyInvalidCall(t *testing.T) {
+	body := `{"input":"x","tool_choice":{"type":"function","name":"A"},"tools":[{"type":"function","name":"A","strict":false},{"type":"function","name":"B","strict":false}]}`
+	res := run(reqFor(t, body), nil, assistantMsg("m", `<tool_call>{"name":"B","arguments":{}}</tool_call>`, ""), `data: [DONE]`)
+	if code, _ := gatewayCode(res.err); code != CodeToolProtocolError {
+		t.Fatalf("err=%v", res.err)
+	}
+	if res.outcome.Counters.MalformedToolCall != 1 {
+		t.Fatalf("counters = %+v", res.outcome.Counters)
+	}
+}
+
+func TestPipelineRequiredTextThenCallCommitsInOrder(t *testing.T) {
+	body := `{"input":"x","tool_choice":"required","tools":[{"type":"function","name":"f","strict":false}]}`
+	res := run(reqFor(t, body), nil,
+		assistantMsg("m", "", ""),
+		appendLine("thinking aloud "),
+		contLine(`<tool_call>{"name":"f","arguments":{}}</tool_call>`),
+		`data: [DONE]`,
+	)
+	if res.err != nil || len(res.ops) != 2 || res.ops[0].Text != "thinking aloud " || res.ops[1].Kind != OpCall {
+		t.Fatalf("ops=%+v err=%v", res.ops, res.err)
+	}
+	if res.committedAfter != 3 {
+		t.Fatalf("committed after line %d", res.committedAfter)
+	}
+}
+
+func TestPipelineForcedStopOrBudgetBeforeCall(t *testing.T) {
+	original := `{"model":"m","messages":[{"role":"user","content":"x"}],"stop":"END"}`
+	body := `{"input":"x","tool_choice":{"type":"function","name":"A"},"tools":[{"type":"function","name":"A","strict":false}]}`
+	req, err := Build(BuildOptions{SourceFormat: formatOpenAI, Original: []byte(original), Body: []byte(body), GatewayStatus: 529})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := run(req, nil, assistantMsg("m", "", ""), appendLine("some text END more"))
+	if code, _ := gatewayCode(res.err); code != CodeToolProtocolError || len(res.ops) != 0 {
+		t.Fatalf("stop: err=%v ops=%+v", res.err, res.ops)
+	}
+	budget := reqFor(t, `{"input":"x","max_output_tokens":1,"tool_choice":"required","tools":[{"type":"function","name":"A","strict":false}]}`)
+	res = run(budget, nil, assistantMsg("m", "", ""), appendLine("lots of words here"))
+	if code, _ := gatewayCode(res.err); code != CodeToolProtocolError || len(res.ops) != 0 {
+		t.Fatalf("budget: err=%v ops=%+v", res.err, res.ops)
+	}
+	empty := run(req, nil, assistantMsg("m", "", ""), appendLine("END"))
+	if code, _ := gatewayCode(empty.err); code != CodeEmptyResponse {
+		t.Fatalf("empty stop: err=%v", empty.err)
+	}
+}
+
+func TestPipelineEmptyResponses(t *testing.T) {
+	plain := reqFor(t, `{"input":"x"}`)
+	cases := []struct {
+		name    string
+		lines   []string
+		builtin bool
+	}{
+		{"whitespace", []string{assistantMsg("m", "  \n ", ""), `data: [DONE]`}, false},
+		{"ui only", []string{assistantMsg("m", `<badge x="1"/> <icon/>`, ""), `data: [DONE]`}, false},
+		{"builtin only", []string{msgLine("b", "assistant", "web.run", "code", "{}", ""), `data: [DONE]`}, true},
+		{"nothing", []string{`data: [DONE]`}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(plain, nil, tc.lines...)
+			var gw *GatewayError
+			if !errors.As(res.err, &gw) || gw.Code != CodeEmptyResponse || gw.Status != 529 || gw.BuiltinOnly != tc.builtin {
+				t.Fatalf("err=%v", res.err)
+			}
+		})
+	}
+	forced := reqFor(t, `{"input":"x","tool_choice":"required","tools":[{"type":"function","name":"f","strict":false}]}`)
+	res := run(forced, nil, assistantMsg("m", "   ", ""), `data: [DONE]`)
+	if code, _ := gatewayCode(res.err); code != CodeEmptyResponse {
+		t.Fatalf("forced whitespace: %v", res.err)
+	}
+}
+
+func TestPipelineParallelFalseDropsSecondCall(t *testing.T) {
+	body := `{"input":"x","parallel_tool_calls":false,"tools":[{"type":"function","name":"f","strict":false}]}`
+	res := run(reqFor(t, body), nil, assistantMsg("m", `<tool_call>{"name":"f","arguments":{"a":1}}</tool_call><tool_call>{"name":"f","arguments":{"a":2}}</tool_call>`, ""), `data: [DONE]`)
+	if res.err != nil || len(res.calls()) != 1 || res.calls()[0].Arguments != `{"a":1}` || res.outcome.Counters.ExtraToolCallDropped != 1 {
+		t.Fatalf("calls=%+v outcome=%+v err=%v", res.calls(), res.outcome, res.err)
+	}
+}
+
+func TestPipelineAutoMalformedBecomesText(t *testing.T) {
+	res := run(reqFor(t, toolsAuto), nil, assistantMsg("m", `<tool_call>not json</tool_call> ok <tool_call>{"name":"nope","arguments":{}}</tool_call>`, ""), `data: [DONE]`)
+	want := `<tool_call>not json</tool_call> ok <tool_call>{"name":"nope","arguments":{}}</tool_call>`
+	if res.err != nil || res.text() != want || res.outcome.Counters.MalformedToolCall != 2 {
+		t.Fatalf("text=%q outcome=%+v err=%v", res.text(), res.outcome, res.err)
+	}
+}
+
+func TestPipelineUnterminatedCallAtEOF(t *testing.T) {
+	res := run(reqFor(t, toolsAuto), nil, assistantMsg("m", `answer <tool_call>{"name":"get"`, ""), `data: [DONE]`)
+	if res.err != nil || res.text() != `answer <tool_call>{"name":"get"` {
+		t.Fatalf("text=%q err=%v", res.text(), res.err)
+	}
+}
+
+func TestPipelineEndStates(t *testing.T) {
+	plain := reqFor(t, `{"input":"x"}`)
+	res := run(plain, nil, assistantMsg("m", "partial", ""))
+	var uf *UpstreamFailure
+	if !errors.As(res.err, &uf) || uf.StatusCode() != 502 || res.outcome.End != EndAbnormalEOF {
+		t.Fatalf("eof: err=%v outcome=%+v", res.err, res.outcome)
+	}
+	res = run(plain, nil, assistantMsg("m", "full", ""), `data: {"type":"message_stream_complete"}`)
+	if res.err != nil || res.text() != "full" {
+		t.Fatalf("complete+eof: err=%v", res.err)
+	}
+	res = run(plain, io.ErrUnexpectedEOF, assistantMsg("m", "full", ""), `data: {"type":"message_stream_complete"}`)
+	if !errors.As(res.err, &uf) {
+		t.Fatalf("complete+read error: err=%v", res.err)
+	}
+}
+
+func TestPipelineStreamErrors(t *testing.T) {
+	plain := reqFor(t, `{"input":"x"}`)
+	res := run(plain, nil, `data: {"type":"error","error":{"code":"message_length_exceeds_limit"}}`, `data: [DONE]`)
+	if code, status := gatewayCode(res.err); code != CodeContextLengthExceeded || status != 529 || res.committedAfter != -1 {
+		t.Fatalf("length: err=%v", res.err)
+	}
+	res = run(plain, nil, assistantMsg("m", "partial answer", ""), `data: {"error":"Model not found","error_code":"model_not_found"}`, `data: [DONE]`)
+	if code, status := gatewayCode(res.err); code != CodeCandidateUnavailable || status != 502 || !res.outcome.ModelNotFound {
+		t.Fatalf("model not found: err=%v outcome=%+v", res.err, res.outcome)
+	}
+	if res.committedAfter != 1 || res.text() != "partial answer" {
+		t.Fatalf("partial text must be committed before the error: %+v", res)
+	}
+	res = run(plain, nil, assistantMsg("m", "x", ""), `data: {"o":"patch","v":[{"p":"/message/status","o":"replace","v":"failed"}]}`, `data: [DONE]`)
+	var uf *UpstreamFailure
+	if !errors.As(res.err, &uf) || res.outcome.End != EndStreamError {
+		t.Fatalf("failed status then DONE: err=%v outcome=%+v", res.err, res.outcome)
+	}
+}
+
+func TestPipelineModelSlugFromCallMessage(t *testing.T) {
+	res := run(reqFor(t, toolsAuto), nil, assistantMsg("m", `<tool_call>{"name":"get","arguments":{"k":"v"}}</tool_call>`, "slug-call"), `data: [DONE]`)
+	if res.outcome.ModelSlug != "slug-call" || res.outcome.ModelUnknown {
+		t.Fatalf("outcome = %+v", res.outcome)
+	}
+	res = run(reqFor(t, `{"input":"x"}`), nil, assistantMsg("m", "text", ""), `data: [DONE]`)
+	if !res.outcome.ModelUnknown {
+		t.Fatalf("missing slug must be unknown: %+v", res.outcome)
+	}
+}

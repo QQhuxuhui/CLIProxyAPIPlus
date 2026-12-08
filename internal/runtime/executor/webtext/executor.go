@@ -1,0 +1,584 @@
+package webtext
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webimage"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	log "github.com/sirupsen/logrus"
+)
+
+// compactAlt is the Options.Alt value of /responses/compact requests.
+const compactAlt = "responses/compact"
+
+// streamChannelCapacity buffers translated chunks of one stream.
+const streamChannelCapacity = 64
+
+// Executor runs web text alias requests over the ChatGPT web conversation
+// transport of the shared web image executor.
+type Executor struct {
+	cfg *config.Config
+	img *webimage.Executor
+}
+
+// New creates a web text executor. img is the web image executor whose
+// session pool and conversation transport are reused; it is also registered
+// package-wide for RunDiscovery.
+func New(cfg *config.Config, img *webimage.Executor) *Executor {
+	registerImageExecutor(img)
+	return &Executor{cfg: cfg, img: img}
+}
+
+// Identifier returns the provider key of the credentials this executor uses.
+func (e *Executor) Identifier() string { return "codex" }
+
+func (e *Executor) gatewayStatus() int {
+	if e == nil || e.cfg == nil {
+		return config.DefaultWebTextErrorStatus
+	}
+	return gatewayStatus(e.cfg.WebText.ErrorStatus)
+}
+
+func (e *Executor) maxConcurrency() int {
+	if e == nil || e.cfg == nil || e.cfg.WebText.MaxConcurrencyPerAccount < 1 {
+		return config.DefaultWebTextMaxConcurrencyPerAccount
+	}
+	return e.cfg.WebText.MaxConcurrencyPerAccount
+}
+
+// CredentialsFor builds the web transport credentials of a Codex OAuth auth.
+// The OAuth access token wins over a legacy api_key attribute.
+func CredentialsFor(cfg *config.Config, auth *cliproxyauth.Auth) webimage.Credentials {
+	var creds webimage.Credentials
+	if auth == nil {
+		return creds
+	}
+	creds.AuthID = auth.ID
+	if auth.Metadata != nil {
+		if token, ok := auth.Metadata["access_token"].(string); ok {
+			creds.AccessToken = strings.TrimSpace(token)
+		}
+		if accountID, ok := auth.Metadata["account_id"].(string); ok {
+			creds.AccountID = strings.TrimSpace(accountID)
+		}
+	}
+	if creds.AccessToken == "" && auth.Attributes != nil {
+		creds.AccessToken = strings.TrimSpace(auth.Attributes["api_key"])
+	}
+	creds.ProxyURL = strings.TrimSpace(auth.ProxyURL)
+	if creds.ProxyURL == "" && cfg != nil {
+		creds.ProxyURL = cfg.ProviderProxyURL(auth.Provider)
+	}
+	return creds
+}
+
+// prepared is a validated web text request.
+type prepared struct {
+	alias          string
+	from           sdktranslator.Format
+	responseFormat sdktranslator.Format
+	// originalPayload and body are the translator inputs (same as the codex executor).
+	originalPayload []byte
+	body            []byte
+	web             *Request
+}
+
+// prepare runs every local check and builds the web conversation in the
+// order of spec §5: original-request validation, translation, thinking,
+// payload rules, output budget and parallel tool calls, web message build.
+func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*prepared, error) {
+	status := e.gatewayStatus()
+	if cliproxyexecutor.DownstreamWebsocket(ctx) {
+		return nil, NewUnsupportedTransport(status)
+	}
+	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+		return nil, NewUnsupportedHistory(status, "the request continues an upstream websocket session")
+	}
+	if opts.Alt == compactAlt {
+		return nil, NewCompactUnsupported()
+	}
+	from := opts.SourceFormat
+	original := opts.ClientRequestBody
+	if len(original) == 0 {
+		original = req.Payload
+	}
+	if errValidate := ValidateOriginal(from.String(), original, status); errValidate != nil {
+		return nil, errValidate
+	}
+	alias := thinking.ParseSuffix(req.Model).ModelName
+	to := sdktranslator.FormatCodex
+	originalPayload := req.Payload
+	if len(opts.OriginalRequest) > 0 {
+		originalPayload = opts.OriginalRequest
+	}
+	body := sdktranslator.TranslateRequest(from, to, alias, req.Payload, opts.Stream)
+	originalTranslated := body
+	if !bytes.Equal(originalPayload, req.Payload) {
+		originalTranslated = sdktranslator.TranslateRequest(from, to, alias, originalPayload, opts.Stream)
+	}
+	body, errThinking := helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
+	if errThinking != nil {
+		return nil, errThinking
+	}
+	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	requestPath := helps.PayloadRequestPath(opts)
+	body = helps.ApplyPayloadConfigWithRequest(e.cfg, alias, to.String(), from.String(), "", body, originalTranslated, requestedModel, requestPath, opts.Headers)
+	body = helps.RestoreCodexMaxOutputTokens(body, from, original)
+	body = helps.RestoreCodexClientParallelToolCalls(from.String(), original, body)
+	body = helps.NormalizeCodexParallelToolCalls(body, opts.Headers, false)
+	web, errBuild := Build(BuildOptions{
+		SourceFormat:  from.String(),
+		Original:      original,
+		Body:          body,
+		Parallel:      ParallelToolCalls(body),
+		GatewayStatus: status,
+	})
+	if errBuild != nil {
+		return nil, errBuild
+	}
+	return &prepared{
+		alias:           alias,
+		from:            from,
+		responseFormat:  cliproxyexecutor.ResponseFormatOrSource(opts),
+		originalPayload: originalPayload,
+		body:            body,
+		web:             web,
+	}, nil
+}
+
+// attempt is one opened upstream conversation.
+type attempt struct {
+	sel         *selection
+	release     func()
+	resp        *http.Response
+	inputTokens int
+}
+
+func (a *attempt) closeBody() {
+	if a == nil || a.resp == nil || a.resp.Body == nil {
+		return
+	}
+	if errClose := a.resp.Body.Close(); errClose != nil {
+		log.Debugf("web text: close upstream body: %v", errClose)
+	}
+}
+
+// open selects the candidate, checks the limits and opens the upstream
+// conversation. The concurrency slot (release) must already be held; on error
+// open has finished the selection and the caller only releases the slot.
+func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepared) (*attempt, error) {
+	sel, errResolve := resolve(p.alias)
+	if errResolve != nil {
+		return nil, errResolve
+	}
+	inputTokens, errLimits := CheckLimits(p.web.Texts(), sel.candidate, e.gatewayStatus())
+	if errLimits != nil {
+		sel.finish(resultNotSent, "")
+		return nil, errLimits
+	}
+	if errCtx := ctx.Err(); errCtx != nil {
+		sel.finish(resultNotSent, "")
+		return nil, errCtx
+	}
+	if e.img == nil {
+		sel.finish(resultNotSent, "")
+		return nil, &UpstreamFailure{Status: http.StatusServiceUnavailable, Code: "web_transport_unavailable", Message: "web text transport is not configured"}
+	}
+	resp, errOpen := e.img.OpenConversation(ctx, CredentialsFor(e.cfg, auth), webimage.ConversationRequest{
+		Model:            sel.candidate.Model,
+		Messages:         p.web.WebMessages(),
+		Extra:            ThinkingEffortExtra(p.web.ReasoningEffort, sel.candidate),
+		PromptForPrepare: p.web.PromptForPrepare,
+	})
+	if errOpen != nil {
+		return nil, e.mapOpenError(ctx, sel, errOpen)
+	}
+	return &attempt{sel: sel, resp: resp, inputTokens: inputTokens}, nil
+}
+
+// mapOpenError finishes the selection and maps a transport error: upstream
+// length rejection -> context_length_exceeded, explicit model-not-found ->
+// candidate_unavailable (local terminal), anything else as is (retryable
+// through the conductor: 429/401/403/Cloudflare/5xx).
+func (e *Executor) mapOpenError(ctx context.Context, sel *selection, err error) error {
+	if errCtx := ctx.Err(); errCtx != nil {
+		sel.finish(resultCancelled, "")
+		return errCtx
+	}
+	var upstream *webimage.UpstreamError
+	if !errors.As(err, &upstream) || upstream == nil {
+		// Session, bootstrap or Sentinel failures say nothing about the model.
+		sel.finish(resultNoEvidence, "")
+		return err
+	}
+	switch {
+	case strings.EqualFold(upstream.Code, LengthExceededCode):
+		sel.finish(resultNoEvidence, "")
+		return NewContextLengthExceeded(e.gatewayStatus(), "upstream rejected the message length")
+	case upstream.ModelNotFound:
+		sel.finish(resultNotFound, "")
+		return NewCandidateUnavailable(sel.candidate.Model)
+	default:
+		sel.finish(resultNeutral, "")
+		return err
+	}
+}
+
+// finishOutcome records the candidate result of a stream that reached Finish.
+func finishOutcome(sel *selection, outcome *Outcome, errFinish error) {
+	countOutcome(outcome)
+	if errFinish == nil {
+		slug := ""
+		if outcome != nil {
+			slug = outcome.ModelSlug
+		}
+		if sel.finish(resultSuccess, slug) {
+			counters.modelMismatch.Add(1)
+			log.Debugf("web text: alias %s candidate %s answered by %s", sel.alias, sel.candidate.Model, slug)
+		}
+		if slug == "" {
+			counters.modelUnknown.Add(1)
+		}
+		return
+	}
+	switch {
+	case outcome != nil && outcome.ModelNotFound:
+		sel.finish(resultNotFound, "")
+	case outcome != nil && outcome.LengthExceeded:
+		sel.finish(resultNoEvidence, "")
+	default:
+		sel.finish(resultNeutral, "")
+	}
+}
+
+func newReporter(ctx context.Context, e *Executor, alias string, auth *cliproxyauth.Auth) *helps.UsageReporter {
+	reporter := helps.NewExecutorUsageReporter(ctx, e, alias, auth)
+	reporter.SkipCodexSpeedObservation()
+	return reporter
+}
+
+func usageDetail(u Usage) usage.Detail {
+	return usage.Detail{InputTokens: int64(u.InputTokens), OutputTokens: int64(u.OutputTokens), TotalTokens: int64(u.TotalTokens)}
+}
+
+// readLine reads one SSE line (without the trailing newline).
+func readLine(r *bufio.Reader) (string, error) {
+	line, errRead := r.ReadString('\n')
+	return strings.TrimRight(line, "\r\n"), errRead
+}
+
+// feed decodes one line and hands its events to the processor. It returns the
+// released operations and whether reading must stop.
+func feed(dec *Decoder, proc *Processor, line string) ([]Op, bool) {
+	var ops []Op
+	for _, ev := range dec.FeedLine(line) {
+		released, stop := proc.Handle(ev)
+		ops = append(ops, released...)
+		if stop {
+			return ops, true
+		}
+	}
+	return ops, false
+}
+
+// Execute runs a non-streaming web text request.
+func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	counters.requests.Add(1)
+	defer func() { countError(err) }()
+	p, err := e.prepare(ctx, req, opts)
+	if err != nil {
+		return resp, err
+	}
+	release := acquireSlot(authID(auth), e.maxConcurrency())
+	if release == nil {
+		return resp, &AccountBusyError{AuthID: authID(auth)}
+	}
+	defer release()
+	reporter := newReporter(ctx, e, p.alias, auth)
+	defer reporter.TrackFailure(ctx, &err)
+
+	at, err := e.open(ctx, auth, p)
+	if err != nil {
+		return resp, err
+	}
+	defer at.closeBody()
+
+	dec := NewDecoder()
+	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model})
+	reader := bufio.NewReader(at.resp.Body)
+	var ops []Op
+	var readErr error
+	for {
+		line, errRead := readLine(reader)
+		if line != "" {
+			released, stop := feed(dec, proc, line)
+			ops = append(ops, released...)
+			if stop {
+				break
+			}
+		}
+		if errRead != nil {
+			if !errors.Is(errRead, io.EOF) {
+				readErr = errRead
+			}
+			break
+		}
+	}
+	at.closeBody()
+	if errCtx := ctx.Err(); errCtx != nil {
+		at.sel.finish(resultCancelled, "")
+		return resp, errCtx
+	}
+	more, outcome, errFinish := proc.Finish(readErr)
+	finishOutcome(at.sel, outcome, errFinish)
+	if errFinish != nil {
+		return resp, errFinish
+	}
+	ops = append(ops, more...)
+	terminal, est := BuildNonStream(p.alias, at.inputTokens, ops, outcome.Incomplete)
+	var param any
+	out := sdktranslator.TranslateNonStream(ctx, sdktranslator.FormatCodex, p.responseFormat, p.alias, p.originalPayload, p.body, terminal, &param)
+	if p.responseFormat == sdktranslator.FormatOpenAI && outcome.End == EndProxyStop {
+		out = RewriteChatFinishReason(out)
+	}
+	reporter.Publish(ctx, usageDetail(est))
+	return cliproxyexecutor.Response{Payload: out, UsageEstimated: true}, nil
+}
+
+// ExecuteStream runs a streaming web text request. It reads the upstream
+// synchronously until the first output is committed (or the stream ends);
+// every failure before that is returned as the function error. After the
+// commit the rest is read in a goroutine and failures become Chunk{Err}.
+func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	counters.requests.Add(1)
+	defer func() { countError(err) }()
+	p, err := e.prepare(ctx, req, opts)
+	if err != nil {
+		return nil, err
+	}
+	release := acquireSlot(authID(auth), e.maxConcurrency())
+	if release == nil {
+		return nil, &AccountBusyError{AuthID: authID(auth)}
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
+	reporter := newReporter(ctx, e, p.alias, auth)
+	defer reporter.TrackFailure(ctx, &err)
+
+	at, err := e.open(ctx, auth, p)
+	if err != nil {
+		return nil, err
+	}
+
+	dec := NewDecoder()
+	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model})
+	reader := bufio.NewReader(at.resp.Body)
+	var pending []Op
+	var readErr error
+	ended := false
+	for !proc.Committed() {
+		line, errRead := readLine(reader)
+		if line != "" {
+			released, stop := feed(dec, proc, line)
+			pending = append(pending, released...)
+			if stop {
+				ended = true
+				break
+			}
+		}
+		if errRead != nil {
+			if !errors.Is(errRead, io.EOF) {
+				readErr = errRead
+			}
+			ended = true
+			break
+		}
+	}
+
+	var final *finalState
+	if ended {
+		at.closeBody()
+		if errCtx := ctx.Err(); errCtx != nil {
+			at.sel.finish(resultCancelled, "")
+			return nil, errCtx
+		}
+		committedBefore := proc.Committed()
+		more, outcome, errFinish := proc.Finish(readErr)
+		if errFinish != nil && !committedBefore {
+			finishOutcome(at.sel, outcome, errFinish)
+			return nil, errFinish
+		}
+		final = &finalState{ops: more, outcome: outcome, err: errFinish}
+	}
+
+	s := &streamRun{
+		ctx:      ctx,
+		p:        p,
+		at:       at,
+		dec:      dec,
+		proc:     proc,
+		reader:   reader,
+		reporter: reporter,
+		release:  release,
+		builder:  NewResponseBuilder(p.alias, at.inputTokens),
+		out:      make(chan cliproxyexecutor.StreamChunk, streamChannelCapacity),
+	}
+	if p.from == sdktranslator.FormatClaude && p.responseFormat == sdktranslator.FormatClaude {
+		s.claude = helps.NewClaudeInputTokenStateWithCount(p.from, sdktranslator.FormatCodex, p.responseFormat, int64(at.inputTokens))
+	}
+	handedOff = true
+	go s.run(pending, final)
+	return &cliproxyexecutor.StreamResult{Chunks: s.out, UsageEstimated: true}, nil
+}
+
+// finalState is the result of Processor.Finish when the stream ended during
+// the synchronous phase.
+type finalState struct {
+	ops     []Op
+	outcome *Outcome
+	err     error
+}
+
+// streamRun delivers a committed web text stream.
+type streamRun struct {
+	ctx      context.Context
+	p        *prepared
+	at       *attempt
+	dec      *Decoder
+	proc     *Processor
+	reader   *bufio.Reader
+	reporter *helps.UsageReporter
+	release  func()
+	builder  *ResponseBuilder
+	claude   *helps.ClaudeInputTokenState
+	param    any
+	out      chan cliproxyexecutor.StreamChunk
+}
+
+// emit translates codex event lines and sends the client chunks. It returns
+// false when the client went away.
+func (s *streamRun) emit(lines [][]byte, rewriteStop bool) bool {
+	for _, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+		chunks := helps.TranslateStreamEstimatedUsage(s.ctx, sdktranslator.FormatCodex, s.p.responseFormat, s.p.alias, s.p.originalPayload, s.p.body, line, &s.param, s.claude)
+		for _, chunk := range chunks {
+			if rewriteStop {
+				chunk = RewriteChatFinishReason(chunk)
+			}
+			select {
+			case s.out <- cliproxyexecutor.StreamChunk{Payload: chunk}:
+			case <-s.ctx.Done():
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *streamRun) fail(err error) {
+	select {
+	case s.out <- cliproxyexecutor.StreamChunk{Err: err}:
+	case <-s.ctx.Done():
+	}
+}
+
+func (s *streamRun) run(pending []Op, final *finalState) {
+	defer close(s.out)
+	defer s.release()
+	defer s.at.closeBody()
+
+	cancelled := func() {
+		s.at.closeBody()
+		s.at.sel.finish(resultCancelled, "")
+	}
+	if !s.emit(s.builder.Start(), false) || !s.emit(s.builder.Apply(pending), false) {
+		cancelled()
+		return
+	}
+	if final == nil {
+		var readErr error
+		for {
+			line, errRead := readLine(s.reader)
+			if line != "" {
+				released, stop := feed(s.dec, s.proc, line)
+				if !s.emit(s.builder.Apply(released), false) {
+					cancelled()
+					return
+				}
+				if stop {
+					break
+				}
+			}
+			if errRead != nil {
+				if !errors.Is(errRead, io.EOF) {
+					readErr = errRead
+				}
+				break
+			}
+		}
+		s.at.closeBody()
+		if s.ctx.Err() != nil {
+			s.at.sel.finish(resultCancelled, "")
+			return
+		}
+		ops, outcome, errFinish := s.proc.Finish(readErr)
+		final = &finalState{ops: ops, outcome: outcome, err: errFinish}
+	}
+	finishOutcome(s.at.sel, final.outcome, final.err)
+	if final.err != nil {
+		countError(final.err)
+		s.reporter.PublishFailure(s.ctx, final.err)
+		s.fail(final.err)
+		return
+	}
+	rewrite := s.p.responseFormat == sdktranslator.FormatOpenAI && final.outcome.End == EndProxyStop
+	if !s.emit(s.builder.Apply(final.ops), false) {
+		return
+	}
+	lines := s.builder.Finish(final.outcome.Incomplete)
+	s.reporter.Publish(s.ctx, usageDetail(s.builder.Usage()))
+	s.emit(lines, rewrite)
+}
+
+func authID(auth *cliproxyauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	return auth.ID
+}
+
+// CountTokens estimates the o200k input tokens of the web messages built for
+// the request (the same estimate used for the limits and usage).
+func (e *Executor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	defer func() { countError(err) }()
+	p, err := e.prepare(ctx, req, opts)
+	if err != nil {
+		return resp, err
+	}
+	tokens, _, err := Measure(p.web.Texts())
+	if err != nil {
+		return resp, err
+	}
+	usageJSON := fmt.Sprintf(`{"response":{"usage":{"input_tokens":%d,"output_tokens":0,"total_tokens":%d}}}`, tokens, tokens)
+	out := sdktranslator.TranslateTokenCount(ctx, sdktranslator.FormatCodex, p.responseFormat, int64(tokens), []byte(usageJSON))
+	return cliproxyexecutor.Response{Payload: out, UsageEstimated: true}, nil
+}

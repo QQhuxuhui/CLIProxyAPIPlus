@@ -1,0 +1,195 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+)
+
+const (
+	// DefaultWebTextErrorStatus is the HTTP status used for web-text gateway errors
+	// (oversized requests, empty replies) when error-status is unset or invalid.
+	DefaultWebTextErrorStatus = 529
+	// DefaultWebTextDiscoveryInterval is the default hidden-model discovery period.
+	DefaultWebTextDiscoveryInterval = "30m"
+	// DefaultWebTextMaxConcurrencyPerAccount is the default number of concurrent
+	// web-text requests allowed on one account.
+	DefaultWebTextMaxConcurrencyPerAccount = 2
+	// DefaultWebTextContextLimitTokens is the default context limit for regular candidates.
+	DefaultWebTextContextLimitTokens = 22000
+	// DefaultWebTextGateContextLimitTokens is the default context limit for the
+	// large-context gate models (_gate_12 / _gate_13).
+	DefaultWebTextGateContextLimitTokens = 100000
+	// DefaultWebTextMaxChars is the default request character cap for non-gate candidates.
+	DefaultWebTextMaxChars = 118000
+
+	minWebTextDiscoveryInterval = time.Minute
+)
+
+// WebTextCandidate is one upstream ChatGPT web model that can serve a web-text alias.
+type WebTextCandidate struct {
+	Model              string `yaml:"model" json:"model"`
+	ThinkingEffort     bool   `yaml:"thinking-effort,omitempty" json:"thinking-effort,omitempty"`
+	ContextLimitTokens int    `yaml:"context-limit-tokens,omitempty" json:"context-limit-tokens,omitempty"` // 0 = default
+	MaxChars           int    `yaml:"max-chars,omitempty" json:"max-chars,omitempty"`                       // 0 = default, -1 = unlimited
+}
+
+// WebTextModel maps a client-visible alias to an ordered list of web candidates.
+type WebTextModel struct {
+	Alias      string             `yaml:"alias" json:"alias"`
+	Candidates []WebTextCandidate `yaml:"candidates" json:"candidates"`
+}
+
+// WebTextConfig configures the ChatGPT web text line (/backend-api/f/conversation).
+type WebTextConfig struct {
+	Enabled                  bool           `yaml:"enabled" json:"enabled"`
+	ErrorStatus              int            `yaml:"error-status,omitempty" json:"error-status,omitempty"`                               // default 529, valid 400-599
+	DiscoveryInterval        string         `yaml:"discovery-interval,omitempty" json:"discovery-interval,omitempty"`                   // duration string, default "30m", min 1m
+	MaxConcurrencyPerAccount int            `yaml:"max-concurrency-per-account,omitempty" json:"max-concurrency-per-account,omitempty"` // default 2
+	Models                   []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
+}
+
+// Normalize trims values, drops empty aliases and candidates, removes duplicate
+// aliases (first wins, case-insensitive) and repairs invalid limits. It returns
+// human-readable warnings describing every repair that changed a configured value.
+func (c *WebTextConfig) Normalize() []string {
+	if c == nil {
+		return nil
+	}
+	var warnings []string
+
+	if c.ErrorStatus == 0 {
+		c.ErrorStatus = DefaultWebTextErrorStatus
+	} else if c.ErrorStatus < 400 || c.ErrorStatus > 599 {
+		warnings = append(warnings, fmt.Sprintf("web-text.error-status %d is outside 400-599; using %d", c.ErrorStatus, DefaultWebTextErrorStatus))
+		c.ErrorStatus = DefaultWebTextErrorStatus
+	}
+
+	interval := strings.TrimSpace(c.DiscoveryInterval)
+	if interval == "" {
+		c.DiscoveryInterval = DefaultWebTextDiscoveryInterval
+	} else if d, errParse := time.ParseDuration(interval); errParse != nil || d < minWebTextDiscoveryInterval {
+		warnings = append(warnings, fmt.Sprintf("web-text.discovery-interval %q is invalid or below 1m; using %s", interval, DefaultWebTextDiscoveryInterval))
+		c.DiscoveryInterval = DefaultWebTextDiscoveryInterval
+	} else {
+		c.DiscoveryInterval = interval
+	}
+
+	if c.MaxConcurrencyPerAccount == 0 {
+		c.MaxConcurrencyPerAccount = DefaultWebTextMaxConcurrencyPerAccount
+	} else if c.MaxConcurrencyPerAccount < 1 {
+		warnings = append(warnings, fmt.Sprintf("web-text.max-concurrency-per-account %d is below 1; using %d", c.MaxConcurrencyPerAccount, DefaultWebTextMaxConcurrencyPerAccount))
+		c.MaxConcurrencyPerAccount = DefaultWebTextMaxConcurrencyPerAccount
+	}
+
+	models := make([]WebTextModel, 0, len(c.Models))
+	seen := make(map[string]struct{}, len(c.Models))
+	for i, model := range c.Models {
+		alias := strings.TrimSpace(model.Alias)
+		if alias == "" {
+			warnings = append(warnings, fmt.Sprintf("web-text.models[%d] has an empty alias; dropped", i))
+			continue
+		}
+		key := strings.ToLower(alias)
+		if _, ok := seen[key]; ok {
+			warnings = append(warnings, fmt.Sprintf("web-text.models[%d] alias %q is a duplicate; dropped", i, alias))
+			continue
+		}
+		candidates := make([]WebTextCandidate, 0, len(model.Candidates))
+		for j, candidate := range model.Candidates {
+			candidate.Model = strings.TrimSpace(candidate.Model)
+			if candidate.Model == "" {
+				warnings = append(warnings, fmt.Sprintf("web-text alias %q candidate[%d] has an empty model; dropped", alias, j))
+				continue
+			}
+			if candidate.ContextLimitTokens < 0 {
+				warnings = append(warnings, fmt.Sprintf("web-text alias %q candidate %q context-limit-tokens %d is negative; using default", alias, candidate.Model, candidate.ContextLimitTokens))
+				candidate.ContextLimitTokens = 0
+			}
+			if candidate.MaxChars < -1 {
+				warnings = append(warnings, fmt.Sprintf("web-text alias %q candidate %q max-chars %d is invalid; using default", alias, candidate.Model, candidate.MaxChars))
+				candidate.MaxChars = 0
+			}
+			candidates = append(candidates, candidate)
+		}
+		if len(candidates) == 0 {
+			warnings = append(warnings, fmt.Sprintf("web-text alias %q has no candidates; dropped", alias))
+			continue
+		}
+		seen[key] = struct{}{}
+		models = append(models, WebTextModel{Alias: alias, Candidates: candidates})
+	}
+	c.Models = models
+	return warnings
+}
+
+// DiscoveryIntervalDuration returns the parsed discovery interval, falling back
+// to the default when the value is missing or below the minimum.
+func (c WebTextConfig) DiscoveryIntervalDuration() time.Duration {
+	d, errParse := time.ParseDuration(strings.TrimSpace(c.DiscoveryInterval))
+	if errParse != nil || d < minWebTextDiscoveryInterval {
+		d, _ = time.ParseDuration(DefaultWebTextDiscoveryInterval)
+	}
+	return d
+}
+
+// EffectiveContextLimit returns the token limit for this candidate: an explicit
+// positive value wins, the _gate_12/_gate_13 models default to 100000 and all
+// other models default to 22000.
+func (c WebTextCandidate) EffectiveContextLimit() int {
+	if c.ContextLimitTokens > 0 {
+		return c.ContextLimitTokens
+	}
+	name := strings.ToLower(strings.TrimSpace(c.Model))
+	if strings.HasSuffix(name, "_gate_12") || strings.HasSuffix(name, "_gate_13") {
+		return DefaultWebTextGateContextLimitTokens
+	}
+	return DefaultWebTextContextLimitTokens
+}
+
+// EffectiveMaxChars returns the request character cap for this candidate.
+// Zero means unlimited: explicit -1, or any model whose name contains "_gate_".
+func (c WebTextCandidate) EffectiveMaxChars() int {
+	if c.MaxChars == -1 {
+		return 0
+	}
+	if c.MaxChars > 0 {
+		return c.MaxChars
+	}
+	if strings.Contains(strings.ToLower(c.Model), "_gate_") {
+		return 0
+	}
+	return DefaultWebTextMaxChars
+}
+
+// WebTextActive reports whether the web-text line may run under cfg. When it
+// may not, the returned reason explains why.
+func WebTextActive(cfg *Config) (bool, string) {
+	if cfg == nil {
+		return false, "config is nil"
+	}
+	if !cfg.WebText.Enabled {
+		return false, "web-text.enabled is false"
+	}
+	if cfg.NonStreamKeepAliveInterval > 0 {
+		return false, "nonstream-keepalive-interval > 0 is incompatible with web-text (gateway errors need real status codes)"
+	}
+	if cfg.Home.Enabled {
+		return false, "home control plane is enabled; web-text is not supported in home mode"
+	}
+	return true, ""
+}
+
+// NormalizeWebTextConfig normalizes the web-text section and logs any warnings.
+func (cfg *Config) NormalizeWebTextConfig() []string {
+	if cfg == nil {
+		return nil
+	}
+	warnings := cfg.WebText.Normalize()
+	for _, warning := range warnings {
+		log.Warn(warning)
+	}
+	return warnings
+}

@@ -324,6 +324,12 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		}
 		streamResult, errStream = validateStreamResult(streamResult, errStream)
 		errStream = markUpstreamExecutionAttemptFromContext(ctx, errStream)
+		if isAccountBusyError(errStream) {
+			// The credential is healthy but at its per-account concurrency limit.
+			// Do not record a result or penalise it; the caller rotates to the
+			// next credential (same semantics as the non-stream path).
+			return nil, errStream
+		}
 		if errStream != nil {
 			rerr := m.executionResultError(ctx, provider, errStream)
 			action, okAction := matchRequestScopedErrorAction(auth, errStream, m.runtimeConfigSnapshot())
@@ -502,7 +508,10 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 			remaining = closedCh
 		}
 		attemptAliasResult := resolveAttemptAliasResult(routing, auth, routeModel, execModel, aliasResult)
-		return m.wrapStreamResult(ctx, auth.Clone(), provider, resultModel, routeModel, streamResult.Headers, buffered, remaining, attemptAliasResult, ephemeralResult, execOpts, lease), nil
+		wrapped := m.wrapStreamResult(ctx, auth.Clone(), provider, resultModel, routeModel, streamResult.Headers, buffered, remaining, attemptAliasResult, ephemeralResult, execOpts, lease)
+		// Carry the trusted usage-estimated flag; it never travels in upstream headers.
+		wrapped.UsageEstimated = streamResult.UsageEstimated
+		return wrapped, nil
 	}
 	if lastErr == nil {
 		lastErr = &Error{Code: "auth_not_found", Message: "no upstream model available"}

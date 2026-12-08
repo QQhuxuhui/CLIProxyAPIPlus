@@ -862,8 +862,8 @@ func isAuthBlockedForModel(auth *Auth, model string, now time.Time) (bool, block
 		return true, blockReasonOther, time.Time{}
 	}
 	// The credential-wide quota of a codex credential belongs to the text line
-	// and does not block web-image models.
-	textQuotaOnly := isCodexWebImageModel(auth, model) && codexTextQuotaActive(auth, now)
+	// and does not block web-line (image and text) models.
+	textQuotaOnly := isCodexWebLineModel(auth, model) && codexTextQuotaActive(auth, now)
 	if !textQuotaOnly && auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 		return true, blockReasonCooldown, auth.Quota.NextRecoverAt
 	}

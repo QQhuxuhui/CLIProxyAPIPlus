@@ -144,15 +144,15 @@ func TestCodexWebImageDomainUsesInternalSelectionModel(t *testing.T) {
 	if !quotaBlocked(t, m, id, "my-image-web") {
 		t.Fatal("client-facing name treated as a selection model")
 	}
-	if isCodexWebImageSelection([]string{"claude"}, quotaWebModel) || !isCodexWebImageSelection([]string{"claude", "codex"}, quotaWebModel) {
+	if isCodexWebLineSelection([]string{"claude"}, quotaWebModel) || !isCodexWebLineSelection([]string{"claude", "codex"}, quotaWebModel) {
 		t.Fatal("request classification ignores the provider list")
 	}
 }
 
 func TestCodexWebImageLeavesRateCap(t *testing.T) {
 	capConfig := internalconfig.RequestRateCapConfig{Enabled: true, FailFast: true, InitialPerMinute: 1, MinPerMinute: 1, MaxPerMinute: 5}
-	webCtx := withCodexWebImageRateExemption(context.Background(), []string{"codex"}, quotaWebModel)
-	if !rateCapSkipped(webCtx) || rateCapSkipped(withCodexWebImageRateExemption(context.Background(), []string{"codex"}, quotaTextModel)) {
+	webCtx := withCodexWebLineRateExemption(context.Background(), []string{"codex"}, quotaWebModel)
+	if !rateCapSkipped(webCtx) || rateCapSkipped(withCodexWebLineRateExemption(context.Background(), []string{"codex"}, quotaTextModel)) {
 		t.Fatal("rate exemption does not follow the selection model")
 	}
 

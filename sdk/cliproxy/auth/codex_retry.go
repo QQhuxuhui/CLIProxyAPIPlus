@@ -454,6 +454,10 @@ func (m *Manager) claimLocalCodexRetry(ctx context.Context, provider, id string)
 // representation drops transport-specific methods. Error retains its SDK layout.
 func (m *Manager) executionResultError(ctx context.Context, provider string, err error) *Error {
 	result := resultErrorFromError(err)
+	if result.IsLocalTerminal() {
+		// CPA's own rejections are neither upstream overloads nor egress failures.
+		return result
+	}
 	if b := codexBudget(ctx); b != nil {
 		b.mu.Lock()
 		b.lastProvider = provider

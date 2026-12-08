@@ -1,0 +1,410 @@
+package webtext
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// codeState tracks ``` fences and `inline code` so markup inside code is kept.
+type codeState struct {
+	fence  bool
+	inline bool
+}
+
+func (c *codeState) inCode() bool { return c.fence || c.inline }
+
+// backticks applies one run of n backticks.
+func (c *codeState) backticks(n int) {
+	switch {
+	case c.fence:
+		if n >= 3 {
+			c.fence = false
+		}
+	case c.inline:
+		c.inline = false
+	case n >= 3:
+		c.fence = true
+	default:
+		c.inline = true
+	}
+}
+
+func (c *codeState) newline() { c.inline = false }
+
+func backtickRun(s string, i int) int {
+	n := 0
+	for i+n < len(s) && s[i+n] == '`' {
+		n++
+	}
+	return n
+}
+
+// uiKnownTags are ChatGPT UI elements that are always removed.
+var uiKnownTags = map[string]struct{}{
+	"badge": {}, "title": {}, "escape": {}, "writingblock": {}, "cite": {},
+	"box": {}, "text": {}, "icon": {}, "row": {}, "divider": {},
+}
+
+// htmlTags are common HTML element names left untouched in prose.
+var htmlTags = func() map[string]struct{} {
+	names := `a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption code col
+colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6
+head header hr html i iframe img input ins kbd label legend li link main map mark meta meter nav noscript object ol optgroup
+option output p param picture pre progress q rp rt ruby s samp script section select slot small source span strong style
+sub summary sup table tbody td template textarea tfoot th thead time tr track u ul var video wbr svg path g circle rect line
+polyline polygon`
+	out := map[string]struct{}{}
+	for _, n := range strings.Fields(names) {
+		out[n] = struct{}{}
+	}
+	return out
+}()
+
+var (
+	uiTagRe  = regexp.MustCompile(`^<(/?)([A-Za-z][\w.:-]*)((?:\s+[^<>]*?)?)\s*(/?)>$`)
+	uiAttrKV = regexp.MustCompile(`[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+)`)
+)
+
+// maxPendingTag bounds how long an unclosed "<" is held back.
+const maxPendingTag = 256
+
+// isUITag decides whether a complete "<...>" candidate is UI markup. Unlike
+// the prototype, paired unknown tags are kept to avoid deleting prose.
+func isUITag(tag string, prev rune) bool {
+	m := uiTagRe.FindStringSubmatch(tag)
+	if m == nil {
+		return false
+	}
+	closing, name, attrs, selfClose := m[1] != "", strings.ToLower(m[2]), m[3], m[4] != ""
+	if !closing && prev != 0 && (prev == '<' || prev == '_' || unicode.IsLetter(prev) || unicode.IsDigit(prev)) {
+		return false
+	}
+	if _, ok := uiKnownTags[name]; ok {
+		return true
+	}
+	if strings.Contains(strings.ReplaceAll(attrs, " ", ""), "={") {
+		return true
+	}
+	if _, ok := htmlTags[name]; ok {
+		return false
+	}
+	return selfClose || uiAttrKV.MatchString(attrs)
+}
+
+// uiCleaner removes ChatGPT UI tags from plain text outside code, holding
+// back an unclosed "<" until ">", a newline or 256 bytes.
+type uiCleaner struct {
+	code    codeState
+	pending string
+	prev    rune
+	Removed int
+}
+
+// Push feeds text and returns the cleaned text that can be emitted.
+func (u *uiCleaner) Push(s string) string { return u.run(s, false) }
+
+// Flush returns everything still held back.
+func (u *uiCleaner) Flush() string { return u.run("", true) }
+
+func (u *uiCleaner) run(s string, final bool) string {
+	buf := u.pending + s
+	u.pending = ""
+	var out strings.Builder
+	emit := func(t string) {
+		if t == "" {
+			return
+		}
+		out.WriteString(t)
+		r, _ := utf8.DecodeLastRuneInString(t)
+		u.prev = r
+	}
+	i := 0
+	for i < len(buf) {
+		c := buf[i]
+		switch {
+		case c == '`':
+			n := backtickRun(buf, i)
+			if i+n == len(buf) && !final {
+				u.pending = buf[i:]
+				return out.String()
+			}
+			u.code.backticks(n)
+			emit(buf[i : i+n])
+			i += n
+		case c == '\n':
+			u.code.newline()
+			emit("\n")
+			i++
+		case c == '<' && !u.code.inCode():
+			end := -1
+			stop := false
+			for j := i + 1; j < len(buf) && j-i <= maxPendingTag; j++ {
+				if buf[j] == '>' {
+					end = j
+					break
+				}
+				if buf[j] == '\n' || buf[j] == '<' {
+					stop = true
+					break
+				}
+			}
+			if end < 0 {
+				if !stop && !final && len(buf)-i <= maxPendingTag {
+					u.pending = buf[i:]
+					return out.String()
+				}
+				emit("<")
+				i++
+				continue
+			}
+			tag := buf[i : end+1]
+			if isUITag(tag, u.prev) {
+				u.Removed++
+				i = end + 1
+				continue
+			}
+			emit("<")
+			i++
+		default:
+			_, size := utf8.DecodeRuneInString(buf[i:])
+			emit(buf[i : i+size])
+			i += size
+		}
+	}
+	return out.String()
+}
+
+// segmentKind classifies the output of the tool segmenter.
+type segmentKind int
+
+const (
+	segText segmentKind = iota + 1
+	segCall
+	segMalformed
+)
+
+type segment struct {
+	kind segmentKind
+	text string // text, raw call segment or malformed raw text
+	json string // call JSON object
+}
+
+const (
+	toolOpenTag  = "<tool_call"
+	toolCloseTag = "</tool_call>"
+)
+
+type segState int
+
+const (
+	stText segState = iota
+	stOpenTag
+	stJSONStart
+	stJSON
+	stCloseTag
+)
+
+// toolSegmenter cuts <tool_call>{json}</tool_call> segments out of the text
+// stream outside code fences and inline code. The JSON object is scanned with
+// string/escape tracking, so a "</tool_call>" inside a JSON string does not
+// end the segment.
+type toolSegmenter struct {
+	code      codeState
+	pending   string
+	state     segState
+	pos       int
+	depth     int
+	inStr     bool
+	esc       bool
+	jsonStart int
+	jsonEnd   int
+}
+
+// Push feeds text and returns the complete segments.
+func (t *toolSegmenter) Push(s string) []segment { return t.run(s, false) }
+
+// Flush ends the stream; an unfinished call segment becomes malformed text.
+func (t *toolSegmenter) Flush() []segment { return t.run("", true) }
+
+func (t *toolSegmenter) run(s string, final bool) []segment {
+	t.pending += s
+	var out []segment
+	addText := func(text string) {
+		if text == "" {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].kind == segText {
+			out[n-1].text += text
+			return
+		}
+		out = append(out, segment{kind: segText, text: text})
+	}
+	malformed := func(at int) {
+		if at <= 0 {
+			at = len(toolOpenTag)
+		}
+		if at > len(t.pending) {
+			at = len(t.pending)
+		}
+		out = append(out, segment{kind: segMalformed, text: t.pending[:at]})
+		t.pending = t.pending[at:]
+		t.state = stText
+		t.pos = 0
+	}
+	for {
+		switch t.state {
+		case stText:
+			buf := t.pending
+			i := t.pos
+			held := false
+			for i < len(buf) {
+				c := buf[i]
+				if c == '`' {
+					n := backtickRun(buf, i)
+					if i+n == len(buf) && !final {
+						held = true
+						break
+					}
+					t.code.backticks(n)
+					i += n
+					continue
+				}
+				if c == '\n' {
+					t.code.newline()
+					i++
+					continue
+				}
+				if c == '<' && !t.code.inCode() {
+					rest := buf[i:]
+					if len(rest) <= len(toolOpenTag) {
+						if strings.HasPrefix(toolOpenTag, rest) && !final {
+							held = true
+							break
+						}
+						i++
+						continue
+					}
+					if strings.HasPrefix(rest, toolOpenTag) {
+						next := rest[len(toolOpenTag)]
+						if next == '>' || next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+							addText(buf[:i])
+							t.pending = buf[i:]
+							t.state = stOpenTag
+							t.pos = len(toolOpenTag)
+							break
+						}
+					}
+				}
+				i++
+			}
+			if t.state != stText {
+				continue
+			}
+			if held {
+				addText(buf[:i])
+				t.pending = buf[i:]
+				t.pos = 0
+				return out
+			}
+			addText(buf)
+			t.pending = ""
+			t.pos = 0
+			return out
+		case stOpenTag:
+			idx := strings.IndexByte(t.pending[t.pos:], '>')
+			if idx < 0 {
+				if final || len(t.pending) > maxPendingTag {
+					malformed(len(toolOpenTag))
+					continue
+				}
+				t.pos = len(t.pending)
+				return out
+			}
+			t.pos += idx + 1
+			t.state = stJSONStart
+		case stJSONStart:
+			for t.pos < len(t.pending) && isJSONSpace(t.pending[t.pos]) {
+				t.pos++
+			}
+			if t.pos == len(t.pending) {
+				if final {
+					malformed(len(toolOpenTag))
+					continue
+				}
+				return out
+			}
+			if t.pending[t.pos] != '{' {
+				malformed(t.pos)
+				continue
+			}
+			t.jsonStart = t.pos
+			t.depth, t.inStr, t.esc = 0, false, false
+			t.state = stJSON
+		case stJSON:
+			closed := false
+			for t.pos < len(t.pending) {
+				c := t.pending[t.pos]
+				t.pos++
+				if t.inStr {
+					switch {
+					case t.esc:
+						t.esc = false
+					case c == '\\':
+						t.esc = true
+					case c == '"':
+						t.inStr = false
+					}
+					continue
+				}
+				switch c {
+				case '"':
+					t.inStr = true
+				case '{', '[':
+					t.depth++
+				case '}', ']':
+					t.depth--
+					if t.depth == 0 {
+						closed = true
+					}
+				}
+				if closed {
+					break
+				}
+			}
+			if !closed {
+				if final {
+					malformed(len(toolOpenTag))
+					continue
+				}
+				return out
+			}
+			t.jsonEnd = t.pos
+			t.state = stCloseTag
+		case stCloseTag:
+			for t.pos < len(t.pending) && isJSONSpace(t.pending[t.pos]) {
+				t.pos++
+			}
+			rest := t.pending[t.pos:]
+			if len(rest) < len(toolCloseTag) {
+				if strings.HasPrefix(toolCloseTag, rest) && !final {
+					return out
+				}
+				malformed(t.pos)
+				continue
+			}
+			if !strings.HasPrefix(rest, toolCloseTag) {
+				malformed(t.pos)
+				continue
+			}
+			end := t.pos + len(toolCloseTag)
+			out = append(out, segment{kind: segCall, text: t.pending[:end], json: t.pending[t.jsonStart:t.jsonEnd]})
+			t.pending = t.pending[end:]
+			t.state = stText
+			t.pos = 0
+		}
+	}
+}
+
+func isJSONSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }

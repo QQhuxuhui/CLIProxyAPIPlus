@@ -66,6 +66,8 @@ type UsageReporter struct {
 	speedOutputAt  time.Time
 	speedHasImage  bool
 	speedGroup     string
+	// skipCodexSpeed keeps records out of the Codex speed tracker (web text line).
+	skipCodexSpeed bool
 }
 
 type usageExecutor interface {

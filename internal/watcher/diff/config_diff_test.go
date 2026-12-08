@@ -737,3 +737,29 @@ func TestTrimStrings(t *testing.T) {
 		t.Fatalf("unexpected trimmed strings: %v", out)
 	}
 }
+
+func TestBuildConfigChangeDetails_WebText(t *testing.T) {
+	oldCfg := &config.Config{WebText: config.WebTextConfig{
+		ErrorStatus: 529,
+		Models:      []config.WebTextModel{{Alias: "web-a", Candidates: []config.WebTextCandidate{{Model: "m1"}}}},
+	}}
+	newCfg := &config.Config{WebText: config.WebTextConfig{
+		Enabled:     true,
+		ErrorStatus: 503,
+		Models:      []config.WebTextModel{{Alias: "web-a", Candidates: []config.WebTextCandidate{{Model: "m2"}}}},
+	}}
+	joined := strings.Join(BuildConfigChangeDetails(oldCfg, newCfg), "\n")
+	for _, want := range []string{"web-text.enabled: false -> true", "web-text.error-status: 529 -> 503", "web-text.models: candidates updated"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("changes missing %q:\n%s", want, joined)
+		}
+	}
+	newCfg.WebText.Models = append(newCfg.WebText.Models, config.WebTextModel{Alias: "web-b", Candidates: []config.WebTextCandidate{{Model: "m3"}}})
+	joined = strings.Join(BuildConfigChangeDetails(oldCfg, newCfg), "\n")
+	if !strings.Contains(joined, "web-text.models: [web-a] -> [web-a web-b]") {
+		t.Fatalf("alias change not reported:\n%s", joined)
+	}
+	if got := BuildConfigChangeDetails(&config.Config{}, &config.Config{WebText: config.WebTextConfig{Models: []config.WebTextModel{}}}); len(got) != 0 {
+		t.Fatalf("nil vs empty models reported: %v", got)
+	}
+}

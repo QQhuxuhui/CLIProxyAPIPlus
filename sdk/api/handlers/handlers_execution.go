@@ -132,6 +132,8 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 		WebSocketResponseObserver:           h.webSocketResponseObserver(lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
 	}
 	opts.Metadata = reqMeta
+	// Snapshot the client body before request interceptors can rewrite it.
+	opts.ClientRequestBody = webTextClientRequestBody(ctx, normalizedModel, rawJSON)
 	if afterAuth := opts.RequestAfterAuthInterceptor; afterAuth != nil && pluginProtocol != entryProtocol {
 		clientFormat := sdktranslator.FromString(pluginProtocol)
 		opts.RequestAfterAuthInterceptor = func(ctx context.Context, event coreexecutor.RequestAfterAuthInterceptRequest) coreexecutor.RequestAfterAuthInterceptResponse {
@@ -169,11 +171,11 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 			return nil, nil, errFinalize
 		}
 		lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-		return body, finalHeaders, nil
+		return body, withUsageEstimatedHeader(finalHeaders, resp.UsageEstimated), nil
 	}
 	body, responseHeaders := h.applyResponseInterceptors(ctx, lifecycle.requestID(), responseProtocol, normalizedModel, originalRequestedModel, executedOpts, rawResponseHeaders, responseHeaders, executedOpts.OriginalRequest, executedReq.Payload, resp.Payload, http.StatusOK, execOptions.SkipInterceptorPluginID)
 	lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
-	return body, responseHeaders, nil
+	return body, withUsageEstimatedHeader(responseHeaders, resp.UsageEstimated), nil
 }
 
 // ExecuteCountWithAuthManager executes a non-streaming request via the core auth manager.
@@ -222,6 +224,8 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 		WebSocketResponseObserver:           h.webSocketResponseObserver(lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
 	}
 	opts.Metadata = reqMeta
+	// Snapshot the client body before request interceptors can rewrite it.
+	opts.ClientRequestBody = webTextClientRequestBody(ctx, normalizedModel, rawJSON)
 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
 	var interceptErr *interfaces.ErrorMessage
 	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, handlerType, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)

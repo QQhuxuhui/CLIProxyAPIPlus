@@ -311,7 +311,7 @@ func (m *Manager) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel st
 	if channel == "" {
 		return OAuthModelAliasResult{}
 	}
-	perAuthAliases := OAuthModelAliasesFromAttributes(authAttributes(auth))
+	perAuthAliases, _ := FilterWebTextAliasConflicts(channel, OAuthModelAliasesFromAttributes(authAttributes(auth)))
 	if channelForcesModelMapping(channel) {
 		perAuthAliases = forceOAuthModelAliases(perAuthAliases)
 	}
@@ -465,6 +465,9 @@ func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, 
 		if !exists {
 			continue
 		}
+		if webTextAliasEntryConflicts(channel, entry.upstreamModel, entry.configAlias) {
+			continue
+		}
 
 		targetModel := entry.upstreamModel
 		if targetModel == "" {
@@ -553,4 +556,37 @@ func normalizeOAuthModelAliasAuthKind(authKind string) string {
 	default:
 		return authKind
 	}
+}
+
+// webTextAliasEntryConflicts reports whether a codex OAuth alias entry names an
+// effective web-text alias on either side. Such entries are ignored so a web
+// alias is reachable only by its own base name and every other client name
+// keeps mapping to the native codex line.
+func webTextAliasEntryConflicts(channel, name, alias string) bool {
+	if !strings.EqualFold(strings.TrimSpace(channel), "codex") {
+		return false
+	}
+	return IsCodexWebTextModel(name) || IsCodexWebTextModel(alias)
+}
+
+// FilterWebTextAliasConflicts drops codex OAuth alias entries whose name or
+// alias is an effective web-text alias (thinking suffix stripped,
+// case-insensitive). It is shared by model registration and runtime alias
+// resolution so both always agree. Non-codex channels are returned unchanged.
+// The ignored entries are returned so callers can warn about them.
+func FilterWebTextAliasConflicts(channel string, aliases []internalconfig.OAuthModelAlias) (kept, ignored []internalconfig.OAuthModelAlias) {
+	if len(aliases) == 0 || !strings.EqualFold(strings.TrimSpace(channel), "codex") {
+		return aliases, nil
+	}
+	for _, entry := range aliases {
+		if webTextAliasEntryConflicts(channel, entry.Name, entry.Alias) {
+			ignored = append(ignored, entry)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(ignored) == 0 {
+		return aliases, nil
+	}
+	return kept, ignored
 }

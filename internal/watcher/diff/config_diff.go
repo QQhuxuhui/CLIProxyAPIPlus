@@ -113,6 +113,7 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if strings.TrimSpace(oldCfg.WebImageClientVersion) != strings.TrimSpace(newCfg.WebImageClientVersion) {
 		changes = append(changes, "web-image-client-version: changed")
 	}
+	changes = append(changes, webTextConfigChanges(oldCfg.WebText, newCfg.WebText)...)
 	if oldCfg.RequestLog != newCfg.RequestLog {
 		changes = append(changes, fmt.Sprintf("request-log: %t -> %t", oldCfg.RequestLog, newCfg.RequestLog))
 	}
@@ -825,6 +826,39 @@ func providerProxyURLChanges(oldMap, newMap map[string]string) []string {
 		o, n := lookup(oldMap, k), lookup(newMap, k)
 		if o != n {
 			changes = append(changes, fmt.Sprintf("provider-proxy-url[%s]: %s -> %s", k, formatProxyURL(o), formatProxyURL(n)))
+		}
+	}
+	return changes
+}
+
+// webTextConfigChanges describes web-text config changes without dumping full candidate lists.
+func webTextConfigChanges(oldCfg, newCfg config.WebTextConfig) []string {
+	var changes []string
+	if oldCfg.Enabled != newCfg.Enabled {
+		changes = append(changes, fmt.Sprintf("web-text.enabled: %t -> %t", oldCfg.Enabled, newCfg.Enabled))
+	}
+	if oldCfg.ErrorStatus != newCfg.ErrorStatus {
+		changes = append(changes, fmt.Sprintf("web-text.error-status: %d -> %d", oldCfg.ErrorStatus, newCfg.ErrorStatus))
+	}
+	if strings.TrimSpace(oldCfg.DiscoveryInterval) != strings.TrimSpace(newCfg.DiscoveryInterval) {
+		changes = append(changes, fmt.Sprintf("web-text.discovery-interval: %s -> %s", strings.TrimSpace(oldCfg.DiscoveryInterval), strings.TrimSpace(newCfg.DiscoveryInterval)))
+	}
+	if oldCfg.MaxConcurrencyPerAccount != newCfg.MaxConcurrencyPerAccount {
+		changes = append(changes, fmt.Sprintf("web-text.max-concurrency-per-account: %d -> %d", oldCfg.MaxConcurrencyPerAccount, newCfg.MaxConcurrencyPerAccount))
+	}
+	if (len(oldCfg.Models) > 0 || len(newCfg.Models) > 0) && !reflect.DeepEqual(oldCfg.Models, newCfg.Models) {
+		oldAliases := make([]string, 0, len(oldCfg.Models))
+		for _, model := range oldCfg.Models {
+			oldAliases = append(oldAliases, model.Alias)
+		}
+		newAliases := make([]string, 0, len(newCfg.Models))
+		for _, model := range newCfg.Models {
+			newAliases = append(newAliases, model.Alias)
+		}
+		if reflect.DeepEqual(oldAliases, newAliases) {
+			changes = append(changes, fmt.Sprintf("web-text.models: candidates updated (aliases %v)", newAliases))
+		} else {
+			changes = append(changes, fmt.Sprintf("web-text.models: %v -> %v", oldAliases, newAliases))
 		}
 	}
 	return changes

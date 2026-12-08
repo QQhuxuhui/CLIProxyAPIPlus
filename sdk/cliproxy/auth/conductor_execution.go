@@ -128,7 +128,7 @@ func preferredExecutionAttemptError(fallback, upstream error) error {
 func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (response cliproxyexecutor.Response, resultErr error) {
 	opts.EnsureMetadata()
 	ctx = m.codexRequestContext(ctx, providers)
-	ctx = withCodexWebImageRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withCodexSpeedState(ctx, providers)
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
@@ -201,7 +201,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 // It supports multiple providers for the same model and round-robins the starting provider per model.
 func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (response cliproxyexecutor.Response, resultErr error) {
 	ctx = m.codexRequestContext(ctx, providers)
-	ctx = withCodexWebImageRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
 		m.recordConcurrencyRejection(resultErr)
@@ -269,7 +269,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (response *cliproxyexecutor.StreamResult, resultErr error) {
 	opts.EnsureMetadata()
 	ctx = m.codexRequestContext(ctx, providers)
-	ctx = withCodexWebImageRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withCodexSpeedState(ctx, providers)
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
@@ -693,7 +693,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				if errCtx := execCtx.Err(); errCtx != nil {
 					return cliproxyexecutor.Response{}, errCtx
 				}
-				if ce, okCap := errors.AsType[cliproxyexecutor.CapacityError](errExec); okCap && ce != nil && ce.AccountBusy() {
+				if isAccountBusyError(errExec) {
 					// The credential is healthy but at its per-account concurrency
 					// limit. Rotate to an idle credential without penalising it (no
 					// MarkResult, so its health is untouched). The skip still counts
@@ -1372,6 +1372,15 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 			if errCtx := execCtx.Err(); errCtx != nil && ctx != nil && ctx.Err() != nil {
 				return nil, errCtx
+			}
+			if isAccountBusyError(errStream) {
+				// Busy credential: rotate to the next one without penalty and
+				// without applying request-scoped error rules.
+				lastErr = errStream
+				if homeMode {
+					homeAuthCount++
+				}
+				continue
 			}
 			action, okAction := matchRequestScopedErrorAction(auth, errStream, m.runtimeConfigSnapshot())
 			if okAction {

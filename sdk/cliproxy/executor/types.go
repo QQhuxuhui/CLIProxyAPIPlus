@@ -232,6 +232,11 @@ type Options struct {
 	WebSocketResponseObserver WebSocketResponseObserver
 	// ExecutionLifecycle owns Home-dispatched execution resources. Executors must not add it to request metadata.
 	ExecutionLifecycle ExecutionLifecycle
+	// ClientRequestBody is a snapshot of the client request body taken before any
+	// payload rewrite (interceptors, payload rules), used by the web-text line to
+	// validate the original input. It is host-private: it is never forwarded to
+	// plugins and must not be copied into plugin requests or metadata.
+	ClientRequestBody []byte
 }
 
 // EnsureMetadata initializes and returns Metadata, ensuring it is non-nil.
@@ -258,6 +263,9 @@ type Response struct {
 	Metadata map[string]any
 	// Headers carries upstream HTTP response headers for passthrough to clients.
 	Headers http.Header
+	// UsageEstimated reports that the usage in Payload was estimated locally by a
+	// CPA executor rather than reported by the upstream. Only executors set it.
+	UsageEstimated bool
 }
 
 // StreamChunk represents a single streaming payload unit emitted by provider executors.
@@ -275,6 +283,9 @@ type StreamResult struct {
 	Headers http.Header
 	// Chunks is the channel of streaming payload units.
 	Chunks <-chan StreamChunk
+	// UsageEstimated reports that usage in the stream was estimated locally by a
+	// CPA executor rather than reported by the upstream. Only executors set it.
+	UsageEstimated bool
 }
 
 // StatusError represents an error that carries an HTTP-like status code.
@@ -327,4 +338,15 @@ func (d QuotaDetail) RecoverAt(now time.Time) time.Time {
 type RequestScopedError interface {
 	error
 	IsRequestScoped() bool
+}
+
+// LocalTerminalError marks a failure produced locally by CPA (for example a
+// gateway rejection by the web-text line) that must be returned to the client
+// as-is. Auth managers must not record it as a credential result (no success or
+// failure counters, no cooldown, no model state change) and must not apply
+// request-scoped error rules to it. Implementations should also implement
+// RequestScopedError so the error is not retried on other credentials.
+type LocalTerminalError interface {
+	error
+	IsLocalTerminal() bool
 }

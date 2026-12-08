@@ -910,6 +910,10 @@ func cooldownReason(statusMessage string, quota QuotaState, lastErr *Error) stri
 
 // MarkResult records an execution result and notifies hooks.
 func (m *Manager) MarkResult(ctx context.Context, result Result) {
+	// Local-terminal errors are CPA's own rejections, not credential outcomes.
+	if isLocalTerminalResult(result) {
+		return
+	}
 	m.markResult(ctx, result, false)
 }
 
@@ -1077,8 +1081,8 @@ func (m *Manager) markAuthResultLocked(ctx context.Context, result Result, model
 			credentialWide = true
 		}
 		// While the text quota cooldown is active the auth-level error fields
-		// describe the text line; a web-image failure must not replace them.
-		keepAuthError := !revoked && isCodexWebImageModel(auth, modelKey) && codexTextQuotaActive(auth, now)
+		// describe the text line; a web-line failure must not replace them.
+		keepAuthError := !revoked && isCodexWebLineModel(auth, modelKey) && codexTextQuotaActive(auth, now)
 		if !probe {
 			auth.recordRecentRequest(now, result.Success)
 			if result.Success {
@@ -1102,9 +1106,9 @@ func (m *Manager) markAuthResultLocked(ctx context.Context, result Result, model
 
 		if result.Success {
 			if auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
-				// Retain active credential-scoped cooldown. A codex web-image
+				// Retain active credential-scoped cooldown. A codex web-line
 				// success still recovers its own state: the cooldown is the text line's.
-				if isCodexWebImageModel(auth, modelKey) {
+				if isCodexWebLineModel(auth, modelKey) {
 					if state := existingModelState(auth, modelKey); state != nil {
 						modelState = state
 						resetModelState(state, now)
@@ -1258,8 +1262,8 @@ func (m *Manager) markAuthResultLocked(ctx context.Context, result Result, model
 							})
 							if result.CredentialScope && !disableCooling {
 								for otherKey, otherState := range auth.ModelStates {
-									// The web-image line has its own quota.
-									if otherState != nil && otherState != state && !isCodexWebImageModel(auth, otherKey) {
+									// The web line (image and text) has its own quota.
+									if otherState != nil && otherState != state && !isCodexWebLineModel(auth, otherKey) {
 										otherState.Unavailable = true
 										otherState.Status = StatusError
 										otherQuotaNext := next
@@ -1297,10 +1301,10 @@ func (m *Manager) markAuthResultLocked(ctx context.Context, result Result, model
 								prevAuthRecover := auth.Quota.NextRecoverAt
 								if isCodexAuth(auth) && auth.Quota.Reason != "credential_quota" {
 									// The previous value aggregates per-model states and may
-									// come from the web-image line; inherit text states only.
+									// come from the web line; inherit text states only.
 									prevAuthRecover = time.Time{}
 									for otherKey, otherState := range auth.ModelStates {
-										if otherState == nil || isCodexWebImageModel(auth, otherKey) {
+										if otherState == nil || isCodexWebLineModel(auth, otherKey) {
 											continue
 										}
 										if otherState.Quota.Exceeded && otherState.Quota.NextRecoverAt.After(prevAuthRecover) {
@@ -1462,6 +1466,9 @@ func (m *Manager) updateSessionAffinity(result Result) {
 }
 
 func (m *Manager) recordExecutionResult(ctx context.Context, result Result, auth *Auth, ephemeral bool) {
+	if isLocalTerminalResult(result) {
+		return
+	}
 	if !ephemeral {
 		// Successes only refresh counters and clear recovered state, so they may be applied
 		// a moment later in a batch; failures update cooldowns that the next pick must see.
@@ -1912,6 +1919,32 @@ func isRequestScopedError(err error) bool {
 	return ok && requestErr != nil && requestErr.IsRequestScoped()
 }
 
+// isLocalTerminalError reports whether err (or any error in its chain) is a
+// local-terminal error that must be returned to the client without recording a
+// credential result or applying request-scoped error rules.
+func isLocalTerminalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	localErr, ok := errors.AsType[cliproxyexecutor.LocalTerminalError](err)
+	return ok && localErr != nil && localErr.IsLocalTerminal()
+}
+
+// isAccountBusyError reports whether err signals that the selected credential is
+// at its per-account concurrency limit (healthy but busy).
+func isAccountBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	ce, ok := errors.AsType[cliproxyexecutor.CapacityError](err)
+	return ok && ce != nil && ce.AccountBusy()
+}
+
+// isLocalTerminalResult reports whether a result carries a local-terminal error.
+func isLocalTerminalResult(result Result) bool {
+	return result.Error.IsLocalTerminal()
+}
+
 func resultErrorFromError(err error) *Error {
 	if err == nil {
 		return nil
@@ -1945,6 +1978,10 @@ func resultErrorFromError(err error) *Error {
 		if resultErr.Code == "" || resultErr.Code == transientTransportErrorCode {
 			resultErr.Code = transientTransportErrorCode
 		}
+	}
+	if isLocalTerminalError(err) {
+		// The local-terminal marker wins over every other classification.
+		resultErr.Code = ErrorCodeLocalTerminal
 	}
 	return resultErr
 }
@@ -2590,7 +2627,7 @@ func isRequestInvalidError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isRequestScopedError(err) {
+	if isRequestScopedError(err) || isLocalTerminalError(err) {
 		return true
 	}
 	if isCloudflareChallengeError(err) {

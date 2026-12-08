@@ -54,6 +54,9 @@ type Config struct {
 	// Home config is runtime-only and is populated from -home-jwt.
 	Home HomeConfig `yaml:"-" json:"-"`
 
+	// WebText configures the ChatGPT web text line (web-text aliases served via /backend-api/f/conversation).
+	WebText WebTextConfig `yaml:"web-text" json:"web-text"`
+
 	// CredentialConcurrency contains Home-authoritative credential lifecycle settings.
 	CredentialConcurrency CredentialConcurrencyConfig `yaml:"credential-concurrency" json:"credential-concurrency"`
 

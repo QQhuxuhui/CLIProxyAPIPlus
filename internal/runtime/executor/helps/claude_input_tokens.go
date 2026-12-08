@@ -29,6 +29,9 @@ type ClaudeInputTokenState struct {
 	originalRequest []byte
 	codec           tokenizer.Codec
 	handled         bool
+	// fixedCount, when hasFixedCount is set, replaces the estimate from originalRequest.
+	fixedCount    int64
+	hasFixedCount bool
 }
 
 // NewClaudeInputTokenState creates request-scoped state for translated Claude input token usage.
@@ -364,6 +367,9 @@ func (state *ClaudeInputTokenState) applyChunk(ctx context.Context, chunk []byte
 }
 
 func (state *ClaudeInputTokenState) estimate() (int64, error) {
+	if state.hasFixedCount {
+		return state.fixedCount, nil
+	}
 	enc := state.codec
 	if enc == nil {
 		var err error

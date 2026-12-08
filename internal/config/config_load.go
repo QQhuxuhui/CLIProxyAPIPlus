@@ -173,6 +173,7 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 		cfg.MaxConcurrentRequestBodyMB = 0
 	}
 	cfg.NormalizeWebImageConfig()
+	cfg.NormalizeWebTextConfig()
 	cfg.NormalizeProviderProxyURLs()
 
 	cfg.NormalizePluginsConfig()

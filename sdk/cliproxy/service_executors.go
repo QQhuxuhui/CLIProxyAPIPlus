@@ -625,14 +625,27 @@ func (s *Service) tryRegisterPluginModelsForAuth(ctx context.Context, a *coreaut
 	if ctx != nil && ctx.Err() != nil {
 		return true
 	}
-	models := applyExcludedModels(result.Models, activeExcluded)
+	s.registerPluginCatalogModels(activeAuth, providerKey, activeAuthKind, activeExcluded, result.Models)
+	return true
+}
+
+// registerPluginCatalogModels registers the models a model-catalog plugin
+// returned for an auth, applying exclusions, OAuth aliases and prefixes.
+func (s *Service) registerPluginCatalogModels(activeAuth *coreauth.Auth, providerKey, activeAuthKind string, activeExcluded []string, resultModels []*ModelInfo) {
+	models := applyExcludedModels(resultModels, activeExcluded)
 	models = applyOAuthModelAliasForAuth(s.cfg, providerKey, activeAuthKind, activeAuth.Attributes, models)
-	if len(models) > 0 {
-		s.registerResolvedModelsForAuth(activeAuth, providerKey, applyModelPrefixes(models, activeAuth.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix))
-		return true
+	if providerKey == "codex" && activeAuthKind == coreauth.AuthKindAPIKey {
+		// Models plugins publish to codex API keys take precedence over web-text aliases.
+		s.noteWebTextPluginAPIKeyModels(activeAuth.ID, models)
+	}
+	// Codex OAuth credentials served by a model-catalog plugin still carry the
+	// web-text aliases, with the same exclusion rules as the built-in catalog.
+	webTextModels := s.webTextAliasModels(providerKey, activeAuthKind, activeExcluded)
+	if len(models) > 0 || len(webTextModels) > 0 {
+		s.registerResolvedModelsForAuth(activeAuth, providerKey, appendWebTextAliasModels(applyModelPrefixes(models, activeAuth.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix), webTextModels))
+		return
 	}
 	GlobalModelRegistry().UnregisterClient(activeAuth.ID)
-	return true
 }
 
 type nativeExecutorBinding struct {

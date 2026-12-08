@@ -217,8 +217,11 @@ func websocketPayloadPreview(payload []byte) string {
 	return previewText
 }
 
+// isResponsesWebsocketCompletionEvent reports whether eventType ends a turn
+// successfully. response.incomplete (e.g. a max_output_tokens cut-off) is a
+// normal terminal state that keeps the connection usable for the next turn.
 func isResponsesWebsocketCompletionEvent(eventType string) bool {
-	return eventType == wsEventTypeCompleted || eventType == wsEventTypeDone
+	return eventType == wsEventTypeCompleted || eventType == wsEventTypeIncomplete || eventType == wsEventTypeDone
 }
 
 type responsesWebsocketPayloadError struct {

@@ -30,6 +30,12 @@ const transientTransportErrorCode = ErrorCodeTransientTransport
 // ErrorCodeForceCooldown marks failures that must enforce credential cooldown.
 const ErrorCodeForceCooldown = "force_cooldown"
 
+// ErrorCodeLocalTerminal marks a result error converted from a local-terminal
+// executor error (cliproxyexecutor.LocalTerminalError). Such results are never
+// recorded against the credential. A code is used instead of a struct field so
+// unkeyed Error literals in existing SDK callers keep compiling.
+const ErrorCodeLocalTerminal = "local_terminal"
+
 // Error describes an authentication related failure in a provider agnostic format.
 type Error struct {
 	// Code is a short machine readable identifier.
@@ -99,7 +105,13 @@ func (e *Error) StatusCode() int {
 // IsRequestScoped reports whether the failure is tied to the current request
 // rather than the selected credential.
 func (e *Error) IsRequestScoped() bool {
-	return e != nil && e.Code == ErrorCodeRequestScoped
+	return e != nil && (e.Code == ErrorCodeRequestScoped || e.Code == ErrorCodeLocalTerminal)
+}
+
+// IsLocalTerminal reports whether the error is a local-terminal failure that
+// must be returned to the client without recording a credential result.
+func (e *Error) IsLocalTerminal() bool {
+	return e != nil && e.Code == ErrorCodeLocalTerminal
 }
 
 // MarkRequestScoped marks the error as request-scoped in place and returns it.

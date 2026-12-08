@@ -197,6 +197,9 @@ func (m *Manager) flushPoolResults() {
 type poolResultEpochKey struct{}
 
 func (m *Manager) markExecutionResult(ctx context.Context, result Result, auth *Auth) {
+	if isLocalTerminalResult(result) {
+		return
+	}
 	if m.codexPools.Load() != nil && auth != nil {
 		ctx = context.WithValue(nonNilContext(ctx), poolResultEpochKey{}, auth.RegistrationEpoch)
 	}
@@ -205,6 +208,9 @@ func (m *Manager) markExecutionResult(ctx context.Context, result Result, auth *
 }
 
 func (m *Manager) recordNeutralExecutionResult(ctx context.Context, result Result, auth *Auth) {
+	if isLocalTerminalResult(result) {
+		return
+	}
 	if m.codexPools.Load() != nil && auth != nil {
 		ctx = context.WithValue(nonNilContext(ctx), poolResultEpochKey{}, auth.RegistrationEpoch)
 	}

@@ -241,7 +241,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		isSuspended = true
 	}
 	// The credential-wide quota of a codex credential belongs to the text line.
-	textQuotaOnly := isCodexWebImageModel(auth, targetKey) && codexTextQuotaActive(auth, now)
+	textQuotaOnly := isCodexWebLineModel(auth, targetKey) && codexTextQuotaActive(auth, now)
 	if !textQuotaOnly && auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 		isSuspended = true
 	}

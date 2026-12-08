@@ -30,6 +30,7 @@ const (
 	wsRequestTypeAppend                   = "response.append"
 	wsEventTypeError                      = "error"
 	wsEventTypeCompleted                  = "response.completed"
+	wsEventTypeIncomplete                 = "response.incomplete"
 	wsEventTypeDone                       = "response.done"
 	wsDoneMarker                          = "[DONE]"
 	wsTurnStateHeader                     = "x-codex-turn-state"
@@ -420,6 +421,18 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 		if requestModelName == "" {
 			requestModelName = strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String())
+		}
+		// Web-text aliases are HTTP-only: reject the turn before local warmup,
+		// history replay or any upstream call.
+		if handlers.IsWebTextModel(requestModelName) {
+			errMsg := handlers.WebTextUnsupportedTransportError()
+			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errMsg)
+			markAPIResponseTimestamp(c)
+			if _, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, errMsg); errWrite != nil {
+				log.Warnf("responses websocket: downstream_out write failed id=%s event=error error=%v", passthroughSessionID, errWrite)
+				return
+			}
+			continue
 		}
 		executionParent := context.WithValue(c.Request.Context(), "gin", c)
 		executionParent, routeOverridesModelResolution := h.PrepareStreamModelRoute(

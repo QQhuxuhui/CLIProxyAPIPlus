@@ -154,6 +154,8 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 	if errContext := ctx.Err(); errContext != nil {
 		return false
 	}
+	// Publish the web-text alias set before this reload re-registers any model.
+	webTextChanged := s.applyWebTextConfig(cfg)
 	if !s.applyPprofConfigContext(ctx, cfg) {
 		return false
 	}
@@ -200,6 +202,15 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 		return false
 	}
 	s.syncPluginModelRuntime(registrationCtx)
+	if errContext := ctx.Err(); errContext != nil {
+		return false
+	}
+	// The config commit path does not re-register OAuth credentials, so web
+	// alias additions and removals are applied to codex OAuth models here.
+	if webTextChanged {
+		s.refreshCodexOAuthModelRegistrations(registrationCtx)
+	}
+	s.syncWebTextDiscovery(cfg)
 	return ctx.Err() == nil
 }
 

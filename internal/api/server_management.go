@@ -40,6 +40,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/codex-fast-session", s.mgmt.GetCodexFastSession)
 		mgmt.GET("/codex-speed", s.mgmt.GetCodexSpeed)
 		mgmt.PUT("/codex-speed/config", s.mgmt.PutCodexSpeedConfig)
+		mgmt.GET("/web-text/models", s.mgmt.GetWebTextModels)
 		mgmt.GET("/codex-egress-pool", s.mgmt.GetCodexEgressPool)
 		mgmt.PUT("/codex-egress-pool/config", s.mgmt.PutCodexEgressPoolConfig)
 		mgmt.POST("/codex-egress-pool/test", s.mgmt.TestCodexEgressProxy)

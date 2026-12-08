@@ -126,6 +126,7 @@ func nativeInteractionsExecutionError() *interfaces.ErrorMessage {
 // router selected a built-in provider, it skips model->provider resolution and uses the router's
 // provider (with an optional target model); otherwise it falls back to the registry-based path.
 func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel string, allowImageModel bool, routeDecision modelRouteDecision, execOptions modelExecutionOptions) ([]string, string, *interfaces.ErrorMessage) {
+	routeDecision = webTextRouteDecision(modelName, routeDecision)
 	forcedProvider := strings.ToLower(strings.TrimSpace(execOptions.ForcedProvider))
 	if forcedProvider != "" {
 		if routeDecision.ExecutorPluginID != "" {
@@ -189,6 +190,11 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 		return []string{"home"}, resolvedModelName, nil
 	}
 
+	if IsWebTextModel(baseModel) {
+		// Web-text aliases are served only by codex; other providers that
+		// register the same name do not take part in the request.
+		return []string{"codex"}, resolvedModelName, nil
+	}
 	providers = util.GetProviderName(baseModel)
 	// Fallback: if baseModel has no provider but differs from resolvedModelName,
 	// try using the full model name. This handles edge cases where custom models
@@ -287,6 +293,16 @@ type modelRouteDecision struct {
 	Model            string
 }
 
+// webTextRouteDecision drops any model-router decision for an effective
+// web-text alias, so the plugin executor branches and provider overrides are
+// skipped and the request resolves to the codex provider.
+func webTextRouteDecision(modelName string, decision modelRouteDecision) modelRouteDecision {
+	if IsWebTextModel(modelName) {
+		return modelRouteDecision{}
+	}
+	return decision
+}
+
 func routeModel(ctx context.Context, host PluginModelRouterHost, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool) {
 	if host == nil {
 		return pluginapi.ModelRouteResponse{}, false
@@ -324,6 +340,11 @@ func modelRoutersEnabled(host PluginModelRouterHost, skipPluginID string) bool {
 
 func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, modelName string, rawJSON []byte, stream bool, execOptions modelExecutionOptions) modelRouteDecision {
 	var decision modelRouteDecision
+	// An effective web-text alias always runs on the codex web line; model
+	// routers and plugin executors never see it.
+	if IsWebTextModel(modelName) {
+		return decision
+	}
 	host := h.modelRouterHost()
 	if host == nil || !modelRoutersEnabled(host, execOptions.SkipRouterPluginID) {
 		return decision

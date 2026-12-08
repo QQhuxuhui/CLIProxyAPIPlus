@@ -4,33 +4,69 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 // Codex credentials serve two upstream lines with separate quotas: the OAuth
-// text line and the chatgpt.com web-image line. A text quota cooldown
-// (auth-level "credential_quota") must not block web-image models and vice
-// versa, while credential invalidation stays shared by both lines.
+// text line and the chatgpt.com web line (web image and web text). A text
+// quota cooldown (auth-level "credential_quota") must not block web-line models
+// and vice versa, while credential invalidation stays shared by both lines.
 
-// codexWebImageModelKey reports whether model is the internal selection model
-// of the web-image line. Client-facing names from web-image-models are mapped
-// to this one key by the images handler before a credential is selected.
-func codexWebImageModelKey(model string) bool {
-	return strings.EqualFold(canonicalModelKey(model), internalconfig.DefaultWebImageModel)
+// codexWebTextModels holds the effective web-text alias set (lower-cased base
+// names). It is replaced atomically by SetCodexWebTextModels.
+var codexWebTextModels atomic.Pointer[map[string]struct{}]
+
+// SetCodexWebTextModels atomically replaces the set of effective web-text
+// aliases. Names are matched after stripping a thinking suffix,
+// case-insensitively and exactly (no prefix inference).
+func SetCodexWebTextModels(names []string) {
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		key := strings.ToLower(canonicalModelKey(name))
+		if key == "" {
+			continue
+		}
+		set[key] = struct{}{}
+	}
+	codexWebTextModels.Store(&set)
 }
 
-// isCodexWebImageModel reports whether model belongs to the web-image quota
+// IsCodexWebTextModel reports whether name is an effective web-text alias.
+// A thinking suffix is ignored; the comparison is case-insensitive and exact.
+func IsCodexWebTextModel(name string) bool {
+	set := codexWebTextModels.Load()
+	if set == nil || len(*set) == 0 {
+		return false
+	}
+	key := strings.ToLower(canonicalModelKey(name))
+	if key == "" {
+		return false
+	}
+	_, ok := (*set)[key]
+	return ok
+}
+
+// codexWebLineModelKey reports whether model is served by the codex web line:
+// the internal selection model of the web-image line (client-facing names from
+// web-image-models are mapped to it by the images handler before a credential
+// is selected) or an effective web-text alias.
+func codexWebLineModelKey(model string) bool {
+	return strings.EqualFold(canonicalModelKey(model), internalconfig.DefaultWebImageModel) || IsCodexWebTextModel(model)
+}
+
+// isCodexWebLineModel reports whether model belongs to the web-line quota
 // domain of a codex credential.
-func isCodexWebImageModel(auth *Auth, model string) bool {
-	return auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && codexWebImageModelKey(model)
+func isCodexWebLineModel(auth *Auth, model string) bool {
+	return auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && codexWebLineModelKey(model)
 }
 
-// isCodexWebImageSelection reports whether a request selects a codex
-// credential for a web-image model.
-func isCodexWebImageSelection(providers []string, model string) bool {
-	if !codexWebImageModelKey(model) {
+// isCodexWebLineSelection reports whether a request selects a codex
+// credential for a web-line model.
+func isCodexWebLineSelection(providers []string, model string) bool {
+	if !codexWebLineModelKey(model) {
 		return false
 	}
 	for _, provider := range providers {
@@ -72,10 +108,10 @@ func codexRevocationResult(err *Error) bool {
 type rateExemptContextKey struct{}
 type resultAccessTokenKey struct{}
 
-// withCodexWebImageRateExemption takes a web-image request out of the codex
-// text RPM cap and the model-agnostic pool availability hint.
-func withCodexWebImageRateExemption(ctx context.Context, providers []string, model string) context.Context {
-	if !isCodexWebImageSelection(providers, model) {
+// withCodexWebLineRateExemption takes a web-line (image or text) request out of
+// the codex text RPM cap and the model-agnostic pool availability hint.
+func withCodexWebLineRateExemption(ctx context.Context, providers []string, model string) context.Context {
+	if !isCodexWebLineSelection(providers, model) {
 		return ctx
 	}
 	return context.WithValue(nonNilContext(ctx), rateExemptContextKey{}, true)

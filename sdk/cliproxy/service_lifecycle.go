@@ -85,6 +85,9 @@ func (s *Service) Run(ctx context.Context) error {
 	usagestats.Init("usage-stats")
 	applyUsageStatsConfig(s.cfg)
 
+	// Publish the web-text alias set before any model registration.
+	s.applyWebTextConfig(s.cfg)
+
 	s.registerPluginAuthParser()
 	if s.coreManager != nil && !homeEnabled {
 		if errLoad := s.coreManager.Load(ctx); errLoad != nil {
@@ -219,6 +222,8 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	s.registerModelRefreshCallback()
+	s.startWebTextDiscovery(ctx)
+	s.warnWebTextProviderOverlap()
 
 	select {
 	case <-ctx.Done():
@@ -296,6 +301,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 
 		// legacy refresh loop removed; only stopping core auth manager below
 
+		s.stopWebTextDiscovery()
 		if s.watcherCancel != nil {
 			s.watcherCancel()
 		}

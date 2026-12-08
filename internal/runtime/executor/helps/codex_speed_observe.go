@@ -102,7 +102,7 @@ func codexSpeedOverload(record usage.Record) bool {
 
 // observeCodexSpeed feeds a published Codex attempt into the speed tracker.
 func (r *UsageReporter) observeCodexSpeed(record usage.Record) {
-	if r == nil || !strings.EqualFold(r.provider, "codex") || record.AdditionalModel || !usage.GenerateEnabled(record.Generate) || record.AuthID == "" {
+	if r == nil || r.skipCodexSpeed || !strings.EqualFold(r.provider, "codex") || record.AdditionalModel || !usage.GenerateEnabled(record.Generate) || record.AuthID == "" {
 		return
 	}
 	gap, _, hasImage := r.codexSpeedGap()
