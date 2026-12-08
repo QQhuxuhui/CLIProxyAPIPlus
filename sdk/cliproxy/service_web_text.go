@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -47,6 +48,9 @@ var (
 	// webTextBeforeRegistrationWrite runs right before a model registration
 	// carrying web-text aliases is written; tests pause there.
 	webTextBeforeRegistrationWrite = func(string) {}
+	// webTextAfterPublicationCompute runs after a callback computed its
+	// publication and before it takes publishMu; tests pause there.
+	webTextAfterPublicationCompute = func() {}
 )
 
 // webTextState is the service-owned state of the web text line.
@@ -63,10 +67,25 @@ type webTextState struct {
 	aliases   []string
 	// pluginAPIKeyModels records the model IDs plugins published to codex API-key auths.
 	pluginAPIKeyModels map[string][]string
+	// inputsVersion counts changes to the inputs of the alias computation that
+	// a computation cannot otherwise detect under publishMu: the committed
+	// config pointer, plugin API-key model records, provider-level plugin
+	// models (plugin model syncs) and native codex catalog refreshes. Every change bumps it before the alias set is recomputed, and
+	// a computation is published only if the version is unchanged since it
+	// started; otherwise it is redone.
+	inputsVersion atomic.Uint64
 	// discovery is the running discovery loop, if any.
 	discovery         *webTextDiscoveryLoop
 	discoveryInterval time.Duration
 	runCtx            context.Context
+}
+
+// bumpWebTextInputs records a change to an input of the alias computation.
+func (s *Service) bumpWebTextInputs() {
+	if s == nil {
+		return
+	}
+	s.webText().inputsVersion.Add(1)
 }
 
 func (s *Service) webText() *webTextState {
@@ -231,27 +250,13 @@ func (s *Service) applyWebTextConfig(cfg *config.Config) bool {
 	if s == nil || cfg == nil {
 		return false
 	}
-	pub := s.computeWebTextPublication(cfg)
-	st := s.webText()
-	st.publishMu.Lock()
-	defer st.publishMu.Unlock()
-	return s.publishWebText(cfg, pub)
-}
-
-// applyCurrentWebTextConfig is applyWebTextConfig for the latest committed
-// config. Callbacks that are not part of a config reload (model catalog
-// refresh, plugin model changes) use it: a computation whose config was
-// replaced before publication is discarded and redone from the new config.
-func (s *Service) applyCurrentWebTextConfig() bool {
-	if s == nil {
-		return false
-	}
 	st := s.webText()
 	for {
-		cfg := s.currentConfig()
+		version := st.inputsVersion.Load()
 		pub := s.computeWebTextPublication(cfg)
 		st.publishMu.Lock()
-		if !s.isCurrentConfig(cfg) {
+		if st.inputsVersion.Load() != version {
+			// An input changed during the computation: redo it.
 			st.publishMu.Unlock()
 			continue
 		}
@@ -259,6 +264,43 @@ func (s *Service) applyCurrentWebTextConfig() bool {
 		st.publishMu.Unlock()
 		return changed
 	}
+}
+
+// applyCurrentWebTextConfig is applyWebTextConfig for the latest committed
+// config. Callbacks that are not part of a config reload (model catalog
+// refresh, plugin model changes) use it: a computation whose config was
+// replaced, or whose other inputs changed (inputsVersion), before publication
+// is discarded and redone from the current inputs.
+func (s *Service) applyCurrentWebTextConfig() bool {
+	if s == nil {
+		return false
+	}
+	st := s.webText()
+	for {
+		version := st.inputsVersion.Load()
+		cfg := s.currentConfig()
+		pub := s.computeWebTextPublication(cfg)
+		webTextAfterPublicationCompute()
+		st.publishMu.Lock()
+		if !s.isCurrentConfig(cfg) || st.inputsVersion.Load() != version {
+			st.publishMu.Unlock()
+			continue
+		}
+		changed := s.publishWebText(cfg, pub)
+		st.publishMu.Unlock()
+		return changed
+	}
+}
+
+// applyWebTextAfterPluginModelSync recomputes the effective alias set after a
+// plugin model sync may have changed the provider-level plugin codex models.
+// It must not be called while holding publishMu or cfgMu.
+func (s *Service) applyWebTextAfterPluginModelSync() bool {
+	if s == nil {
+		return false
+	}
+	s.bumpWebTextInputs()
+	return s.applyCurrentWebTextConfig()
 }
 
 // isCurrentConfig reports whether cfg is still the committed config.
@@ -464,6 +506,7 @@ func (s *Service) noteWebTextPluginAPIKeyModels(authID string, models []*ModelIn
 		st.pluginAPIKeyModels = make(map[string][]string)
 	}
 	st.pluginAPIKeyModels[authID] = ids
+	st.inputsVersion.Add(1)
 	st.mu.Unlock()
 	if s.applyCurrentWebTextConfig() {
 		go s.refreshCodexOAuthModelRegistrations(context.Background())
@@ -485,6 +528,7 @@ func (s *Service) forgetWebTextPluginAPIKeyModels(authID string) {
 		return
 	}
 	delete(st.pluginAPIKeyModels, authID)
+	st.inputsVersion.Add(1)
 	st.mu.Unlock()
 	if s.applyCurrentWebTextConfig() {
 		go s.refreshCodexOAuthModelRegistrations(context.Background())

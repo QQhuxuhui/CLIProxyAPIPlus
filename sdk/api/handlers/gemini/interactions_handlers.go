@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/requestmodel"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -51,7 +52,7 @@ func prepareInteractionsExecutionTarget(rawJSON []byte, target interactionsReque
 	if target.Agent != "" {
 		return target.Agent, rawJSON
 	}
-	model := normalizeGeminiModelResourceName(target.Model)
+	model := requestmodel.GeminiResourceName(target.Model)
 	if model == target.Model {
 		return model, rawJSON
 	}
@@ -60,14 +61,6 @@ func prepareInteractionsExecutionTarget(rawJSON []byte, target interactionsReque
 		return model, rawJSON
 	}
 	return model, updatedRawJSON
-}
-
-func normalizeGeminiModelResourceName(model string) string {
-	model = strings.TrimSpace(model)
-	if strings.HasPrefix(model, "models/") && len(model) > len("models/") {
-		return strings.TrimPrefix(model, "models/")
-	}
-	return model
 }
 
 func buildInteractionsExecutionRequest(target interactionsRequestTarget, modelName string, rawJSON []byte, alt string) handlers.ProtocolExecutionRequest {

@@ -389,3 +389,52 @@ func TestRequestLoggingClaudeCatalogIDNonWebTextKeepsBody(t *testing.T) {
 		t.Fatal("error log does not contain the non web-text request body")
 	}
 }
+
+// The Gemini Interactions handler strips a "models/" resource-name prefix from the
+// body model before execution, so the middleware must recognize "models/web-a".
+func TestRequestLoggingWebTextInteractionsResourceNameSmallErrorLogsMetadataOnly(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	for _, model := range []string{"models/web-a", "models/WEB-A(high)"} {
+		payload := []byte(`{"input":"` + webTextBodyMarker + `","model":"` + model + `"}`)
+		logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1beta/interactions", payload: payload, status: 529})
+		if during != 0 {
+			t.Fatalf("%s: %d temp part dirs during processing, want 0", model, during)
+		}
+		logs := readErrorLogs(t, logsDir)
+		if len(logs) != 1 || bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+			t.Fatalf("%s: want one error log without body marker, got %d logs", model, len(logs))
+		}
+		if !bytes.Contains(logs[0], []byte("/v1beta/interactions")) || !bytes.Contains(logs[0], []byte("529")) {
+			t.Fatalf("%s: error log is missing metadata:\n%s", model, logs[0])
+		}
+	}
+}
+
+func TestRequestLoggingWebTextInteractionsResourceNameLargeStaysOffDisk(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	for _, chunked := range []bool{false, true} {
+		payload := largeWebTextPayload("models/web-a")
+		logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1beta/interactions", payload: payload, status: 529, chunked: chunked})
+		if during != 0 {
+			t.Fatalf("chunked=%v: %d temp part dirs during processing, want 0", chunked, during)
+		}
+		logs := readErrorLogs(t, logsDir)
+		if len(logs) != 1 || bytes.Contains(logs[0], []byte(webTextBodyMarker)) {
+			t.Fatalf("chunked=%v: want one error log without body marker, got %d logs", chunked, len(logs))
+		}
+	}
+}
+
+// A resource name of a non web-text model on the Interactions route keeps the body.
+func TestRequestLoggingInteractionsResourceNameNonWebTextKeepsBody(t *testing.T) {
+	publishWebTextAliases(t, "web-a")
+	payload := largeWebTextPayload("models/gemini-2.5-pro")
+	logsDir, during := runWebTextRequest(t, webTextCase{path: "/v1beta/interactions", payload: payload, status: 529})
+	if during == 0 {
+		t.Fatal("non web-text large body was not spooled")
+	}
+	logs := readErrorLogs(t, logsDir)
+	if len(logs) != 1 || !bytes.Contains(logs[0], payload) {
+		t.Fatal("error log does not contain the non web-text request body")
+	}
+}

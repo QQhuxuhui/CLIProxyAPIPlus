@@ -195,6 +195,10 @@ func (s *Service) registerAvailableExecutors(ctx context.Context, opts executorR
 	}
 	if opts.includePlugins && s.pluginHost != nil {
 		registerPluginExecutors(s.pluginHost, s.coreManager)
+		// Plugin executor registration commits the provider-level plugin
+		// models, an input of the web-text conflict set: recompute the alias
+		// set from them. Callers re-register auths afterwards.
+		s.applyWebTextAfterPluginModelSync()
 	}
 }
 

@@ -9,11 +9,14 @@ import (
 
 // codeState tracks Markdown fenced code blocks and `inline code` so markup
 // inside code is kept. A fence is a run of >= 3 backticks or tildes at the
-// start of a line (after optional indentation; deeper indentation is accepted
-// so fences nested in list items are recognized). It closes only at the start
-// of a line with a run of the same character at least as long as the opener
-// that is followed only by spaces or tabs up to the end of the line; that
-// candidate is held until the line ends, so the decision is streaming-safe.
+// start of a line, indented at most 3 columns relative to the content start of
+// its container (tabs advance to the next multiple of 4 columns); with 4 or
+// more columns the line is an indented code line or fence content, as in
+// CommonMark. A fence closes only at the start of a line with a run of the same
+// character at least as long as the opener, indented at most 3 columns relative
+// to the content start of the opener's container, and followed only by spaces
+// or tabs up to the end of the line; that candidate is held until the line
+// ends, so the decision is streaming-safe.
 // An inline code span opened by a run of N backticks closes only on a run of
 // exactly N backticks (CommonMark). Like a CommonMark code span it may continue
 // over single line breaks within a paragraph; a paragraph break (a blank or
@@ -21,22 +24,32 @@ import (
 // for later paragraphs, and a fence at line start interrupts it. The state
 // persists across streaming chunks.
 //
-// Blockquote markers ('>' with optional spaces, possibly nested) before the
-// first other character of a line are a container prefix: a fence may open or
-// close after them, and a line with only the prefix and whitespace is blank.
-// A fence closes only on a line with the same quote depth as its opener; a
-// line with fewer markers ends the blockquote and with it the fence.
+// Blockquote markers ('>' plus one optional following space or tab column,
+// possibly nested) before the first other character of a line are a container
+// prefix: a fence may open or close after them, and a line with only the
+// prefix and whitespace is blank. A fence closes only on a line with the same
+// quote depth as its opener; a line with fewer markers ends the blockquote and
+// with it the fence. Within a fence, a '>' beyond the opener's depth is content.
 //
 // Outside a fence, list item markers in the line prefix ("-", "*" or "+", or
-// 1-9 digits followed by "." or ")", each followed by a space or tab) are a
-// container prefix too, alone or combined with blockquote markers, so a fence
-// may open after them. Such a fence closes on a later line with a matching
-// run after any indentation.
+// 1-9 digits followed by "." or ")", each followed by a space or tab and
+// indented at most 3 columns relative to the enclosing content) are a container
+// prefix too, alone or combined with blockquote markers. A list item's content
+// starts after the marker and 1-4 columns of whitespace (one column when the
+// whitespace is wider or the item is empty). Open list items are remembered
+// across lines (per quote depth): a non-blank line indented less than an item's
+// content start ends that item, so later lines and fences are measured against
+// the innermost item that continues. A non-blank line inside a fence indented
+// less than the content start of the fence's list item ends the item and with
+// it the fence. Lazy paragraph continuation is not modelled.
 type codeState struct {
 	fenceChar byte // 0 = not in a fence
 	fenceLen  int
 	// fenceQuote is the blockquote depth of the line that opened the fence.
 	fenceQuote int
+	// fenceBase is the content offset (columns after the blockquote content
+	// start) of the list item containing the fence (0 = none).
+	fenceBase int
 	// quote counts the blockquote markers in the current line prefix.
 	quote int
 	// openLine is true while still on the line that opened a backtick fence;
@@ -53,6 +66,28 @@ type codeState struct {
 	marker listMarkerState
 	// markerDigits counts the digits of an ordered list marker.
 	markerDigits int
+	// markerCol is the column where the current list marker started.
+	markerCol int
+
+	// col is the column of the next character in the line prefix.
+	col int
+	// quoteCol is the column where the innermost blockquote content starts.
+	quoteCol int
+	// quoteSpace is true right after a '>' marker: one following space or tab
+	// column belongs to the marker.
+	quoteSpace bool
+	// itemPending is true after a confirmed list marker until its content start
+	// is known; itemEnd is the column right after the marker.
+	itemPending bool
+	itemEnd     int
+	// lineInd is the line's indentation relative to quoteCol; lineBase is the
+	// content offset of the innermost open list item on the line.
+	lineInd  int
+	lineBase int
+	// lists holds the content offsets (relative to the blockquote content
+	// start) of the open list items at quote depth listsQuote.
+	lists      []int
+	listsQuote int
 }
 
 // listMarkerState is the progress of a list item marker in the line prefix.
@@ -68,8 +103,7 @@ const (
 func (c *codeState) listMarkerText() {
 	if c.marker != markerNone {
 		c.marker, c.markerDigits = markerNone, 0
-		c.endPrefix()
-		c.midLine = true
+		c.startContent(c.markerCol)
 		c.closing = false
 	}
 }
@@ -84,9 +118,8 @@ func (c *codeState) run(ch byte, n int) {
 	c.listMarkerText()
 	atStart := !c.midLine
 	if atStart {
-		c.endPrefix()
+		c.startContent(c.col)
 	}
-	c.midLine = true
 	if c.closing {
 		// Text after a closing-fence candidate makes the line fence content.
 		c.closing = false
@@ -101,19 +134,19 @@ func (c *codeState) run(ch byte, n int) {
 			// A backtick fence opener cannot be followed by backticks on its
 			// line, so the opener started an inline code span instead.
 			c.inline = c.fenceLen
-			c.fenceChar, c.fenceLen, c.openLine = 0, 0, false
+			c.endFence()
 			if n == c.inline {
 				c.inline = 0
 			}
 			return
 		}
-		if atStart && n >= c.fenceLen && c.quote == c.fenceQuote {
+		if atStart && n >= c.fenceLen && c.quote == c.fenceQuote && c.lineInd-c.fenceBase <= 3 {
 			c.closing = true
 		}
-	case atStart && n >= 3:
+	case atStart && n >= 3 && c.lineInd-c.lineBase <= 3:
 		// A fence interrupts the paragraph, so an open inline span was unmatched.
 		c.inline = 0
-		c.fenceChar, c.fenceLen, c.openLine, c.fenceQuote = ch, n, ch == '`', c.quote
+		c.fenceChar, c.fenceLen, c.openLine, c.fenceQuote, c.fenceBase = ch, n, ch == '`', c.quote, c.lineBase
 	case c.inline > 0:
 		if ch == '`' && n == c.inline {
 			c.inline = 0
@@ -126,60 +159,166 @@ func (c *codeState) run(ch byte, n int) {
 // char records one ordinary character for line-start tracking.
 func (c *codeState) char(ch byte) {
 	if ch == ' ' || ch == '\t' || ch == '\r' {
+		if c.midLine {
+			return
+		}
 		switch c.marker {
 		case markerNeedWS:
 			// The list item marker is confirmed; the prefix continues.
 			c.marker, c.markerDigits = markerNone, 0
+			c.itemPending, c.itemEnd = true, c.col
 		case markerDigit:
 			c.listMarkerText()
+			return
 		}
+		if c.quoteSpace && ch != '\r' {
+			c.quoteSpace = false
+			c.quoteCol++
+		}
+		c.advance(ch)
 		return
 	}
-	if !c.midLine {
-		switch c.marker {
-		case markerNone:
+	if c.midLine {
+		c.closing = false
+		return
+	}
+	c.quoteSpace = false
+	switch c.marker {
+	case markerNone:
+		c.finishItem(c.col, false)
+		if ch == '>' && c.fenceChar != 0 && c.quote < c.fenceQuote {
+			c.quoteMarker()
+			return
+		}
+		c.containerEnd(c.col)
+		if c.fenceChar == 0 {
 			if ch == '>' {
-				c.quote++
+				c.quoteMarker()
 				return
 			}
-			if c.fenceChar == 0 {
-				switch {
-				case ch == '-' || ch == '*' || ch == '+':
-					c.marker = markerNeedWS
-					return
-				case ch >= '0' && ch <= '9':
-					c.marker, c.markerDigits = markerDigit, 1
+			if ch == '-' || ch == '*' || ch == '+' || (ch >= '0' && ch <= '9') {
+				c.popLists(c.col - c.quoteCol)
+				if c.col-c.quoteCol-c.listTop() <= 3 {
+					c.markerCol = c.col
+					c.marker, c.markerDigits = markerNeedWS, 0
+					if ch >= '0' && ch <= '9' {
+						c.marker, c.markerDigits = markerDigit, 1
+					}
+					c.col++
 					return
 				}
 			}
-		case markerDigit:
-			switch {
-			case ch >= '0' && ch <= '9' && c.markerDigits < 9:
-				c.markerDigits++
-				return
-			case ch == '.' || ch == ')':
-				c.marker = markerNeedWS
-				return
-			}
-			c.listMarkerText()
+		}
+	case markerDigit:
+		switch {
+		case ch >= '0' && ch <= '9' && c.markerDigits < 9:
+			c.markerDigits++
+			c.col++
 			return
-		default:
-			c.listMarkerText()
+		case ch == '.' || ch == ')':
+			c.marker = markerNeedWS
+			c.col++
 			return
 		}
-		c.endPrefix()
+		c.listMarkerText()
+		return
+	default:
+		c.listMarkerText()
+		return
 	}
-	c.midLine = true
+	c.startContent(c.col)
 	c.closing = false
 }
 
-// endPrefix runs when the container prefix of a line is complete: a line with
-// fewer blockquote markers than the fence opener ends the blockquote and the
-// fence inside it.
-func (c *codeState) endPrefix() {
-	if c.fenceChar != 0 && c.quote < c.fenceQuote {
-		c.fenceChar, c.fenceLen, c.fenceQuote, c.openLine, c.closing = 0, 0, 0, false, false
+// advance moves the prefix column past one whitespace byte.
+func (c *codeState) advance(ch byte) {
+	switch ch {
+	case '\t':
+		c.col = (c.col/4 + 1) * 4
+	case '\r':
+	default:
+		c.col++
 	}
+}
+
+// quoteMarker records a '>' blockquote marker at the current column.
+func (c *codeState) quoteMarker() {
+	c.quote++
+	c.col++
+	c.quoteCol = c.col
+	c.quoteSpace = true
+}
+
+// finishItem pushes a confirmed list item once its content start is known:
+// the first non-whitespace column after the marker, or one column after the
+// marker when the whitespace is wider than 4 columns or the item is blank.
+func (c *codeState) finishItem(col int, blank bool) {
+	if !c.itemPending {
+		return
+	}
+	c.itemPending = false
+	content := col
+	if blank || col-c.itemEnd > 4 {
+		content = c.itemEnd + 1
+	}
+	c.lists = append(c.lists, content-c.quoteCol)
+}
+
+// popLists syncs the open list items with the quote depth of the line and
+// ends the items whose content starts right of ind.
+func (c *codeState) popLists(ind int) {
+	if c.listsQuote != c.quote {
+		c.lists, c.listsQuote = c.lists[:0], c.quote
+	}
+	for len(c.lists) > 0 && c.lists[len(c.lists)-1] > ind {
+		c.lists = c.lists[:len(c.lists)-1]
+	}
+}
+
+// listTop returns the content offset of the innermost open list item at the
+// current quote depth (0 = none).
+func (c *codeState) listTop() int {
+	if c.listsQuote != c.quote || len(c.lists) == 0 {
+		return 0
+	}
+	return c.lists[len(c.lists)-1]
+}
+
+// containerEnd ends a fence whose container does not continue on this line:
+// fewer blockquote markers than the opener, or (at the same depth) content
+// indented less than the fence's list item content start.
+func (c *codeState) containerEnd(col int) {
+	if c.fenceChar == 0 {
+		return
+	}
+	if c.quote < c.fenceQuote || (c.quote == c.fenceQuote && col-c.quoteCol < c.fenceBase) {
+		c.endFence()
+	}
+}
+
+// startContent runs at the first content character of a line, at column col.
+func (c *codeState) startContent(col int) {
+	c.finishItem(col, false)
+	c.containerEnd(col)
+	c.lineInd = col - c.quoteCol
+	if c.fenceChar == 0 {
+		c.popLists(c.lineInd)
+	}
+	c.lineBase = c.listTop()
+	c.midLine = true
+}
+
+// settle applies the container checks that a content character at the current
+// prefix column triggers, so inCode is accurate for that character before it is
+// recorded with char (a line that ends a fence's container may start a call).
+func (c *codeState) settle() {
+	if !c.midLine && c.marker == markerNone && c.fenceChar != 0 {
+		c.containerEnd(c.col)
+	}
+}
+
+func (c *codeState) endFence() {
+	c.fenceChar, c.fenceLen, c.fenceQuote, c.fenceBase, c.openLine, c.closing = 0, 0, 0, 0, false, false
 }
 
 // newline ends a line. An inline code span continues over a soft line break
@@ -188,16 +327,22 @@ func (c *codeState) newline() {
 	// An unconfirmed list marker ("-", "12.") alone on a line is text.
 	c.listMarkerText()
 	if c.closing {
-		c.fenceChar, c.fenceLen, c.fenceQuote, c.closing = 0, 0, 0, false
+		c.endFence()
 	}
 	if !c.midLine {
-		c.endPrefix()
+		c.finishItem(c.col, true)
+		// A blank line with fewer blockquote markers ends the blockquote.
+		if c.fenceChar != 0 && c.quote < c.fenceQuote {
+			c.endFence()
+		}
 		c.inline = 0
 	}
 	c.openLine = false
 	c.midLine = false
 	c.quote = 0
 	c.marker, c.markerDigits = markerNone, 0
+	c.col, c.quoteCol, c.quoteSpace = 0, 0, false
+	c.lineInd, c.lineBase = 0, 0
 }
 
 // markRun returns the length of the run of s[i] starting at i.
@@ -270,6 +415,12 @@ type uiCleaner struct {
 	Removed int
 }
 
+// settledOutsideCode reports whether a '<' at the current position is outside code.
+func (u *uiCleaner) settledOutsideCode() bool {
+	u.code.settle()
+	return !u.code.inCode()
+}
+
 // Push feeds text and returns the cleaned text that can be emitted.
 func (u *uiCleaner) Push(s string) string { return u.run(s, false) }
 
@@ -305,7 +456,7 @@ func (u *uiCleaner) run(s string, final bool) string {
 			u.code.newline()
 			emit("\n")
 			i++
-		case c == '<' && !u.code.inCode():
+		case c == '<' && u.settledOutsideCode():
 			end := -1
 			stop := false
 			for j := i + 1; j < len(buf) && j-i <= maxPendingTag; j++ {
@@ -446,6 +597,9 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 					t.code.newline()
 					i++
 					continue
+				}
+				if c == '<' {
+					t.code.settle()
 				}
 				if c == '<' && !t.code.inCode() {
 					rest := buf[i:]

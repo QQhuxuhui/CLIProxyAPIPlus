@@ -14,8 +14,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
-	claudemodels "github.com/router-for-me/CLIProxyAPI/v7/internal/client/claude/models"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/requestmodel"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -108,19 +108,10 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 }
 
 // isWebTextRequestModel reports whether the body model of a request to path is an
-// effective web-text alias. On the Claude messages and count-tokens routes the model
-// is decoded from its Claude catalog ID first, exactly as the Claude handlers do.
+// effective web-text alias, after normalizing it exactly as the handler serving path
+// does before routing (Claude catalog IDs, Gemini Interactions resource names).
 func isWebTextRequestModel(path, model string) bool {
-	if isClaudeMessagesPath(path) {
-		model = claudemodels.ResolveClaudeModelIDPrefix(model)
-	}
-	return coreauth.IsCodexWebTextModel(model)
-}
-
-// isClaudeMessagesPath reports whether path is served by the Claude messages handlers.
-func isClaudeMessagesPath(path string) bool {
-	path = strings.TrimSuffix(path, "/")
-	return strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens")
+	return coreauth.IsCodexWebTextModel(requestmodel.ForRequestPath(path, model))
 }
 
 // modelFromRequestPath returns the model named in a Gemini-style URL path
@@ -129,16 +120,7 @@ func modelFromRequestPath(req *http.Request) string {
 	if req == nil || req.URL == nil {
 		return ""
 	}
-	path := req.URL.Path
-	idx := strings.LastIndex(path, "/models/")
-	if idx < 0 {
-		return ""
-	}
-	rest := path[idx+len("/models/"):]
-	if cut := strings.IndexAny(rest, ":/"); cut >= 0 {
-		rest = rest[:cut]
-	}
-	return strings.TrimSpace(rest)
+	return requestmodel.PathModel(req.URL.Path)
 }
 
 // peekedRequestBody replays the peeked prefix before the unread remainder of a body.

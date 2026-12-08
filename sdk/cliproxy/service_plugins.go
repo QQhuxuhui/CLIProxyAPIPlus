@@ -343,6 +343,7 @@ func (s *Service) handleModelCatalogRefresh(changedProviders []string) {
 	if providerSet["codex"] {
 		// The effective web-text alias set depends on the native codex
 		// catalog; codex credentials are re-registered below.
+		s.bumpWebTextInputs()
 		s.applyCurrentWebTextConfig()
 	}
 
