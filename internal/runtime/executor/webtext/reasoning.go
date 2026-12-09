@@ -44,10 +44,26 @@ var explicitLevelPaths = []string{
 	"thinking.effort",      // Claude-style thinking object
 	"reasoning.effort",     // Responses (and Chat reasoning object)
 	"reasoning_effort",     // Chat Completions
-	"generationConfig.thinkingConfig.thinkingLevel",    // Gemini
-	"generationConfig.thinkingConfig.thinking_level",   // Gemini SDK snake_case
-	"generation_config.thinking_config.thinking_level", // Gemini snake_case
+	// Gemini: the Codex translator reads a level placed directly under
+	// generationConfig before the nested thinkingConfig, in both spellings.
+	"generationConfig.thinkingLevel",
+	"generationConfig.thinking_level",
+	"generationConfig.thinkingConfig.thinkingLevel",
+	"generationConfig.thinkingConfig.thinking_level",
+	"generationConfig.reasoning.effort",
+	// Gemini CLI / Antigravity envelope.
+	"request.generationConfig.thinkingLevel",
+	"request.generationConfig.thinking_level",
 	"request.generationConfig.thinkingConfig.thinkingLevel",
+	"request.generationConfig.thinkingConfig.thinking_level",
+	// Interactions snake_case config.
+	"generation_config.thinking_level",
+	"generation_config.thinkingLevel",
+	"generation_config.thinking_config.thinking_level",
+	"generation_config.thinking_config.thinkingLevel",
+	"generation_config.thinkingConfig.thinking_level",
+	"generation_config.thinkingConfig.thinkingLevel",
+	"generation_config.reasoning.effort",
 }
 
 // explicitBodyLevels returns the normalized string levels present in the

@@ -3,10 +3,12 @@ package auth
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
@@ -79,9 +81,42 @@ func (m *Manager) webTextPublicError(ctx context.Context, providers []string, mo
 	}
 	mapped := PublicWebTextError(err, m.webTextErrorStatus())
 	if mapped != err {
-		logEntryWithRequestID(ctx).Warnf("web text request failed (model=%s): %v", model, err)
+		logEntryWithRequestID(ctx).Warnf("web text request failed (model=%s): %v", webTextLogModel(model), err)
 	}
 	return mapped
+}
+
+// webTextLogModelMax caps the logged base model name.
+const webTextLogModelMax = 64
+
+// webTextLogSuffix matches a model suffix that may be logged as it is.
+var webTextLogSuffix = regexp.MustCompile(`^[a-z0-9_-]{1,16}$`)
+
+// webTextLogModel returns the client model name in a form safe to log: the
+// base model (suffix stripped, restricted to plain characters and capped) and
+// the suffix only when it is a short plain token, otherwise "other". The
+// model name is client text, so it is never logged verbatim.
+func webTextLogModel(model string) string {
+	parsed := thinking.ParseSuffix(model)
+	base := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.', r == '/', r == ':':
+			return r
+		}
+		return '_'
+	}, parsed.ModelName)
+	if len(base) > webTextLogModelMax {
+		base = base[:webTextLogModelMax]
+	}
+	if !parsed.HasSuffix {
+		return base
+	}
+	suffix := "other"
+	if webTextLogSuffix.MatchString(parsed.RawSuffix) {
+		suffix = parsed.RawSuffix
+	}
+	return base + "(" + suffix + ")"
 }
 
 // IsWebTextError reports whether err (or an error it wraps) identifies itself

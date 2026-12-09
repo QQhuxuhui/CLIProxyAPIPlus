@@ -448,7 +448,8 @@ func readReply(ctx context.Context, at *attempt, dec *Decoder, proc *Processor) 
 // and <tool_call> with history calls) for a complete first reply without a
 // valid call (a give-up included), before anything reached the client:
 //  1. a lossless rewrite of the first finished built-in container.exec
-//     command into exec_command (not for a give-up reply);
+//     command into exec_command (not for a give-up reply or one with
+//     unknown content);
 //  2. otherwise one internal retry on the same account (quota reserved
 //     again, send budget drawn by the transport) with the reminder after the
 //     last user message; its reply is judged without another fallback.
@@ -456,9 +457,10 @@ func readReply(ctx context.Context, at *attempt, dec *Decoder, proc *Processor) 
 // It returns the attempt whose selection the caller still has to finish, or
 // nil when the request already ended with the returned error.
 func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p *prepared, at *attempt, dec *Decoder, outcome *Outcome, errFinish error) (*attempt, []Op, *Outcome, error) {
-	// A give-up reply has no valid call of its own: a built-in command it
-	// ran upstream is never handed to the client; only the reminder applies.
-	if !isGiveUpUnresolved(errFinish) {
+	// A give-up reply, or one with unknown content that may hide a give-up,
+	// has no valid call of its own: a built-in command it ran upstream is
+	// never handed to the client; only the reminder applies.
+	if !skipsExecRewrite(errFinish) {
 		if call := rewriteContainerExec(p.web.Tools, dec.ContainerExecCommands(), nil); call != nil {
 			counters.actionRewriteExec.Add(1)
 			outcome.ToolCalls = 1

@@ -118,3 +118,38 @@ func TestCodexAlphaSearchRejectsWebTextAlias(t *testing.T) {
 		})
 	}
 }
+
+// On a Codex provider route the target is the provider key: a web-text
+// alias that shares its name ("codex") never rejects the normal search.
+func TestCodexAlphaSearchProviderTargetNamedLikeAlias(t *testing.T) {
+	auth.SetCodexWebTextModels([]string{"codex"})
+	t.Cleanup(func() { auth.SetCodexWebTextModels(nil) })
+
+	server := newTestServer(t)
+	executor := &codexSearchCaptureExecutor{}
+	server.handlers.AuthManager.RegisterExecutor(executor)
+	credential := &auth.Auth{ID: "codex-alpha-provider-alias", Provider: "codex", Status: auth.StatusActive, Metadata: map[string]any{"access_token": "token"}}
+	if _, errRegister := server.handlers.AuthManager.Register(context.Background(), credential); errRegister != nil {
+		t.Fatalf("register: %v", errRegister)
+	}
+	registry.GetGlobalRegistry().RegisterClient(credential.ID, "codex", []*registry.ModelInfo{{ID: "codex"}, {ID: "gpt-5-codex"}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(credential.ID) })
+	router := &codexSearchModelRouter{
+		response: pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetProvider, Target: "codex", TargetModel: "gpt-5-codex"},
+		handled:  true,
+	}
+	server.handlers.SetModelRouterHost(router)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/alpha/search", strings.NewReader(`{"model":"gpt-5-codex","query":"q"}`))
+	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	server.engine.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), "unsupported_request") {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if len(executor.authIDs) != 1 || len(router.requests) != 1 {
+		t.Fatalf("upstream calls = %v, router calls = %d", executor.authIDs, len(router.requests))
+	}
+}

@@ -29,6 +29,9 @@ const (
 	chatMax            = `{"model":"gpt-6-web","reasoning_effort":"max","messages":[{"role":"user","content":"Say hello"}]}`
 	chatXHigh          = `{"model":"gpt-6-web","reasoning_effort":"xhigh","messages":[{"role":"user","content":"Say hello"}]}`
 	geminiMax          = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"max"}}}`
+	geminiDirectMax    = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"max"}}`
+	geminiDirectSnake  = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinking_level":"max","thinkingConfig":{"thinkingLevel":"high"}}}`
+	geminiDirectHigh   = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"high"}}`
 )
 
 func TestValidateReasoningLevels(t *testing.T) {
@@ -54,6 +57,9 @@ func TestValidateReasoningLevels(t *testing.T) {
 		{"chat max", testAlias, formatOpenAI, chatMax, true, "max"},
 		{"chat xhigh", testAlias, formatOpenAI, chatXHigh, false, ""},
 		{"gemini max", testAlias, formatGemini, geminiMax, true, "max"},
+		{"gemini direct max", testAlias, formatGemini, geminiDirectMax, true, "max"},
+		{"gemini direct snake max over nested high", testAlias, formatGemini, geminiDirectSnake, true, "max"},
+		{"gemini direct high", testAlias, formatGemini, geminiDirectHigh, false, ""},
 		{"no level", testAlias, formatResponses, responsesHello, false, ""},
 		{"suffix max overrides a supported body", testAlias + "(max)", formatResponses, responsesHigh, true, "max"},
 		{"supported suffix overrides an unsupported body", testAlias + "(high)", formatResponses, responsesMax, false, ""},
@@ -105,6 +111,18 @@ func TestExecutorRejectsUnsupportedReasoningWithoutUpstream(t *testing.T) {
 		t.Fatal("stream accepted max")
 	} else if code, _ := gwCode(t, err); code != CodeUnsupportedReasoning {
 		t.Fatalf("stream error %s", code)
+	}
+	for _, body := range []string{geminiDirectMax, geminiDirectSnake} {
+		if _, err := h.execute(t, sdktranslator.FormatGemini, body); err == nil {
+			t.Fatal("execute accepted a direct generationConfig level max")
+		} else if code, status := gwCode(t, err); code != CodeUnsupportedReasoning || status != 529 {
+			t.Fatalf("gemini execute error %s/%d", code, status)
+		}
+		if _, err, _ := h.stream(t, sdktranslator.FormatGemini, body); err == nil {
+			t.Fatal("stream accepted a direct generationConfig level max")
+		} else if code, _ := gwCode(t, err); code != CodeUnsupportedReasoning {
+			t.Fatalf("gemini stream error %s", code)
+		}
 	}
 	if h.web.calls() != 0 {
 		t.Fatalf("upstream conversation posts = %d", h.web.calls())
@@ -212,9 +230,20 @@ func TestUnsupportedReasoningLevelNeverLogged(t *testing.T) {
 	h, m := reasoningManager(t)
 	buf := captureProductionLog(t)
 	log.SetLevel(log.DebugLevel)
-	body := `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"` + level + `"}}`
-	for _, stream := range []bool{false, true} {
-		req := cliproxyexecutor.Request{Model: testAlias, Payload: []byte(body), Format: sdktranslator.FormatOpenAIResponse}
+	bodyLevel := `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"` + level + `"}}`
+	// The level comes from the request body, then from the model suffix.
+	runs := []struct {
+		model, body string
+		stream      bool
+	}{
+		{testAlias, bodyLevel, false},
+		{testAlias, bodyLevel, true},
+		{testAlias + "(" + level + ")", responsesHello, false},
+		{testAlias + "(" + level + ")", responsesHello, true},
+	}
+	for _, run := range runs {
+		stream, body := run.stream, run.body
+		req := cliproxyexecutor.Request{Model: run.model, Payload: []byte(body), Format: sdktranslator.FormatOpenAIResponse}
 		opts := cliproxyexecutor.Options{Stream: stream, SourceFormat: sdktranslator.FormatOpenAIResponse, OriginalRequest: []byte(body)}
 		var err error
 		if stream {

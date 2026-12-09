@@ -1078,13 +1078,14 @@ func (p *Processor) finishBufferedToolCall() error {
 		return NewToolProtocolError(p.opts.GatewayStatus, "the retry reply did not call a function")
 	}
 	if p.lostTail {
-		// Unknown content may hold the call: the reply needs the fallback.
+		// Unknown content may hold the call: the reply needs the fallback,
+		// and only the reminder, since the unknown part may be a give-up.
 		p.committed = false
-		return &actionUnresolvedError{reason: "upstream changed a reply message in an unsupported way"}
+		return &actionUnresolvedError{reason: "upstream changed a reply message in an unsupported way", noRewrite: true}
 	}
 	if req.GiveUpCheck() && IsGiveUp(p.heldText()) {
 		p.committed = false
-		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable", giveUp: true}
+		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable", noRewrite: true}
 	}
 	return nil
 }
@@ -1191,16 +1192,17 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, reason)
 	}
 	if d.unresolved {
-		// A give-up reply (§4.5 #6) goes to the reminder even when it also
-		// ran a built-in command: that command is never rewritten.
-		giveUp := p.opts.Request.GiveUpCheck() && IsGiveUp(stripActionHeaders(knownActionText(texts), p.opts.Request.Terminal))
-		return nil, outcome, &actionUnresolvedError{reason: d.reason, giveUp: giveUp}
+		// A give-up reply (§4.5 #6) or one with unknown content goes to the
+		// reminder even when it also ran a built-in command: that command is
+		// never rewritten.
+		noRewrite := d.lost || (p.opts.Request.GiveUpCheck() && IsGiveUp(stripActionHeaders(knownActionText(texts), p.opts.Request.Terminal)))
+		return nil, outcome, &actionUnresolvedError{reason: d.reason, noRewrite: noRewrite}
 	}
 	// Protocol headers never reach the client as text (§4.5 (c)).
 	d.text = stripActionHeaders(d.text, p.opts.Request.Terminal)
 	if p.opts.Request.GiveUpCheck() && IsGiveUp(d.text) {
 		// A give-up is a reply without a valid action (§4.5 #6).
-		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable", giveUp: true}
+		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable", noRewrite: true}
 	}
 	if d.textMsg >= 0 {
 		p.curID, p.curSlug = texts[d.textMsg].id, texts[d.textMsg].slug

@@ -315,3 +315,24 @@ func TestWebTextSendBudgetSharedAcrossAccounts(t *testing.T) {
 		}
 	})
 }
+
+// The logged model keeps the base model and a plain short suffix only; any
+// other suffix is "other" and the base is restricted and capped.
+func TestWebTextLogModel(t *testing.T) {
+	long := strings.Repeat("a", 200)
+	cases := map[string]string{
+		"gpt-6-web":                 "gpt-6-web",
+		"gpt-6-web(high)":           "gpt-6-web(high)",
+		"gpt-6-web(8192)":           "gpt-6-web(8192)",
+		"gpt-6-web(PRIVATE_MARKER)": "gpt-6-web(other)",
+		"gpt-6-web(x y)":            "gpt-6-web(other)",
+		"gpt-6-web(" + long + ")":   "gpt-6-web(other)",
+		"gpt\n6(high)":              "gpt_6(high)",
+		long:                        long[:webTextLogModelMax],
+	}
+	for in, want := range cases {
+		if got := webTextLogModel(in); got != want {
+			t.Errorf("webTextLogModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

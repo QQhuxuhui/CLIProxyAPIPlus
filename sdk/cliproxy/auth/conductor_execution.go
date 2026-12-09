@@ -2171,6 +2171,10 @@ func debugLogAuthSelection(entry *log.Entry, auth *Auth, provider string, model 
 	if entry == nil || auth == nil {
 		return
 	}
+	if IsCodexWebTextModel(model) {
+		// A web text model suffix is client text: never logged verbatim.
+		model = webTextLogModel(model)
+	}
 	accountType, accountInfo := auth.AccountInfo()
 	proxyInfo := auth.ProxyInfo()
 	suffix := ""
