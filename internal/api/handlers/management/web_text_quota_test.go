@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -166,7 +165,7 @@ func readWebTextQuotaAccounts(t *testing.T, authDir string) string {
 	return string(data)
 }
 
-func TestWebTextQuotaAuthDirSwitch(t *testing.T) {
+func TestWebTextQuotaAuthDirChangeStopsService(t *testing.T) {
 	coreauth.ClearWebTextCapsForTest()
 	t.Cleanup(func() {
 		webtext.SetQuotaHook(nil)
@@ -175,55 +174,78 @@ func TestWebTextQuotaAuthDirSwitch(t *testing.T) {
 	})
 	until := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
 	dirA := writeWebTextQuotaDir(t, 4, "acct-a", until)
-	dirB := writeWebTextQuotaDir(t, 7, "acct-b", until)
+	dirB := t.TempDir()
 	h := &Handler{cfg: &config.Config{AuthDir: dirA}, authManager: coreauth.NewManager(nil, nil, nil)}
 	h.StartWebTextQuota(context.Background())
+	service := h.webTextQuotaService()
+	if service == nil {
+		t.Fatal("service not started")
+	}
+	if recorder, _ := webTextQuotaRequest(t, h.GetWebTextQuota, http.MethodGet, "/v0/management/web-text/quota", ""); recorder.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", recorder.Code)
+	}
+	auth := &coreauth.Auth{ID: "a1", Provider: "codex", Metadata: map[string]any{"account_id": "acct-a"}}
+	now := time.Now()
+	committed, errReserve := service.Reserve(auth, now)
+	if errReserve != nil {
+		t.Fatal(errReserve)
+	}
+	committed.Commit(now)
+	late, errReserve := service.Reserve(auth, now)
+	if errReserve != nil {
+		t.Fatal(errReserve)
+	}
 
-	concurrency := func() float64 {
+	h.SetConfig(&config.Config{AuthDir: dirB})
+	if h.webTextQuotaService() != nil {
+		t.Fatal("service still running after auth-dir change")
+	}
+	unavailable := func(stage string) {
 		t.Helper()
-		recorder, body := webTextQuotaRequest(t, h.GetWebTextQuota, http.MethodGet, "/v0/management/web-text/quota", "")
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("GET status = %d", recorder.Code)
+		for _, item := range []struct {
+			handle gin.HandlerFunc
+			method string
+		}{{h.GetWebTextQuota, http.MethodGet}, {h.PutWebTextQuotaSettings, http.MethodPut}, {h.PostWebTextQuotaScan, http.MethodPost}} {
+			recorder, body := webTextQuotaRequest(t, item.handle, item.method, "/v0/management/web-text/quota", `{}`)
+			if recorder.Code != http.StatusServiceUnavailable || body["error"] != "web text quota is unavailable: auth-dir changed, restart to reload" {
+				t.Fatalf("%s %s: status = %d body = %v", stage, item.method, recorder.Code, body)
+			}
 		}
-		summary, _ := body["summary"].(map[string]any)
-		settings, _ := summary["settings"].(map[string]any)
-		return settings["scan_concurrency"].(float64)
 	}
-	if got := concurrency(); got != 4 {
-		t.Fatalf("A concurrency = %v", got)
+	unavailable("after change")
+	if _, errReserve = service.Reserve(auth, now); errReserve != nil {
+		t.Fatalf("stopped service reserve: %v", errReserve)
 	}
-	first := h.webTextQuotaService()
+	// A ticket issued before the stop settles into its own (old) dir only.
+	late.Commit(time.Now())
 
-	h.SetConfig(&config.Config{AuthDir: dirB})
-	if h.webTextQuotaService() == first {
-		t.Fatal("service not replaced")
+	if _, err := os.Stat(filepath.Join(dirB, webtextquota.DirName)); !os.IsNotExist(err) {
+		t.Fatalf("B state dir touched: %v", err)
 	}
-	if got := concurrency(); got != 7 {
-		t.Fatalf("B concurrency = %v", got)
+	var state struct {
+		Accounts []struct {
+			Key   string `json:"key"`
+			Count int    `json:"count"`
+		} `json:"accounts"`
 	}
-	if c, ok := coreauth.WebTextCapFor("acct-b"); !ok || !c.Until.Equal(until) {
-		t.Fatalf("B cap not restored: %+v", c)
+	if err := json.Unmarshal([]byte(readWebTextQuotaAccounts(t, dirA)), &state); err != nil {
+		t.Fatal(err)
 	}
-	h.SetConfig(&config.Config{AuthDir: dirB})
-	second := h.webTextQuotaService()
+	if len(state.Accounts) != 1 || state.Accounts[0].Key != "acct-a" || state.Accounts[0].Count != 2 {
+		t.Fatalf("A accounts = %+v", state.Accounts)
+	}
 
 	h.SetConfig(&config.Config{AuthDir: dirA})
-	if h.webTextQuotaService() == second {
-		t.Fatal("service not replaced on switch back")
+	if h.webTextQuotaService() != nil {
+		t.Fatal("service restarted on switch back")
 	}
-	if got := concurrency(); got != 4 {
-		t.Fatalf("A concurrency after switch back = %v", got)
+	unavailable("after switch back")
+	h.StartWebTextQuota(context.Background())
+	if h.webTextQuotaService() != nil {
+		t.Fatal("service restarted by StartWebTextQuota")
 	}
 	h.StopWebTextQuota(context.Background())
-	h.SetConfig(&config.Config{AuthDir: dirB})
-	if got := concurrency(); got != 4 {
-		t.Fatalf("switched after stop: concurrency = %v", got)
-	}
-
-	if b := readWebTextQuotaAccounts(t, dirB); strings.Contains(b, "acct-a") || !strings.Contains(b, "acct-b") {
-		t.Fatalf("B accounts = %s", b)
-	}
-	if a := readWebTextQuotaAccounts(t, dirA); strings.Contains(a, "acct-b") || !strings.Contains(a, "acct-a") {
-		t.Fatalf("A accounts = %s", a)
+	if _, err := os.Stat(filepath.Join(dirB, webtextquota.DirName)); !os.IsNotExist(err) {
+		t.Fatalf("B state dir touched after stop: %v", err)
 	}
 }

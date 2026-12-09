@@ -59,10 +59,14 @@ func (s *Service) Reserve(auth *coreauth.Auth, now time.Time) (webtext.Ticket, e
 		s.dirty = true
 	}
 	if !account.WindowStart.IsZero() && account.Count >= limit {
-		// The budget may have been lowered by a reload (D25).
+		// The budget may have been lowered by a reload (D25). While an init
+		// clear is pending the window may be stale; applyInit re-checks.
 		until := account.windowEnd()
+		pending := s.clearPending[key] > 0
 		s.mu.Unlock()
-		s.applyLocal(s.currentManager(), key, until, now)
+		if !pending {
+			s.applyLocal(s.currentManager(), key, until, now)
+		}
 		return nil, webtext.ErrReservationFull
 	}
 	if account.Count+account.Reserved >= limit {
@@ -87,7 +91,9 @@ func (s *Service) commit(key string, reserved bool, now time.Time) {
 		if limit > 0 {
 			account.expireWindow(now)
 			account.addCommit(now, limit)
-			if account.Count >= limit {
+			// While an init clear is pending the window may be the stale one
+			// the clear is about to drop; applyInit re-checks afterwards.
+			if account.Count >= limit && s.clearPending[key] == 0 {
 				capUntil = account.windowEnd()
 			}
 		}
@@ -264,22 +270,39 @@ func (s *Service) applyInit(manager Manager, key string, info webimage.InitInfo,
 		}
 		update.Until = info.SendResetsAfter
 	}
-	if _, accepted := manager.ApplyCodexWebTextCap(context.Background(), key, update); !accepted {
-		return
-	}
 	if info.SendBlocked {
-		s.alignWindow(key, info.SendResetsAfter, now)
+		if _, accepted := manager.ApplyCodexWebTextCap(context.Background(), key, update); accepted {
+			s.alignWindow(key, info.SendResetsAfter, now)
+		}
 		return
 	}
+	// A clear lifts the cap before the stale window is reset. Mark it pending
+	// so a commit landing in between counts but does not cap the account from
+	// the old window; the D25 check runs once the window is consistent.
+	s.mu.Lock()
+	s.clearPending[key]++
+	s.mu.Unlock()
+	_, accepted := manager.ApplyCodexWebTextCap(context.Background(), key, update)
+	limit := s.effectiveCap()
+	var capUntil time.Time
 	s.mu.Lock()
 	account := s.accounts[key]
-	if account != nil {
+	if accepted && account != nil {
 		account.clearWindowBefore(now)
 		s.dirty = true
 	}
+	if s.clearPending[key]--; s.clearPending[key] <= 0 {
+		delete(s.clearPending, key)
+	}
+	if account != nil && limit > 0 && !account.WindowStart.IsZero() && account.Count >= limit {
+		capUntil = account.windowEnd()
+	}
 	s.mu.Unlock()
-	if account != nil {
+	if accepted && account != nil {
 		s.saveAccounts()
+	}
+	if !capUntil.IsZero() {
+		s.applyLocal(manager, key, capUntil, s.now())
 	}
 }
 

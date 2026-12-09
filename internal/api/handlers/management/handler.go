@@ -66,10 +66,12 @@ type Handler struct {
 	pluginReleases          pluginReleaseCache
 	codexQuota              *codexquota.Service
 	webTextQuota            *webtextquota.Service
-	// webTextQuotaLife serializes start, auth-dir switch and stop of the web
-	// text quota service; the fields below it are guarded by it.
+	// webTextQuotaUnavailableReason is the 503 message once the service was
+	// stopped by an auth-dir change; guarded by mu like webTextQuota.
+	webTextQuotaUnavailableReason string
+	// webTextQuotaLife serializes start, stop on auth-dir change and stop of
+	// the web text quota service; the fields below it are guarded by it.
 	webTextQuotaLife    sync.Mutex
-	webTextQuotaCtx     context.Context
 	webTextQuotaDir     string
 	webTextQuotaStopped bool
 	// webTextMessagesPerHour mirrors web-text.messages-per-hour for the

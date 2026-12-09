@@ -1052,3 +1052,103 @@ func TestLoadsWindowWithoutCommitTimes(t *testing.T) {
 		t.Fatalf("after clear = %+v", got)
 	}
 }
+
+// TestInitClearPendingIgnoresStaleWindow: a commit that fills the old window
+// while an accepted init clear is between lifting the cap and resetting the
+// window counts, but must not cap the account from that stale window.
+func TestInitClearPendingIgnoresStaleWindow(t *testing.T) {
+	e := newEnv(t, newFakeManager(cred("a1", "acct")))
+	auth := authFor("a1", "acct")
+	e.send(auth, 74)
+	e.clk.Advance(time.Minute)
+	e.probe.fn = func(string) (ProbeResult, error) {
+		r := initReply("acct", "fp-a1", `{"blocked_features":[]}`)
+		return r.result, r.err
+	}
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	coreauth.SetWebTextCapObserver(func(key string, c coreauth.WebTextCap) {
+		e.s.onCapChanged(key, c)
+		if c.Until.IsZero() {
+			close(reached)
+			<-release
+		}
+	})
+	e.s.OnHourlyCap("acct", e.clk.Now())
+	<-reached
+	e.clk.Advance(time.Second)
+	commitAt := e.clk.Now()
+	ticket, err := e.s.Reserve(auth, commitAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Commit(commitAt)
+	if got := e.account("acct"); got.Count != 75 {
+		t.Fatalf("pending commit not counted: %+v", got)
+	}
+	close(release)
+	e.s.wg.Wait()
+
+	if got := e.account("acct"); got.Count != 1 || !got.WindowStart.Equal(commitAt) {
+		t.Fatalf("account = %+v", got)
+	}
+	if c := capOf("acct"); c.Until.After(e.clk.Now()) {
+		t.Fatalf("stale window capped the account: %+v", c)
+	}
+	next, err := e.s.Reserve(auth, e.clk.Now())
+	if err != nil {
+		t.Fatalf("next reserve: %v", err)
+	}
+	next.Release()
+}
+
+// gatedInitManager blocks init cap updates until release and rejects them.
+type gatedInitManager struct {
+	*fakeManager
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedInitManager) ApplyCodexWebTextCap(ctx context.Context, key string, u coreauth.WebTextCapUpdate) (coreauth.WebTextCap, bool) {
+	if u.Source == coreauth.WebTextCapSourceInit {
+		close(g.reached)
+		<-g.release
+		return coreauth.WebTextCap{}, false
+	}
+	return g.fakeManager.ApplyCodexWebTextCap(ctx, key, u)
+}
+
+// TestInitClearRejectedStillCapsFullWindow: when the pending clear is
+// rejected, the window stays and a full one is capped once the marker clears.
+func TestInitClearRejectedStillCapsFullWindow(t *testing.T) {
+	e := newEnv(t, newFakeManager(cred("a1", "acct")))
+	auth := authFor("a1", "acct")
+	e.send(auth, 74)
+	windowEnd := e.account("acct").WindowStart.Add(window)
+	e.clk.Advance(time.Minute)
+	gated := &gatedInitManager{fakeManager: e.mgr, reached: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.s.applyInit(gated, "acct", webimage.InitInfo{}, coreauth.WebTextCapVersion("acct"), e.clk.Now())
+	}()
+	<-gated.reached
+	e.clk.Advance(time.Second)
+	ticket, err := e.s.Reserve(auth, e.clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Commit(e.clk.Now())
+	if c := capOf("acct"); c.Until.After(e.clk.Now()) {
+		t.Fatalf("capped while the clear was pending: %+v", c)
+	}
+	close(gated.release)
+	<-done
+
+	if got := e.account("acct"); got.Count != 75 {
+		t.Fatalf("account = %+v", got)
+	}
+	if c := capOf("acct"); !c.Until.Equal(windowEnd) || c.Source != coreauth.WebTextCapSourceLocal {
+		t.Fatalf("cap = %+v, want local until %v", c, windowEnd)
+	}
+}

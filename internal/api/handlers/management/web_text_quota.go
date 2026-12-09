@@ -22,11 +22,15 @@ import (
 
 const webTextQuotaUnavailable = "web text quota is unavailable"
 
+// webTextQuotaDirChanged is reported after the auth dir changed at runtime:
+// the service was stopped and only a restart loads the new dir.
+const webTextQuotaDirChanged = "web text quota is unavailable: auth-dir changed, restart to reload"
+
 var _ webtextquota.Manager = (*coreauth.Manager)(nil)
 
-// webTextQuotaSwitchTimeout bounds the shutdown of the old service when the
-// auth dir changes; on expiry its in-flight probes are aborted.
-const webTextQuotaSwitchTimeout = 10 * time.Second
+// webTextQuotaStopTimeout bounds the shutdown of the service when the auth
+// dir changes; on expiry its in-flight probes are aborted.
+const webTextQuotaStopTimeout = 10 * time.Second
 
 // StartWebTextQuota launches the web text quota service. It runs until
 // StopWebTextQuota, which the server calls after HTTP requests drained (D36).
@@ -51,46 +55,43 @@ func (h *Handler) StartWebTextQuota(ctx context.Context) {
 	if h.webTextQuotaStopped || h.webTextQuotaService() != nil {
 		return
 	}
-	h.webTextQuotaCtx = ctx
-	h.startWebTextQuotaLocked(authDir)
-}
-
-// startWebTextQuotaLocked creates and starts the service of authDir; it loads
-// that dir's settings, accounts and caps and registers the hook and observer.
-// The caller holds h.webTextQuotaLife.
-func (h *Handler) startWebTextQuotaLocked(authDir string) {
 	service := webtextquota.New(filepath.Join(authDir, webtextquota.DirName), h.webTextQuotaManager, h.probeWebTextInit, h.webTextQuotaCap)
 	h.mu.Lock()
 	h.webTextQuota = service
 	h.mu.Unlock()
 	h.webTextQuotaDir = authDir
-	service.Start(h.webTextQuotaCtx)
+	service.Start(ctx)
 }
 
-// switchWebTextQuotaDir moves the running service to a changed auth dir: the
-// old service is shut down (persisting its state into the old dir; tickets it
-// issued keep writing there) before the new dir's service starts. Caps the old
-// dir restored stay in the process-wide cap table; they belong to accounts of
-// the old dir and are not persisted into the new one (see syncCapsLocked).
-func (h *Handler) switchWebTextQuotaDir(cfg *config.Config) {
+// stopWebTextQuotaOnDirChange stops the service for good when the resolved
+// auth dir changed at runtime. Shutdown flushes the state into the old dir and
+// unregisters the quota hook and cap observer; the executor then runs without
+// persistence (the cap table keeps working) until a restart starts the
+// service on the new dir. Tickets issued earlier keep writing only to the old
+// dir of the service that issued them.
+func (h *Handler) stopWebTextQuotaOnDirChange(cfg *config.Config) {
 	h.webTextQuotaLife.Lock()
 	defer h.webTextQuotaLife.Unlock()
-	old := h.webTextQuotaService()
-	if old == nil || h.webTextQuotaStopped {
+	service := h.webTextQuotaService()
+	if service == nil || h.webTextQuotaStopped {
 		return
 	}
 	authDir, errResolve := util.ResolveAuthDir(cfg.AuthDir)
 	if errResolve != nil || authDir == "" || authDir == h.webTextQuotaDir {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), webTextQuotaSwitchTimeout)
-	errShutdown := old.Shutdown(ctx)
+	h.webTextQuotaStopped = true
+	h.mu.Lock()
+	h.webTextQuota = nil
+	h.webTextQuotaUnavailableReason = webTextQuotaDirChanged
+	h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), webTextQuotaStopTimeout)
+	errShutdown := service.Shutdown(ctx)
 	cancel()
 	if errShutdown != nil {
-		log.WithError(errShutdown).Warn("web text quota: shutdown for auth directory switch incomplete")
+		log.WithError(errShutdown).Warn("web text quota: shutdown after auth directory change incomplete")
 	}
-	log.Info("web text quota: auth directory changed, state reloaded")
-	h.startWebTextQuotaLocked(authDir)
+	log.Warn("web text quota: auth directory changed, quota tracking stopped until restart")
 }
 
 // StopWebTextQuota shuts the service down synchronously and persists its state.
@@ -108,6 +109,20 @@ func (h *Handler) StopWebTextQuota(ctx context.Context) {
 	if errShutdown := service.Shutdown(ctx); errShutdown != nil {
 		log.WithError(errShutdown).Warn("web text quota: shutdown incomplete")
 	}
+}
+
+// webTextQuotaOrAbort returns the running service or answers 503.
+func (h *Handler) webTextQuotaOrAbort(c *gin.Context) *webtextquota.Service {
+	h.mu.Lock()
+	service, reason := h.webTextQuota, h.webTextQuotaUnavailableReason
+	h.mu.Unlock()
+	if service == nil {
+		if reason == "" {
+			reason = webTextQuotaUnavailable
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": reason})
+	}
+	return service
 }
 
 func (h *Handler) webTextQuotaService() *webtextquota.Service {
@@ -140,7 +155,7 @@ func (h *Handler) webTextQuotaConfigChanged(cfg *config.Config) {
 		return
 	}
 	h.webTextMessagesPerHour.Store(int64(cfg.WebText.EffectiveMessagesPerHour()))
-	h.switchWebTextQuotaDir(cfg)
+	h.stopWebTextQuotaOnDirChange(cfg)
 	if service := h.webTextQuotaService(); service != nil {
 		service.ConfigChanged()
 	}
@@ -178,9 +193,8 @@ func (h *Handler) webTextQuotaAuthManager() *coreauth.Manager {
 
 // GetWebTextQuota returns the pool summary and one page of accounts.
 func (h *Handler) GetWebTextQuota(c *gin.Context) {
-	service := h.webTextQuotaService()
+	service := h.webTextQuotaOrAbort(c)
 	if service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": webTextQuotaUnavailable})
 		return
 	}
 	status := strings.TrimSpace(c.Query("status"))
@@ -203,9 +217,8 @@ func queryInt(c *gin.Context, name string) int {
 
 // PutWebTextQuotaSettings replaces the scan settings and applies them at once.
 func (h *Handler) PutWebTextQuotaSettings(c *gin.Context) {
-	service := h.webTextQuotaService()
+	service := h.webTextQuotaOrAbort(c)
 	if service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": webTextQuotaUnavailable})
 		return
 	}
 	next := service.Settings()
@@ -224,9 +237,8 @@ func (h *Handler) PutWebTextQuotaSettings(c *gin.Context) {
 
 // PostWebTextQuotaScan starts a manual scan.
 func (h *Handler) PostWebTextQuotaScan(c *gin.Context) {
-	service := h.webTextQuotaService()
+	service := h.webTextQuotaOrAbort(c)
 	if service == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": webTextQuotaUnavailable})
 		return
 	}
 	queued, errScan := service.Scan(c.Request.Context())

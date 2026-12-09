@@ -247,7 +247,9 @@ type Service struct {
 	dirty       bool
 	scan        scanState
 	corrections map[string]*correction
-	restored    bool
+	// clearPending counts init clears in progress per account (see applyInit).
+	clearPending map[string]int
+	restored     bool
 	// stopped is set by Shutdown before its final flush. Afterwards late
 	// commits of tickets issued earlier write their state synchronously.
 	stopped bool
@@ -274,20 +276,21 @@ func New(dir string, manager func() Manager, probe ProbeFunc, capFn func() int) 
 	}
 	probeCtx, probeCancel := context.WithCancel(context.Background())
 	s := &Service{
-		dir:         dir,
-		manager:     manager,
-		probe:       probe,
-		cap:         capFn,
-		now:         time.Now,
-		settings:    DefaultSettings(),
-		accounts:    map[string]*Account{},
-		creds:       map[string]*Credential{},
-		history:     newHistory(),
-		corrections: map[string]*correction{},
-		wake:        make(chan struct{}, 1),
-		stopCh:      make(chan struct{}),
-		probeCtx:    probeCtx,
-		probeCancel: probeCancel,
+		dir:          dir,
+		manager:      manager,
+		probe:        probe,
+		cap:          capFn,
+		now:          time.Now,
+		settings:     DefaultSettings(),
+		accounts:     map[string]*Account{},
+		creds:        map[string]*Credential{},
+		history:      newHistory(),
+		corrections:  map[string]*correction{},
+		clearPending: map[string]int{},
+		wake:         make(chan struct{}, 1),
+		stopCh:       make(chan struct{}),
+		probeCtx:     probeCtx,
+		probeCancel:  probeCancel,
 	}
 	if errMkdir := os.MkdirAll(dir, 0o700); errMkdir != nil {
 		log.WithError(errMkdir).Warn("web text quota: create state directory failed")
@@ -524,7 +527,7 @@ func (s *Service) enforceCaps(now time.Time) {
 	s.mu.Lock()
 	for key, account := range s.accounts {
 		account.expireWindow(now)
-		if !account.WindowStart.IsZero() && account.Count >= limit {
+		if !account.WindowStart.IsZero() && account.Count >= limit && s.clearPending[key] == 0 {
 			pending = append(pending, due{key: key, until: account.windowEnd()})
 		}
 	}
@@ -637,21 +640,12 @@ func (s *Service) syncCredentialsLocked(live []coreauth.CodexWebTextCredential, 
 }
 
 // syncCapsLocked mirrors the authoritative cap table into account records so
-// active caps are persisted even when they were set without an observer. The
-// process-wide table may still hold caps of accounts from another auth dir
-// (after an auth-dir switch); a record is only created for an account with a
-// present credential, so those caps never enter this dir's state.
+// active caps are persisted even when they were set without an observer.
 func (s *Service) syncCapsLocked(caps map[string]coreauth.WebTextCap, now time.Time) {
-	present := map[string]struct{}{}
-	for _, cred := range s.creds {
-		if cred.present && cred.AccountKey != "" {
-			present[cred.AccountKey] = struct{}{}
-		}
-	}
 	for key, c := range caps {
 		account := s.accounts[key]
 		if account == nil {
-			if _, ok := present[key]; !ok || !c.Until.After(now) {
+			if !c.Until.After(now) {
 				continue
 			}
 			account = s.accountLocked(key)
