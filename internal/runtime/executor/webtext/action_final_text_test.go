@@ -201,3 +201,16 @@ func oneText(text string) []messageText {
 	texts[0].text.WriteString(text)
 	return texts
 }
+
+// ACTION: an empty message whose content is replaced and then appended to
+// must not write to a copied text builder: the full action is decided.
+func TestActionEmptyMessageReplaceThenAppend(t *testing.T) {
+	lines := append(emptyThenReplacedLines("ACTION: exec_command\n```json\n", "{\"cmd\":\"ls\"}\n```"), actionEndLines...)
+	ops, _, err := runActionLines(t, lines...)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if !hasCall(ops) {
+		t.Fatalf("want the call, got %+v", ops)
+	}
+}

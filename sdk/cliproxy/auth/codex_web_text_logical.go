@@ -60,11 +60,21 @@ func noteWebTextAttempt(ctx context.Context, result Result, auth *Auth) {
 	cliproxyexecutor.NoteWebTextAttempt(ctx, key, webTextAttemptResult(result))
 }
 
-var webTextStatusCodePattern = regexp.MustCompile(`status \d+ \(([A-Za-z0-9_.-]+)\)`)
-
-// webTextRejectedCodePattern matches the business code of a web credential
-// rejection ("web image credential was rejected (token_revoked)").
-var webTextRejectedCodePattern = regexp.MustCompile(`credential was rejected \(([a-z0-9_]{1,64})\)`)
+// The text formats below are matched only at the start of the message, after
+// a prefix of plain lowercase words, so client-controlled text quoted later in
+// a message (for example a rejected parameter value) cannot supply a code.
+var (
+	// webTextStatusCodePattern matches a transport error that carries the
+	// upstream business code ("web conversation bootstrap returned status 401
+	// (token_revoked): ...").
+	webTextStatusCodePattern = regexp.MustCompile(`^(?:[a-z_]+ ){1,8}status \d{3} \(([A-Za-z0-9_.-]{1,64})\)`)
+	// webTextRejectedCodePattern matches the business code of a web credential
+	// rejection ("web image credential was rejected (token_revoked)").
+	webTextRejectedCodePattern = regexp.MustCompile(`^(?:[a-z_]+ ){0,4}credential was rejected \(([a-z0-9_]{1,64})\)`)
+	// webTextStatusBodyPattern matches a transport error followed by the
+	// upstream JSON body ("... returned status 401: {...}").
+	webTextStatusBodyPattern = regexp.MustCompile(`^(?:[a-z_]+ ){1,8}status \d{3}(?: \([A-Za-z0-9_.-]{1,64}\))?: (\{.*)$`)
+)
 
 // webTextAttemptResult renders a result as "ok" or "<status> <code>".
 func webTextAttemptResult(result Result) string {
@@ -92,19 +102,34 @@ func webTextAttemptResult(result Result) string {
 }
 
 // webTextErrorCode extracts the upstream or web-text error code of message.
+// A structured body wins: a message that is a JSON error body (the web-text
+// GatewayError and public error bodies) yields its own code. Otherwise only
+// the known transport formats are read, anchored at the message start.
 func webTextErrorCode(message string) string {
+	message = strings.TrimSpace(message)
+	if strings.HasPrefix(message, "{") {
+		return webTextJSONErrorCode(message)
+	}
 	if m := webTextStatusCodePattern.FindStringSubmatch(message); len(m) == 2 {
 		return m[1]
 	}
 	if m := webTextRejectedCodePattern.FindStringSubmatch(message); len(m) == 2 {
 		return m[1]
 	}
-	if i := strings.IndexByte(message, '{'); i >= 0 {
-		body := message[i:]
-		for _, path := range []string{"error.code", "detail.code", "code"} {
-			if code := strings.TrimSpace(gjson.Get(body, path).String()); code != "" {
-				return code
-			}
+	if m := webTextStatusBodyPattern.FindStringSubmatch(message); len(m) == 2 {
+		return webTextJSONErrorCode(m[1])
+	}
+	return ""
+}
+
+// webTextJSONErrorCode returns the code of a JSON error body.
+func webTextJSONErrorCode(body string) string {
+	if !gjson.Valid(body) {
+		return ""
+	}
+	for _, path := range []string{"error.code", "detail.code", "code"} {
+		if code := strings.TrimSpace(gjson.Get(body, path).String()); code != "" {
+			return code
 		}
 	}
 	return ""

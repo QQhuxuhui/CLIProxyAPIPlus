@@ -183,7 +183,7 @@ type messageRef struct {
 type messageText struct {
 	id   string
 	slug string
-	text strings.Builder
+	text textBuf
 	// lost is set when upstream changed the message content in a way that
 	// left it unknown (perMessage mode only).
 	lost bool
@@ -445,6 +445,34 @@ func (p *Processor) setFinalText(ev Event) {
 	p.texts = append(p.texts, mt)
 }
 
+// textBuf is a message text buffer that stays valid when the messageText
+// holding it is copied (append growth, slice rebuilds, value appends): the
+// builder lives behind a pointer, so no strings.Builder is ever copied by
+// value after it was written. The zero value is an empty buffer.
+type textBuf struct {
+	b *strings.Builder
+}
+
+func (t *textBuf) WriteString(s string) {
+	if t.b == nil {
+		t.b = new(strings.Builder)
+	}
+	t.b.WriteString(s)
+}
+
+func (t *textBuf) String() string {
+	if t.b == nil {
+		return ""
+	}
+	return t.b.String()
+}
+
+func (t *textBuf) Reset() {
+	if t.b != nil {
+		t.b.Reset()
+	}
+}
+
 // reopenMessage handles a full snapshot of a visible message that was
 // already registered (ACTION mode): the decoder reports it as a new message
 // when another message came in between, and its following text is the
@@ -500,15 +528,9 @@ func (p *Processor) applyEarlierText(ev Event) {
 		}
 		i = p.insertText(ev.MsgID)
 	}
-	// The entry may have been moved by an earlier slice change, so the
-	// builder is reset before it is written (a moved non-zero builder must
-	// not be written to).
-	prev := ""
-	if ev.Kind != EventReplaceText {
-		prev = p.texts[i].text.String()
+	if ev.Kind == EventReplaceText {
+		p.texts[i].text.Reset()
 	}
-	p.texts[i].text.Reset()
-	p.texts[i].text.WriteString(prev)
 	p.texts[i].text.WriteString(ev.Text)
 }
 
@@ -535,19 +557,9 @@ func (p *Processor) insertText(id string) int {
 			}
 		}
 	}
-	// Rebuild the entries in a new slice: builders are written in place
-	// rather than copied, since a copied non-zero builder must not grow.
-	old := p.texts
-	p.texts = make([]messageText, len(old)+1)
-	for j := range old {
-		k := j
-		if j >= at {
-			k = j + 1
-		}
-		p.texts[k].id, p.texts[k].slug, p.texts[k].lost = old[j].id, old[j].slug, old[j].lost
-		p.texts[k].text.WriteString(old[j].text.String())
-	}
-	p.texts[at].id, p.texts[at].slug = id, slug
+	p.texts = append(p.texts, messageText{})
+	copy(p.texts[at+1:], p.texts[at:])
+	p.texts[at] = messageText{id: id, slug: slug}
 	return at
 }
 

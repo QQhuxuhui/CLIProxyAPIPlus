@@ -78,3 +78,29 @@ func TestBufferedToolCallUnknownContentFallsBack(t *testing.T) {
 		}
 	}
 }
+
+// emptyThenReplacedLines is an upstream reply that creates an empty assistant
+// message, replaces its whole content with the first text, then appends the
+// rest to the visible part.
+func emptyThenReplacedLines(first, rest string) []string {
+	return []string{
+		assistantMsg("m1", "", "gpt-6-t-mini"),
+		jsonLine(map[string]any{"p": "/message/content", "o": "replace", "v": map[string]any{"content_type": "text", "parts": []any{first}}}),
+		appendLine(rest),
+	}
+}
+
+// An empty message whose content is replaced and then appended to must not
+// write to a copied text builder: the full call is delivered.
+func TestBufferedToolCallEmptyMessageReplaceThenAppend(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		out, err, h := runToolCallHistory(t, stream,
+			emptyThenReplacedLines(`<tool_call>{"name":"bash",`, `"arguments":{"command":"ls -la"}}</tool_call>`)...)
+		if err != nil {
+			t.Fatalf("stream=%v: %v", stream, err)
+		}
+		if !strings.Contains(out, "ls -la") || !strings.Contains(out, "tool_calls") || h.web.calls() != 1 {
+			t.Fatalf("stream=%v: posts %d, want the call:\n%s", stream, h.web.calls(), out)
+		}
+	}
+}
