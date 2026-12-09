@@ -13,7 +13,10 @@ import (
 
 // Public error codes of the web text line.
 const (
-	CodeContextLength      = "context_length_exceeded"
+	// CodeContextLength is deliberately not "context_length_exceeded" and its
+	// message avoids "context window" wording: downstream gateways treat those as
+	// request errors and would not fail over to a channel with a larger window.
+	CodeContextLength      = "input_too_long"
 	CodeUnsupportedInput   = "unsupported_input"
 	CodeUnsupportedRequest = "unsupported_request"
 	CodeModelUnavailable   = "model_unavailable"
@@ -25,7 +28,7 @@ const (
 const DefaultStatus = 529
 
 var publicMessages = map[string]string{
-	CodeContextLength:      "the request exceeds the model's context window",
+	CodeContextLength:      "the input is too long for this model",
 	CodeUnsupportedInput:   "this model does not support image, file or audio inputs",
 	CodeUnsupportedRequest: "this request is not supported by the selected model",
 	CodeModelUnavailable:   "the model is temporarily unavailable, please retry",

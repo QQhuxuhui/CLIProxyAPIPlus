@@ -64,3 +64,18 @@ func TestMapIsIdempotentAndRetryAfterOnlyForRateLimited(t *testing.T) {
 		t.Fatal("only rate-limited errors carry Retry-After")
 	}
 }
+
+// Downstream gateways (sub2api) treat context-window errors as request errors
+// and do not fail over; the public input-too-long error must not look like one.
+func TestInputTooLongAvoidsContextWindowWording(t *testing.T) {
+	got := Map(classified{code: CodeContextLength}, 529, nil)
+	if got.Code != "input_too_long" || got.StatusCode() != 529 {
+		t.Fatalf("mapped to %+v", got)
+	}
+	body := strings.ToLower(got.Error())
+	for _, phrase := range []string{"context_length_exceeded", "context_too_large", "context window", "context length", "maximum context", "token limit"} {
+		if strings.Contains(body, phrase) {
+			t.Fatalf("public error %s contains %q", body, phrase)
+		}
+	}
+}
