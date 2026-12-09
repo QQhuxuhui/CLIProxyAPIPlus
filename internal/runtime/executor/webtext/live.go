@@ -2,7 +2,12 @@ package webtext
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +15,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
@@ -81,8 +87,17 @@ func liveSettle(ctx context.Context, summary cliproxyexecutor.WebTextLogicalSumm
 	logLogicalRequest(ctx, summary)
 }
 
-// logLogicalRequest writes one line per web-text logical request.
+// logLogicalRequest writes one line per web-text logical request. The
+// production LogFormatter only prints known fields, so the summary is
+// rendered into the message itself. It never carries raw error text or
+// bodies: only internal error codes and statuses, and account keys as short
+// hashes.
 func logLogicalRequest(ctx context.Context, s cliproxyexecutor.WebTextLogicalSummary) {
+	log.WithField("request_id", logging.GetRequestID(ctx)).Info(logicalRequestLine(ctx, s))
+}
+
+// logicalRequestLine renders the sanitized summary of a logical request.
+func logicalRequestLine(ctx context.Context, s cliproxyexecutor.WebTextLogicalSummary) string {
 	outcome := "ok"
 	switch {
 	case s.Canceled:
@@ -92,34 +107,92 @@ func logLogicalRequest(ctx context.Context, s cliproxyexecutor.WebTextLogicalSum
 	}
 	attempts := make([]string, 0, len(s.Attempts))
 	for _, a := range s.Attempts {
-		attempts = append(attempts, fmt.Sprintf("%s/%s/%s", a.AccountKey, a.Stage, a.Result))
+		attempts = append(attempts, fmt.Sprintf("acct#%s/%s/%s", logAccountHash(a.AccountKey), logToken(a.Stage), logAttemptCode(a.Result)))
 	}
-	stop := s.StopReason
-	if stop == "" {
-		stop = "-"
+	stop := logToken(s.StopReason)
+	line := fmt.Sprintf("web text logical request id=%s model=%s outcome=%s sends=%d fallback=%t stop=%s attempts=[%s] dur=%s",
+		logToken(logging.GetRequestID(ctx)), logToken(s.Model), outcome, s.Sends, s.Fallback, stop, strings.Join(attempts, ","), s.Duration.Round(time.Millisecond))
+	if s.Failed {
+		line += " error=" + logErrorClass(s.Err)
 	}
-	fields := log.Fields{
-		"request_id": logging.GetRequestID(ctx),
-		"model":      s.Model,
-		"outcome":    outcome,
-		"attempts":   "[" + strings.Join(attempts, " ") + "]",
-		"sends":      s.Sends,
-		"fallback":   s.Fallback,
-		"stop":       stop,
-		"duration":   s.Duration.Round(time.Millisecond).String(),
-	}
-	if s.Failed && s.Err != nil {
-		fields["error"] = truncateLogError(s.Err.Error())
-	}
-	log.WithFields(fields).Info("web text logical request")
+	return line
 }
 
-func truncateLogError(msg string) string {
-	const limit = 300
-	if len(msg) > limit {
-		return msg[:limit] + "..."
+// logCodePattern accepts internal and upstream machine codes only; anything
+// else (free text, bodies, credentials) is replaced.
+var logCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$`)
+
+// logToken returns s when it is a plain code, "-" when empty, else "other".
+func logToken(s string) string {
+	s = strings.TrimSpace(s)
+	switch {
+	case s == "":
+		return "-"
+	case logCodePattern.MatchString(s):
+		return s
+	default:
+		return "other"
 	}
-	return msg
+}
+
+// logAttemptCode renders an attempt result ("ok", "<status> <code>") as
+// "ok" or "<status>:<code>" with every part sanitized.
+func logAttemptCode(result string) string {
+	parts := strings.Fields(result)
+	if len(parts) == 0 {
+		return "-"
+	}
+	for i := range parts {
+		parts[i] = logToken(parts[i])
+	}
+	return strings.Join(parts, ":")
+}
+
+// logAccountHash returns a short stable hash of an account key.
+func logAccountHash(key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "-"
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:4])
+}
+
+// logErrorClass returns the internal code/class of the final error and its
+// status, never its text.
+func logErrorClass(err error) string {
+	if err == nil {
+		return "-"
+	}
+	code := "error"
+	var gateway *GatewayError
+	var upstream *UpstreamFailure
+	var capErr *HourlyCapError
+	var busy *AccountBusyError
+	var unresolved *actionUnresolvedError
+	switch {
+	case errors.As(err, &gateway):
+		code = logToken(gateway.Code)
+	case errors.As(err, &upstream):
+		code = CodeUpstreamStreamFailed
+		if upstream.Code != "" {
+			code = logToken(upstream.Code)
+		}
+	case errors.As(err, &capErr):
+		code = "hourly_cap"
+		if capErr.Source == cliproxyauth.WebTextCapSourceStreamLimit {
+			code = UsageLimitCode
+		}
+	case errors.As(err, &busy):
+		code = "account_busy"
+	case errors.As(err, &unresolved):
+		code = "action_unresolved"
+	}
+	var status interface{ StatusCode() int }
+	if errors.As(err, &status) && status.StatusCode() > 0 {
+		return strconv.Itoa(status.StatusCode()) + ":" + code
+	}
+	return code
 }
 
 // LiveSeriesPoint is one minute of the live series.

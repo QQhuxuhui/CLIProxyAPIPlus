@@ -62,6 +62,10 @@ func noteWebTextAttempt(ctx context.Context, result Result, auth *Auth) {
 
 var webTextStatusCodePattern = regexp.MustCompile(`status \d+ \(([A-Za-z0-9_.-]+)\)`)
 
+// webTextRejectedCodePattern matches the business code of a web credential
+// rejection ("web image credential was rejected (token_revoked)").
+var webTextRejectedCodePattern = regexp.MustCompile(`credential was rejected \(([a-z0-9_]{1,64})\)`)
+
 // webTextAttemptResult renders a result as "ok" or "<status> <code>".
 func webTextAttemptResult(result Result) string {
 	if result.Success {
@@ -90,6 +94,9 @@ func webTextAttemptResult(result Result) string {
 // webTextErrorCode extracts the upstream or web-text error code of message.
 func webTextErrorCode(message string) string {
 	if m := webTextStatusCodePattern.FindStringSubmatch(message); len(m) == 2 {
+		return m[1]
+	}
+	if m := webTextRejectedCodePattern.FindStringSubmatch(message); len(m) == 2 {
 		return m[1]
 	}
 	if i := strings.IndexByte(message, '{'); i >= 0 {

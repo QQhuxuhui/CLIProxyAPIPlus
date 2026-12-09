@@ -103,7 +103,18 @@ type Processor struct {
 	forced bool
 	// action is set for ProtocolAction requests: nothing is released before
 	// Finish, which decides the result from the complete reply.
-	action   bool
+	action bool
+	// perMessage is set for the buffered tool modes (ACTION, and <tool_call>
+	// with history calls): each visible message is tracked with its final
+	// content, and the reply is decided on those texts at Finish.
+	perMessage bool
+	// recordOnly holds the output pipeline: text is only recorded in texts.
+	// ACTION keeps it until Finish decides; buffered <tool_call> replays the
+	// final texts through the pipeline at Finish.
+	recordOnly bool
+	// lostTail is set when the Finish replay stopped at a message whose
+	// content is unknown (buffered <tool_call>).
+	lostTail bool
 	maxStop  int
 	seg      toolSegmenter
 	ui       uiCleaner
@@ -121,8 +132,8 @@ type Processor struct {
 	// texts is the raw text of each visible (non-echo) message, kept to
 	// rebuild the output when upstream replaces a message before delivery.
 	texts []messageText
-	// order holds the visible (non-echo) messages in creation order (ACTION
-	// mode), so text of an earlier message is kept in its place.
+	// order holds the visible (non-echo) messages in creation order
+	// (perMessage mode), so text of an earlier message is kept in its place.
 	order []messageRef
 
 	// current upstream message
@@ -174,7 +185,7 @@ type messageText struct {
 	slug string
 	text strings.Builder
 	// lost is set when upstream changed the message content in a way that
-	// left it unknown (ACTION mode only).
+	// left it unknown (perMessage mode only).
 	lost bool
 }
 
@@ -196,6 +207,8 @@ func NewProcessor(opts ProcessorOptions) *Processor {
 	if p.tools.Active() {
 		p.forced = p.tools.Mode.Forced()
 		p.action = opts.Request.Protocol == ProtocolAction
+		p.perMessage = opts.Request.BufferedTools()
+		p.recordOnly = p.perMessage
 	}
 	return p
 }
@@ -245,7 +258,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 	}
 	switch ev.Kind {
 	case EventNewAssistantMessage:
-		if p.action && p.reopenMessage(ev) {
+		if p.perMessage && p.reopenMessage(ev) {
 			break
 		}
 		p.curID = ev.MsgID
@@ -256,11 +269,11 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		_, p.curEcho = p.historyIDs()[ev.MsgID]
 		if p.curEcho {
 			p.counters.EchoMessagesDropped++
-		} else if p.action {
+		} else if p.perMessage {
 			p.order = append(p.order, messageRef{id: ev.MsgID, slug: ev.Slug})
 		}
 	case EventTextDelta:
-		if p.action && ev.MsgID != p.curID {
+		if p.perMessage && ev.MsgID != p.curID {
 			p.applyEarlierText(ev)
 			break
 		}
@@ -280,7 +293,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		p.observeEcho(ev.Text)
 		p.feed(text)
 	case EventReplaceText:
-		if p.action && ev.MsgID != p.curID {
+		if p.perMessage && ev.MsgID != p.curID {
 			p.applyEarlierText(ev)
 			break
 		}
@@ -294,7 +307,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		}
 		p.updateSlug(ev.Slug)
 	case EventFinalText:
-		if p.action {
+		if p.perMessage {
 			p.setFinalText(ev)
 		}
 	case EventBuiltinToolCall:
@@ -335,6 +348,25 @@ func (p *Processor) replaceCurrent(text string) {
 
 	// Reset the pipeline and replay every message from scratch.
 	curID, curSlug := p.curID, p.curSlug
+	p.resetPipeline()
+	p.anyText = len(p.texts) > 0
+	for i := range p.texts {
+		if p.proxyEnd != EndNone {
+			break
+		}
+		p.curID, p.curSlug = p.texts[i].id, p.texts[i].slug
+		replay := p.texts[i].text.String()
+		if i > 0 {
+			replay = "\n\n" + replay
+		}
+		p.feed(replay)
+	}
+	p.curID, p.curSlug = curID, curSlug
+}
+
+// resetPipeline clears the output pipeline state so the recorded message
+// texts can be replayed from scratch.
+func (p *Processor) resetPipeline() {
 	p.seg = toolSegmenter{}
 	p.ui = uiCleaner{}
 	p.queue = nil
@@ -351,23 +383,39 @@ func (p *Processor) replaceCurrent(text string) {
 	p.counters.ExtraToolCallDropped = 0
 	p.counters.UITagsRemoved = 0
 	p.counters.UITags, p.counters.UnknownTags = nil, nil
-	p.anyText = len(p.texts) > 0
+}
+
+// replayFinalTexts runs the final text of each visible message, in creation
+// order, through the output pipeline (buffered <tool_call> mode), so calls
+// that upstream withdrew or replaced before the end are never delivered. It
+// stops at a message whose content is unknown and marks lostTail.
+func (p *Processor) replayFinalTexts() {
+	p.recordOnly = false
+	p.resetPipeline()
+	first := true
 	for i := range p.texts {
 		if p.proxyEnd != EndNone {
 			break
 		}
-		p.curID, p.curSlug = p.texts[i].id, p.texts[i].slug
-		replay := p.texts[i].text.String()
-		if i > 0 {
-			replay = "\n\n" + replay
+		if p.texts[i].lost {
+			p.lostTail = true
+			break
 		}
-		p.feed(replay)
+		text := p.texts[i].text.String()
+		if text == "" {
+			continue
+		}
+		p.curID, p.curSlug = p.texts[i].id, p.texts[i].slug
+		if !first {
+			text = "\n\n" + text
+		}
+		first = false
+		p.feed(text)
 	}
-	p.curID, p.curSlug = curID, curSlug
 }
 
-// setFinalText records the final content of a visible message in ACTION mode
-// (EventFinalText), so the reply is decided on what upstream left in each
+// setFinalText records the final content of a visible message in perMessage
+// mode (EventFinalText), so the reply is decided on what upstream left in each
 // message rather than on the accumulated deltas.
 func (p *Processor) setFinalText(ev Event) {
 	if _, echo := p.historyIDs()[ev.MsgID]; echo {
@@ -557,8 +605,8 @@ func (p *Processor) observeEcho(delta string) {
 }
 
 func (p *Processor) feed(text string) {
-	if p.action {
-		// ACTION replies are only recorded (p.texts) until Finish.
+	if p.recordOnly {
+		// Buffered tool replies are only recorded (p.texts) until Finish.
 		return
 	}
 	if !p.tools.Active() {
@@ -953,6 +1001,9 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 		if p.action {
 			return p.finishAction(outcome)
 		}
+		if p.recordOnly {
+			p.replayFinalTexts()
+		}
 		if p.tools.Active() {
 			for _, seg := range p.seg.Flush() {
 				if p.proxyEnd != EndNone {
@@ -1013,6 +1064,11 @@ func (p *Processor) finishBufferedToolCall() error {
 	if p.opts.ActionFinal {
 		p.committed = false
 		return NewToolProtocolError(p.opts.GatewayStatus, "the retry reply did not call a function")
+	}
+	if p.lostTail {
+		// Unknown content may hold the call: the reply needs the fallback.
+		p.committed = false
+		return &actionUnresolvedError{reason: "upstream changed a reply message in an unsupported way"}
 	}
 	if req.GiveUpCheck() && IsGiveUp(p.heldText()) {
 		p.committed = false
