@@ -737,10 +737,12 @@ func (p *Processor) handleSegment(seg segment) {
 
 // separatorNeeded reports whether the previous upstream message left text in
 // the still open output message item (R2-2): delivered or still held by the
-// tool segmenter (outside a call) or the UI cleaner. After a message that
-// produced only calls, or after an item boundary, no separator is inserted.
+// tool segmenter (outside a call) or the UI cleaner, including the text its
+// output shaper holds (a possible citation label line, trailing whitespace).
+// After a message that produced only calls, or after an item boundary, no
+// separator is inserted.
 func (p *Processor) separatorNeeded() bool {
-	return p.textOpen || (p.seg.state == stText && !p.seg.skipMarker && p.seg.pending != "") || p.ui.pending != ""
+	return p.textOpen || (p.seg.state == stText && !p.seg.skipMarker && p.seg.pending != "") || (p.ui.pending != "" && !p.ui.skipMarker) || p.ui.shape.holds()
 }
 
 func (p *Processor) flushUI() {
@@ -1152,23 +1154,29 @@ func (p *Processor) finishBufferedToolCall() error {
 		p.committed = false
 		return &actionUnresolvedError{reason: "upstream changed a reply message in an unsupported way", noRewrite: true}
 	}
-	if req.givesUp(p.heldText()) {
+	if req.givesUp(p.decisionText()) {
 		p.committed = false
 		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable or only announced a step", noRewrite: true}
 	}
 	return nil
 }
 
-// heldText returns the text of the operations not yet released.
-func (p *Processor) heldText() string {
-	var b strings.Builder
-	for _, op := range p.queue {
-		if op.Kind == OpText {
-			b.WriteString(op.Text)
+// decisionText joins the reply's message texts in the minimal marker form
+// the decisions see (R2-4): search reference titles, URLs and navigation
+// lists never change a give-up or announce-only decision.
+func (p *Processor) decisionText() string {
+	var parts []string
+	for i := range p.texts {
+		if p.texts[i].lost {
+			break
+		}
+		raw := p.texts[i].text.String()
+		c := uiCleaner{codeFence: fenceMarker(raw), decision: true}
+		if text := c.Push(raw) + c.Flush(); strings.TrimSpace(text) != "" {
+			parts = append(parts, text)
 		}
 	}
-	b.WriteString(p.tail.String())
-	return b.String()
+	return strings.Join(parts, "\n\n")
 }
 
 // cleanActionTexts returns the message texts after UI cleaning (a fresh

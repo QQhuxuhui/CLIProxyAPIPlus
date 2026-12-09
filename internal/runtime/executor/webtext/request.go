@@ -580,10 +580,50 @@ func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus 
 		return nil, nil, errFrags
 	}
 	tools := clientToolDeclarations(root)
+	publicFrags := frags
+	var results []string
 	if len(source) > 0 && gjson.ValidBytes(source) {
-		tools = sourceToolDeclarations(sourceFormat, gjson.ParseBytes(source))
+		src := gjson.ParseBytes(source)
+		tools = sourceToolDeclarations(sourceFormat, src)
+		if raw, ok := sourceToolResults(sourceFormat, src); ok {
+			// The tool results are counted as submitted, not as the
+			// translator shortened them.
+			publicFrags = make([]fragment, 0, len(frags))
+			for _, f := range frags {
+				if f.kind != fragToolResult {
+					publicFrags = append(publicFrags, f)
+				}
+			}
+			results = raw
+		}
 	}
-	return publicTexts(frags, tools), userTexts(frags), nil
+	return append(publicTexts(publicFrags, tools), results...), userTexts(frags), nil
+}
+
+// sourceToolResults returns the tool results of a client body in its own
+// protocol when the translator keeps only part of them: Gemini
+// functionResponse.response objects (the translator copies only
+// response.result when present). ok is false for the other protocols, whose
+// translated results are counted.
+func sourceToolResults(sourceFormat string, root gjson.Result) (out []string, ok bool) {
+	if sourceFormat != formatGemini {
+		return nil, false
+	}
+	for _, content := range root.Get("contents").Array() {
+		for _, part := range content.Get("parts").Array() {
+			fr := part.Get("functionResponse")
+			if !fr.Exists() {
+				fr = part.Get("function_response")
+			}
+			if !fr.Exists() {
+				continue
+			}
+			if resp := fr.Get("response"); resp.Exists() {
+				out = append(out, resp.Raw)
+			}
+		}
+	}
+	return out, true
 }
 
 // sourceToolDeclarations returns the raw tool declarations of a client body

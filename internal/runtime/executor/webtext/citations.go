@@ -210,6 +210,13 @@ func (s *outShaper) write(out *strings.Builder, t string) {
 	}
 }
 
+// holds reports whether text is still held that will be released: an
+// incomplete character, trailing whitespace or the start of a line (a
+// possible label line) other than an orphan label that will be dropped.
+func (s *outShaper) holds() bool {
+	return s.partial != "" || len(s.ws) > 0 || (!s.midLine && s.line != "" && !(s.label && s.dropped))
+}
+
 // markerDropped reports a marker that rendered to nothing.
 func (s *outShaper) markerDropped() {
 	s.ws = s.ws[:0]

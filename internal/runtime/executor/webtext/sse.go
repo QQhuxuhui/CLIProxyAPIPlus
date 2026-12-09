@@ -128,6 +128,10 @@ type messageState struct {
 	// execLost is true when an operation left the command content unknown;
 	// it is cleared by a full replacement.
 	execLost bool
+	// thoughts records, per entry index of a thoughts message, whether the
+	// entry's content was reported, so a replacement of the whole array or a
+	// repeated snapshot reports only entries not reported before.
+	thoughts []bool
 }
 
 // containerExecRecipient is the recipient of the built-in shell tool.
@@ -737,6 +741,7 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 		}
 		return append(out, d.statusEvent()...)
 	}
+	prev := d.cur
 	d.cur = m
 
 	out := side
@@ -749,7 +754,15 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 		}
 	case m.role == RoleAssistant && m.contentType == thoughtsContentType:
 		entries, _ := content["thoughts"].([]any)
-		out = append(out, thoughtEvents(m.id, entries)...)
+		if prev != nil && prev.id != "" && prev.id == m.id && prev.contentType == thoughtsContentType {
+			// The same thoughts message sent again: only new content counts.
+			m.thoughts = prev.thoughts
+			out = append(out, m.thoughtEvents(entries, 0)...)
+		} else if len(entries) == 0 {
+			out = append(out, Event{Kind: EventReasoningSeen, MsgID: m.id})
+		} else {
+			out = append(out, m.thoughtEvents(entries, 0)...)
+		}
 	case m.role == RoleAssistant && m.contentType == reasoningRecapContentType:
 		out = append(out, Event{Kind: EventReasoningSeen, MsgID: m.id})
 	case m.role == RoleAssistant && m.recipient != "all":
@@ -774,15 +787,20 @@ const (
 func (d *Decoder) applySideContent(path, operation string, value any) ([]Event, bool) {
 	switch {
 	case path == thoughtsPath && d.cur != nil && d.cur.role == RoleAssistant && d.cur.contentType == thoughtsContentType:
-		if operation != "append" && operation != "" {
-			return nil, true
-		}
-		id := d.cur.id
-		switch v := value.(type) {
-		case []any:
-			return thoughtEvents(id, v), true
-		case map[string]any:
-			return thoughtEvents(id, []any{v}), true
+		m := d.cur
+		switch operation {
+		case "append", "":
+			switch v := value.(type) {
+			case []any:
+				return m.thoughtEvents(v, len(m.thoughts)), true
+			case map[string]any:
+				return m.thoughtEvents([]any{v}, len(m.thoughts)), true
+			}
+		case "replace", "add":
+			// The whole array: entries reported before are not repeated.
+			if v, ok := value.([]any); ok {
+				return m.thoughtEvents(v, 0), true
+			}
 		}
 		return nil, true
 	case path == metadataPath:
@@ -811,24 +829,34 @@ func refsEvent(m *messageState, refs map[string]citeRef) []Event {
 	return []Event{ev}
 }
 
-// thoughtEvents reports the entries of a thoughts message: an entry with
-// content is reasoning text (titled by its summary line); a status-only entry
-// ("Searched 6 sites", repeats in past tense) only marks that reasoning
-// happened.
-func thoughtEvents(id string, entries []any) []Event {
-	if len(entries) == 0 {
-		return []Event{{Kind: EventReasoningSeen, MsgID: id}}
-	}
+// thoughtEvents reports the entries of a thoughts message placed at entry
+// index start on: an entry with content is reasoning text (titled by its
+// summary line); a status-only entry ("Searched 6 sites", repeats in past
+// tense) only marks that reasoning happened. An entry whose content was
+// already reported (m.thoughts) is skipped, and a status-only entry at a
+// known index is not reported again.
+func (m *messageState) thoughtEvents(entries []any, start int) []Event {
 	out := make([]Event, 0, len(entries))
-	for _, raw := range entries {
+	for k, raw := range entries {
+		i := start + k
+		known := i < len(m.thoughts)
+		for len(m.thoughts) <= i {
+			m.thoughts = append(m.thoughts, false)
+		}
 		entry, _ := raw.(map[string]any)
 		title, _ := entry["summary"].(string)
 		text, _ := entry["content"].(string)
 		if strings.TrimSpace(text) == "" {
-			out = append(out, Event{Kind: EventReasoningSeen, MsgID: id})
+			if !known {
+				out = append(out, Event{Kind: EventReasoningSeen, MsgID: m.id})
+			}
 			continue
 		}
-		out = append(out, Event{Kind: EventReasoning, MsgID: id, Title: strings.TrimSpace(title), Text: text})
+		if m.thoughts[i] {
+			continue
+		}
+		m.thoughts[i] = true
+		out = append(out, Event{Kind: EventReasoning, MsgID: m.id, Title: strings.TrimSpace(title), Text: text})
 	}
 	return out
 }

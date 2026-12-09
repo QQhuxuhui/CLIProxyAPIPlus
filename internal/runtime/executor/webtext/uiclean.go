@@ -698,6 +698,10 @@ type uiCleaner struct {
 	// shape holds trailing horizontal whitespace and possible orphan
 	// citation label lines back from the output (citations.go).
 	shape outShaper
+	// skipMarker is set in decision mode while the body of an unterminated
+	// marker is discarded up to its end character (see
+	// toolSegmenter.skipMarker).
+	skipMarker bool
 }
 
 // Private-use markers ChatGPT puts in answer text when DIL markup is off:
@@ -1024,6 +1028,28 @@ func (u *uiCleaner) clean(s string, final bool) string {
 	}
 	i := 0
 	for i < len(buf) {
+		if u.skipMarker {
+			if end := strings.Index(buf[i:], markerEnd); end >= 0 {
+				u.skipMarker = false
+				i += end + len(markerEnd)
+				continue
+			}
+			if final {
+				u.skipMarker = false
+				i = len(buf)
+				break
+			}
+			// Keep a possible split end character; the rest is discarded.
+			keep := 0
+			for n := min(len(buf)-i, len(markerEnd)-1); n > 0; n-- {
+				if strings.HasPrefix(markerEnd, buf[len(buf)-n:]) {
+					keep = n
+					break
+				}
+			}
+			u.pending = buf[len(buf)-keep:]
+			return out.String()
+		}
 		if u.writing {
 			rest := buf[i:]
 			nl := strings.IndexByte(rest, '\n')
@@ -1073,7 +1099,15 @@ func (u *uiCleaner) clean(s string, final bool) string {
 			}
 			u.Removed++
 			if end < 0 {
-				// Unterminated marker: drop only its start character.
+				// Unterminated marker (too long to hold, or at the end of
+				// the stream). In decision mode it is discarded up to its end
+				// character or the end of the stream, so its body never
+				// reaches a decision (R2-4). For display only its start
+				// character is dropped and the body stays visible text, so a
+				// stray marker start does not lose the rest of the answer.
+				if u.decision {
+					u.skipMarker = true
+				}
 				i += len(markerStart)
 				continue
 			}
@@ -1313,6 +1347,9 @@ func (u *uiCleaner) clean(s string, final bool) string {
 			i += size
 		}
 	}
+	if final {
+		u.skipMarker = false
+	}
 	if final && u.codeBlock {
 		// An unclosed <CodeBlock> still ends with a closed fence.
 		if u.prev != '\n' {
@@ -1474,11 +1511,15 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 							break
 						}
 						if end < 0 {
-							// Unterminated: only its start character is skipped.
-							i += len(markerStart)
-						} else {
-							i += end + len(markerEnd)
+							// Unterminated at the end of the stream (any
+							// length): the rest is the marker's display
+							// content and is dropped, never scanned for calls.
+							addText(buf[:i])
+							t.pending = ""
+							t.pos = 0
+							return out
 						}
+						i += end + len(markerEnd)
 						continue
 					}
 				}
