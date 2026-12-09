@@ -401,6 +401,10 @@ func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p
 	finishOutcome(at.sel, outcome, nil)
 	at.closeBody()
 	counters.actionRetry.Add(1)
+	// From here on the logical request is in the fallback (D13): an attempt
+	// on another account after a retryable failure before the reminder was
+	// sent continues with the reminder and accepts only a valid call.
+	cliproxyexecutor.MarkWebTextActionFallback(ctx)
 	retry := p.web.RetryRequest()
 	next, errOpen := e.open(ctx, auth, p, retry)
 	if errOpen != nil {
@@ -427,6 +431,20 @@ func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p
 	return next, append(ops, more...), retryOutcome, errRetry
 }
 
+// attemptRequest returns the request to send for this account attempt and
+// whether it is the final ACTION attempt. When the logical request already
+// entered the ACTION fallback on an earlier account (the reminder retry
+// failed before it was sent, and the conductor moved on), the attempt sends
+// the reminder form and only a valid call succeeds (D13, D14).
+func (e *Executor) attemptRequest(ctx context.Context, p *prepared) (*Request, bool) {
+	if p.web.Protocol == ProtocolAction && cliproxyexecutor.WebTextActionFallback(ctx) {
+		if retry := p.web.RetryRequest(); retry != nil {
+			return retry, true
+		}
+	}
+	return p.web, false
+}
+
 // Execute runs a non-streaming web text request.
 func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	counters.requests.Add(1)
@@ -443,14 +461,15 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 	reporter := newReporter(ctx, e, p.alias, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
-	at, err := e.open(ctx, auth, p, p.web)
+	web, actionFinal := e.attemptRequest(ctx, p)
+	at, err := e.open(ctx, auth, p, web)
 	if err != nil {
 		return resp, err
 	}
 	defer func() { at.closeBody() }()
 
 	dec := NewDecoder()
-	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true})
+	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true, ActionFinal: actionFinal})
 	ops, readErr := readReply(at, dec, proc)
 	at.closeBody()
 	if errCtx := ctx.Err(); errCtx != nil {
@@ -458,6 +477,9 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 		return resp, errCtx
 	}
 	more, outcome, errFinish := proc.Finish(readErr)
+	if actionFinal && errFinish == nil {
+		counters.actionRetryOK.Add(1)
+	}
 	if isActionUnresolved(errFinish) {
 		final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, outcome, errFinish)
 		if final == nil {
@@ -504,7 +526,8 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 	reporter := newReporter(ctx, e, p.alias, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
-	at, err := e.open(ctx, auth, p, p.web)
+	web, actionFinal := e.attemptRequest(ctx, p)
+	at, err := e.open(ctx, auth, p, web)
 	if err != nil {
 		return nil, err
 	}
@@ -513,7 +536,7 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 	// loop below reads them to the end and nothing reaches the client before
 	// the result, including the fallback, is decided.
 	dec := NewDecoder()
-	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model})
+	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, ActionFinal: actionFinal})
 	reader := bufio.NewReader(at.resp.Body)
 	var pending []Op
 	var readErr error
@@ -546,6 +569,9 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 		}
 		committedBefore := proc.Committed()
 		more, outcome, errFinish := proc.Finish(readErr)
+		if actionFinal && errFinish == nil {
+			counters.actionRetryOK.Add(1)
+		}
 		if isActionUnresolved(errFinish) {
 			final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, outcome, errFinish)
 			if final == nil {

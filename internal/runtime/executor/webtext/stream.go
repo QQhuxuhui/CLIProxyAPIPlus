@@ -211,6 +211,9 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 	}
 	switch ev.Kind {
 	case EventNewAssistantMessage:
+		if p.action && p.reopenMessage(ev) {
+			break
+		}
 		p.curID = ev.MsgID
 		p.curSlug = ev.Slug
 		p.curStarted = false
@@ -358,6 +361,40 @@ func (p *Processor) setFinalText(ev Event) {
 	p.anyText = true
 	mt.text.WriteString(ev.Text)
 	p.texts = append(p.texts, mt)
+}
+
+// reopenMessage handles a full snapshot of a visible message that was
+// already registered (ACTION mode): the decoder reports it as a new message
+// when another message came in between, and its following text is the
+// message's complete content again. The message keeps its creation order and
+// its text is replaced in place instead of being registered a second time.
+func (p *Processor) reopenMessage(ev Event) bool {
+	if ev.MsgID == "" {
+		return false
+	}
+	if _, echo := p.historyIDs()[ev.MsgID]; echo {
+		return false
+	}
+	k := p.orderIndex(ev.MsgID)
+	if k < 0 {
+		return false
+	}
+	if ev.Slug != "" {
+		p.order[k].slug = ev.Slug
+		if ev.MsgID == p.curID {
+			p.curSlug = ev.Slug
+		}
+	}
+	for i := range p.texts {
+		if p.texts[i].id == ev.MsgID {
+			p.texts[i].text.Reset()
+			p.texts[i].lost = false
+			if ev.Slug != "" {
+				p.texts[i].slug = ev.Slug
+			}
+		}
+	}
+	return true
 }
 
 // applyEarlierText applies a text delta or replacement addressed to a
@@ -923,20 +960,59 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 	return p.release(true), outcome, nil
 }
 
+// cleanActionTexts returns the message texts after UI cleaning (a fresh
+// cleaner per message, flushed at its end), as the output path would show
+// them, and records the cleaner counters. Messages from a lost one on are
+// kept as they are: decideAction stops there.
+func (p *Processor) cleanActionTexts() []messageText {
+	out := make([]messageText, len(p.texts))
+	for i := range p.texts {
+		out[i].id, out[i].slug, out[i].lost = p.texts[i].id, p.texts[i].slug, p.texts[i].lost
+		if p.texts[i].lost {
+			continue
+		}
+		var c uiCleaner
+		out[i].text.WriteString(c.Push(p.texts[i].text.String()))
+		out[i].text.WriteString(c.Flush())
+		p.counters.UITagsRemoved += c.Removed
+		mergeTagCounts(&p.counters.UITags, c.Tags, 0)
+		mergeTagCounts(&p.counters.UnknownTags, c.Unknown, maxUnknownTagNames)
+	}
+	return out
+}
+
+// mergeTagCounts adds the counts of src to *dst, keeping at most limit
+// distinct names (0 = no limit).
+func mergeTagCounts(dst *map[string]int, src map[string]int, limit int) {
+	for name, n := range src {
+		if *dst == nil {
+			*dst = map[string]int{}
+		}
+		if _, ok := (*dst)[name]; !ok && limit > 0 && len(*dst) >= limit {
+			continue
+		}
+		(*dst)[name] += n
+	}
+}
+
 // finishAction decides the result of a complete ACTION reply (D2): one call
 // for the first valid action, the final or plain text, or the fallback
 // request. UI cleaning and the output budget apply to the final text only.
 func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 	outcome.End = EndUpstreamComplete
-	d := decideAction(p.texts, p.tools, p.opts.Request.Terminal, p.counters.BuiltinToolCalls, p.opts.NewCallID)
+	// The reply is decided on the UI-cleaned text the client would see, so
+	// an action shown inside a <CodeBlock> component (a fence after
+	// cleaning) is an example, not a call.
+	texts := p.cleanActionTexts()
+	d := decideAction(texts, p.tools, p.opts.Request.Terminal, p.counters.BuiltinToolCalls, p.opts.NewCallID)
 	p.counters.MalformedToolCall += d.malformed
 	p.counters.ExtraToolCallDropped += d.extra
 	outcome.Counters = p.counters
-	if n := len(p.texts); n > 0 {
-		outcome.ModelSlug = p.texts[n-1].slug
+	if n := len(texts); n > 0 {
+		outcome.ModelSlug = texts[n-1].slug
 	}
 	if d.call != nil {
-		outcome.ModelSlug = p.texts[d.callMsg].slug
+		outcome.ModelSlug = texts[d.callMsg].slug
 		outcome.ModelUnknown = outcome.ModelSlug == ""
 		outcome.ToolCalls = 1
 		p.calls = 1
@@ -958,14 +1034,14 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		return nil, outcome, &actionUnresolvedError{reason: d.reason}
 	}
 	if d.textMsg >= 0 {
-		p.curID, p.curSlug = p.texts[d.textMsg].id, p.texts[d.textMsg].slug
-	} else if n := len(p.texts); n > 0 {
-		p.curID, p.curSlug = p.texts[n-1].id, p.texts[n-1].slug
+		p.curID, p.curSlug = texts[d.textMsg].id, texts[d.textMsg].slug
+	} else if n := len(texts); n > 0 {
+		p.curID, p.curSlug = texts[n-1].id, texts[n-1].slug
 	}
-	// The final text runs through the same UI, stop and budget stages.
+	// The final text is already UI-cleaned; it runs through the stop and
+	// budget stages.
 	p.committed = true
-	p.emitClean(p.ui.Push(d.text))
-	p.flushUI()
+	p.emitText(d.text)
 	p.flushStop()
 	p.flushBudget()
 	outcome.Counters = p.counters

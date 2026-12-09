@@ -45,3 +45,20 @@ func TestWebTextSendBudgetConcurrent(t *testing.T) {
 		t.Fatalf("allowed = %d, want 5", allowed)
 	}
 }
+
+func TestWebTextActionFallbackMark(t *testing.T) {
+	MarkWebTextActionFallback(context.Background())
+	if WebTextActionFallback(context.Background()) {
+		t.Fatal("a context without a budget is never marked")
+	}
+	ctx := WithWebTextSendBudget(context.Background(), 2)
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if WebTextActionFallback(ctx) {
+		t.Fatal("a new budget must not be marked")
+	}
+	MarkWebTextActionFallback(child)
+	if !WebTextActionFallback(ctx) || !WebTextActionFallback(child) {
+		t.Fatal("the mark must be shared by every context of the logical request")
+	}
+}

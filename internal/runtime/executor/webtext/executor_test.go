@@ -47,6 +47,10 @@ type fakeWeb struct {
 	reply      func(call int, model string) fakeReply
 	modelsBody string
 	started    chan struct{}
+	// prepareStatus, when set, returns the status of the n-th (0-based)
+	// conversation prepare request; 0 or 200 answers normally.
+	prepareStatus func(call int) int
+	prepCalls     int
 }
 
 func newFakeWeb(t *testing.T) *fakeWeb {
@@ -67,6 +71,19 @@ func (f *fakeWeb) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"token":"final-requirements-token"}`)
 	case "/backend-api/f/conversation/prepare":
 		_, _ = io.Copy(io.Discard, r.Body)
+		f.mu.Lock()
+		prep := f.prepCalls
+		f.prepCalls++
+		status := 0
+		if f.prepareStatus != nil {
+			status = f.prepareStatus(prep)
+		}
+		f.mu.Unlock()
+		if status != 0 && status != http.StatusOK {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"detail":"unavailable"}`)
+			return
+		}
 		w.Header().Set("X-Conduit-Token", "conduit")
 		_, _ = io.WriteString(w, `{}`)
 	case "/backend-api/f/conversation":

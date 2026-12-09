@@ -10,6 +10,10 @@ type webTextSendBudgetKey struct{}
 type webTextSendBudget struct {
 	max  int64
 	used atomic.Int64
+	// fallback is set once an ACTION request entered the fallback (the
+	// reminder retry is about to be sent), so an attempt on another account
+	// continues with the reminder and accepts only a valid call.
+	fallback atomic.Bool
 }
 
 // WithWebTextSendBudget attaches a per-logical-request budget of upstream
@@ -50,6 +54,21 @@ func WebTextSendsUsed(ctx context.Context) int {
 		return 0
 	}
 	return int(budget.used.Load())
+}
+
+// MarkWebTextActionFallback records that the logical request entered the
+// ACTION fallback. It is a no-op without a budget.
+func MarkWebTextActionFallback(ctx context.Context) {
+	if budget := webTextSendBudgetFrom(ctx); budget != nil {
+		budget.fallback.Store(true)
+	}
+}
+
+// WebTextActionFallback reports whether the logical request already entered
+// the ACTION fallback (false without a budget).
+func WebTextActionFallback(ctx context.Context) bool {
+	budget := webTextSendBudgetFrom(ctx)
+	return budget != nil && budget.fallback.Load()
 }
 
 func webTextSendBudgetFrom(ctx context.Context) *webTextSendBudget {
