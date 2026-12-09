@@ -1169,7 +1169,7 @@ func (p *Processor) cleanActionTexts() []messageText {
 		// The whole message is known here: a <CodeBlock> fence longer than
 		// any backtick run in it keeps every example inside the component
 		// out of ParseActions (an inner ``` cannot close it).
-		c := uiCleaner{codeFence: fenceMarker(raw)}
+		c := uiCleaner{codeFence: fenceMarker(raw), decision: true}
 		out[i].text.WriteString(c.Push(raw))
 		out[i].text.WriteString(c.Flush())
 		p.counters.UITagsRemoved += c.Removed
@@ -1210,11 +1210,10 @@ func (p *Processor) actionPlainParts(texts []messageText) []actionPart {
 		if texts[i].lost {
 			break
 		}
+		// Emptiness is decided on the displayed text: a message that is only
+		// a resolvable navlist is empty in the decision form (R2-4).
 		text := texts[i].text.String()
-		if strings.TrimSpace(text) == "" {
-			continue
-		}
-		if len(p.refs) > 0 && i < len(p.texts) {
+		if i < len(p.texts) {
 			raw := p.texts[i].text.String()
 			c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs}
 			text = c.Push(raw) + c.Flush()

@@ -75,11 +75,21 @@ func (p *Processor) noteBuiltin(id string) {
 }
 
 // emitReasoning queues a reasoning op after everything that came before it:
-// the cleaner, stop and budget stages are settled first, as at the end of a
-// message (text the tool segmenter still holds follows the op).
+// the tool segmenter, cleaner, stop and budget stages are settled first, as at
+// the end of a message, so text the segmenter still holds (a closing backtick)
+// stays in the message the reasoning closes.
 func (p *Processor) emitReasoning(op Op) {
 	if p.recordOnly || p.proxyEnd != EndNone {
 		return
+	}
+	if p.tools.Active() {
+		for _, seg := range p.seg.Flush() {
+			if p.proxyEnd != EndNone {
+				return
+			}
+			p.handleSegment(seg)
+		}
+		p.seg = toolSegmenter{}
 	}
 	p.flushUI()
 	p.flushStop()
@@ -161,7 +171,7 @@ func (p *Processor) PlaceRewrite(call *ToolCall, msgID string) []Op {
 // The decision itself was made on the minimal marker form; when the rendered
 // message does not give the same terminal section the minimal text is kept.
 func (p *Processor) displayActionText(d actionDecision, minimal string) string {
-	if len(p.refs) == 0 || d.textMsg < 0 || d.textMsg >= len(p.texts) || p.texts[d.textMsg].lost {
+	if d.textMsg < 0 || d.textMsg >= len(p.texts) || p.texts[d.textMsg].lost {
 		return minimal
 	}
 	raw := p.texts[d.textMsg].text.String()

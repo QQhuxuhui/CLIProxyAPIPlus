@@ -3,6 +3,7 @@ package webtext
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -523,7 +524,7 @@ func Build(opts BuildOptions) (*Request, error) {
 		Terminal:        terminal,
 		ReasoningEffort: strings.ToLower(strings.TrimSpace(root.Get("reasoning.effort").String())),
 		HistoryIDs:      map[string]struct{}{},
-		PublicTexts:     publicTexts(frags, root.Get("tools")),
+		PublicTexts:     publicTexts(frags, clientToolDeclarations(root)),
 		UserTexts:       userTexts(frags),
 		newID:           newID,
 	}
@@ -574,7 +575,28 @@ func ClientPublicTexts(body []byte, gatewayStatus int) ([]string, error) {
 	if errFrags != nil {
 		return nil, errFrags
 	}
-	return publicTexts(frags, root.Get("tools")), nil
+	return publicTexts(frags, clientToolDeclarations(root)), nil
+}
+
+// clientToolDeclarations returns the raw tool declarations of a Responses-form
+// body: the top-level tools and the tools of every input[] additional_tools
+// item, as toolcall.go reads them for the upstream request.
+func clientToolDeclarations(root gjson.Result) []string {
+	var out []string
+	if tools := root.Get("tools"); tools.IsArray() && len(tools.Array()) > 0 {
+		out = append(out, tools.Raw)
+	}
+	if input := root.Get("input"); input.IsArray() {
+		for _, item := range input.Array() {
+			if item.Get("type").String() != "additional_tools" {
+				continue
+			}
+			if tools := item.Get("tools"); tools.IsArray() && len(tools.Array()) > 0 {
+				out = append(out, tools.Raw)
+			}
+		}
+	}
+	return out
 }
 
 // publicTexts returns the client's own content of a request: every fragment
@@ -582,8 +604,8 @@ func ClientPublicTexts(body []byte, gatewayStatus int) ([]string, error) {
 // output) and the raw tool declarations. Nothing the proxy adds (identity,
 // protocol heads, tool block, continue prompts, reminders, the compaction
 // summary prefix) is included.
-func publicTexts(frags []fragment, tools gjson.Result) []string {
-	out := make([]string, 0, len(frags)+1)
+func publicTexts(frags []fragment, tools []string) []string {
+	out := make([]string, 0, len(frags)+len(tools))
 	for _, f := range frags {
 		switch f.kind {
 		case fragToolCall:
@@ -603,29 +625,65 @@ func publicTexts(frags []fragment, tools gjson.Result) []string {
 			out = append(out, text)
 		}
 	}
-	if tools.IsArray() && len(tools.Array()) > 0 {
-		out = append(out, tools.Raw)
-	}
-	return out
+	return append(out, tools...)
 }
 
 // userTexts returns the texts of the client's real user messages in order:
-// plain user fragments only, without tool results and without client
-// context blocks (a whole message wrapped in one XML-like tag, such as the
-// Codex CLI environment context, or the Codex AGENTS.md instructions).
+// plain user fragments only, without tool results and without the context
+// blocks clients inject (clientContextBlockRe, the Codex AGENTS.md
+// instructions). A message wrapped in another tag (<task>...</task>) is the
+// user's own text: its inner text is kept.
 func userTexts(frags []fragment) []string {
 	var out []string
 	for _, f := range frags {
 		if f.role != RoleUser || f.kind != fragPlain {
 			continue
 		}
-		trimmed := strings.TrimSpace(f.text)
-		if trimmed == "" || (strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">")) || strings.HasPrefix(trimmed, "# AGENTS.md instructions") {
-			continue
+		if text := realUserText(f.text); text != "" {
+			out = append(out, text)
 		}
-		out = append(out, f.text)
 	}
 	return out
+}
+
+// clientContextBlockRe matches the context blocks Codex CLI, OpenCode and
+// Claude Code inject as user messages (environment, instructions, shell
+// command echoes, aborted-turn notes, reminders); they are not the user's
+// words.
+var clientContextBlockRe = regexp.MustCompile(`(?is)<(?:environment_context|user_instructions|user_shell_command|turn_aborted|instructions|system-reminder|system_reminder|ide_context|skill)(?:\s[^>]*)?>.*?</(?:environment_context|user_instructions|user_shell_command|turn_aborted|instructions|system-reminder|system_reminder|ide_context|skill)>`)
+
+// singleTagRe matches a text wrapped as a whole in one XML-like tag.
+var singleTagRe = regexp.MustCompile(`(?s)^<([A-Za-z][\w.:-]*)(?:\s[^>]*)?>(.*)</([A-Za-z][\w.:-]*)>$`)
+
+// realUserText returns the user's own text of a user message: "" for an
+// injected context block, the inner text of a message wrapped in one tag, the
+// text itself otherwise.
+func realUserText(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "# AGENTS.md instructions") {
+		return ""
+	}
+	if !strings.Contains(trimmed, "<") {
+		return text
+	}
+	stripped := strings.TrimSpace(clientContextBlockRe.ReplaceAllString(trimmed, ""))
+	if stripped == "" {
+		return ""
+	}
+	if stripped != trimmed {
+		text = stripped
+	}
+	for {
+		m := singleTagRe.FindStringSubmatch(stripped)
+		if m == nil || m[1] != m[3] {
+			return text
+		}
+		stripped = strings.TrimSpace(m[2])
+		if stripped == "" {
+			return ""
+		}
+		text = stripped
+	}
 }
 
 // setMessages assigns ids and create times to texts and records the history

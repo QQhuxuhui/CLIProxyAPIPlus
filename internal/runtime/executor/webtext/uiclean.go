@@ -692,6 +692,9 @@ type uiCleaner struct {
 	// refs are the search references of the attempt (display rendering of
 	// citation markers); nil renders markers in their minimal form.
 	refs map[string]citeRef
+	// decision renders markers in the form the ACTION decision sees (R2-4):
+	// no titles, no URLs, navlist removed; only an entity keeps its name.
+	decision bool
 	// shape holds trailing horizontal whitespace and possible orphan
 	// citation label lines back from the output (citations.go).
 	shape outShaper
@@ -738,10 +741,10 @@ func markerText(body string, refs map[string]citeRef) string {
 				}
 				return markdownLink(title, ref.URL)
 			}
-			return title
+			return strings.TrimSpace(lineBreaks.Replace(title))
 		}
 		if len(parts) > 1 {
-			return strings.TrimSpace(parts[1])
+			return strings.TrimSpace(lineBreaks.Replace(parts[1]))
 		}
 	case "navlist":
 		if len(parts) > 2 && len(refs) > 0 {
@@ -1076,7 +1079,11 @@ func (u *uiCleaner) clean(s string, final bool) string {
 			}
 			body := buf[i+len(markerStart) : i+end]
 			countTag(&u.Tags, "marker:"+strings.SplitN(body, markerSep, 2)[0], 0)
-			if text := markerText(body, u.refs); text != "" {
+			text := ""
+			if !u.decision || strings.HasPrefix(body, "entity"+markerSep) {
+				text = markerText(body, u.refs)
+			}
+			if text != "" {
 				endLead()
 				emit(text)
 				u.lineContent = true
@@ -1368,7 +1375,17 @@ type toolSegmenter struct {
 	esc       bool
 	jsonStart int
 	jsonEnd   int
+	// skipMarker is set while the rest of a marker longer than
+	// maxPendingMarker is discarded up to its end character; skipped counts
+	// the discarded bytes (bounded by maxSkippedMarker).
+	skipMarker bool
+	skipped    int
 }
+
+// maxSkippedMarker bounds how much of an oversized marker is discarded while
+// waiting for its end character. Past it the marker content is dropped and
+// scanning resumes after it; the content itself is never scanned for calls.
+const maxSkippedMarker = 64 << 10
 
 // Push feeds text and returns the complete segments.
 func (t *toolSegmenter) Push(s string) []segment { return t.run(s, false) }
@@ -1404,9 +1421,37 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 	for {
 		switch t.state {
 		case stText:
+			if t.skipMarker {
+				if end := strings.Index(t.pending, markerEnd); end >= 0 {
+					t.pending = t.pending[end+len(markerEnd):]
+					t.skipMarker, t.skipped, t.pos = false, 0, 0
+					continue
+				}
+				// Keep a possible split end character.
+				keep := 0
+				for n := min(len(t.pending), len(markerEnd)-1); n > 0; n-- {
+					if strings.HasPrefix(markerEnd, t.pending[len(t.pending)-n:]) {
+						keep = n
+						break
+					}
+				}
+				t.skipped += len(t.pending) - keep
+				t.pending = t.pending[len(t.pending)-keep:]
+				t.pos = 0
+				if final {
+					t.pending, t.skipMarker, t.skipped = "", false, 0
+					return out
+				}
+				if t.skipped > maxSkippedMarker {
+					t.skipMarker, t.skipped = false, 0
+					continue
+				}
+				return out
+			}
 			buf := t.pending
 			i := t.pos
 			held := false
+			overflow := false
 			for i < len(buf) {
 				c := buf[i]
 				if c == markerStart[0] {
@@ -1426,6 +1471,17 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 						}
 						for k := 0; k < len(markerStart); k++ {
 							t.code.char(markerStart[k])
+						}
+						if end < 0 && !final {
+							// Too long to hold: the marker is still skipped
+							// as a whole, its content is discarded up to the
+							// end character and never scanned for calls.
+							addText(buf[:i])
+							t.pending = buf[i+len(markerStart):]
+							t.pos = 0
+							t.skipMarker, t.skipped = true, 0
+							overflow = true
+							break
 						}
 						if end < 0 {
 							// Unterminated: only its start character is skipped.
@@ -1480,7 +1536,7 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 				t.code.char(c)
 				i++
 			}
-			if t.state != stText {
+			if overflow || t.state != stText {
 				continue
 			}
 			if held {

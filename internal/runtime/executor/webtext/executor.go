@@ -207,7 +207,13 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	web.Language = RequestLanguage(web.UserTexts, opts.Headers.Get("Accept-Language"))
 	// The public input count comes from the client's request before admin
 	// payload rules (R2-7); body may carry an admin instructions override.
-	if public, errPublic := ClientPublicTexts(originalTranslated, status); errPublic == nil {
+	// The client's own body snapshot is used when present: a request
+	// interceptor that rewrote the payload also replaced OriginalRequest.
+	publicSource := originalTranslated
+	if len(opts.ClientRequestBody) > 0 {
+		publicSource = sdktranslator.TranslateRequest(from, to, alias, opts.ClientRequestBody, opts.Stream)
+	}
+	if public, errPublic := ClientPublicTexts(publicSource, status); errPublic == nil {
 		web.PublicTexts = public
 	}
 	inputTokens, _, errMeasure := Measure(web.PublicTexts)
