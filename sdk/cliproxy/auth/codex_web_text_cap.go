@@ -366,7 +366,9 @@ type CodexWebTextCredential struct {
 
 // CodexWebTextCredentials lists codex OAuth credentials without cloning them.
 func (m *Manager) CodexWebTextCredentials() []CodexWebTextCredential {
-	if m == nil {
+	// With the web text line off no credential can serve it: skip the walk,
+	// which holds the manager and pool locks while it reads every codex auth.
+	if m == nil || !HasCodexWebTextModels() {
 		return nil
 	}
 	now := time.Now()

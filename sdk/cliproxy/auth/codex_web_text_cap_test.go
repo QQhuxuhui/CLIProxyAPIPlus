@@ -782,3 +782,11 @@ func TestCodexWebTextCredentials(t *testing.T) {
 		t.Fatal("line active without aliases")
 	}
 }
+
+func TestCodexWebTextCredentialsSkippedWhenLineOff(t *testing.T) {
+	SetCodexWebTextModels(nil)
+	m := NewManager(nil, nil, nil)
+	if got := m.CodexWebTextCredentials(); got != nil {
+		t.Fatalf("expected no credentials with the web text line off, got %d", len(got))
+	}
+}
