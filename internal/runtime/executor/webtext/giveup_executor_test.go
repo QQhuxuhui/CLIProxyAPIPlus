@@ -341,6 +341,79 @@ func TestToolCallFallbackSurvivesAccountSwitch(t *testing.T) {
 	}
 }
 
+// A forced tool choice (required or a specific function) with history calls
+// takes the same give-up fallback: the recorded give-up replies send the
+// ToolCall reminder; a valid allowed call on the retry succeeds, while text
+// or a call to another function ends as model_unavailable after two posts.
+func TestToolCallForcedGiveUpFallback(t *testing.T) {
+	readTool := `{"type":"function","function":{"name":"read","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}`
+	twoTools := strings.Replace(chatToolHistory, `]}}}]`, `]}}},`+readTool+`]`, 1)
+	if twoTools == chatToolHistory {
+		t.Fatal("tool list not extended")
+	}
+	withChoice := func(body, choice string) string {
+		return strings.TrimSuffix(body, "}") + `,"tool_choice":` + choice + `}`
+	}
+	choices := []struct {
+		name    string
+		payload string
+	}{
+		{"required", withChoice(chatToolHistory, `"required"`)},
+		{"specific", withChoice(twoTools, `{"type":"function","function":{"name":"bash"}}`)},
+	}
+	samples := []string{
+		"positive_opencode_py_bugfix_cart.txt",
+		"positive_opencode_py_cli_csvq.txt",
+		"positive_opencode_py_logdiag_jobqueue.txt",
+		"positive_opencode_py_edge_duration.txt",
+	}
+	readCall := `<tool_call>{"name":"read","arguments":{"path":"a.py"}}</tool_call>`
+	for _, c := range choices {
+		for _, stream := range []bool{false, true} {
+			for _, name := range samples {
+				h := newHarness(t, webTextConfig(defaultCandidate()))
+				h.web.replies = []fakeReply{textReply("m-give", giveUpSample(t, name)), textReply("m-call", toolCallPytest)}
+				out := runOnce(t, h, stream, sdktranslator.FormatOpenAI, c.payload)
+				if !strings.Contains(out, "tool_calls") || !strings.Contains(out, "pytest -q") || strings.Contains(out, "工具") {
+					t.Fatalf("%s stream=%v %s: give-up was not retried:\n%s", c.name, stream, name, out)
+				}
+				bodies := h.web.bodies()
+				if len(bodies) != 2 {
+					t.Fatalf("%s stream=%v %s: posts %d", c.name, stream, name, len(bodies))
+				}
+				if first, second := lastUserText(t, bodies[0]), lastUserText(t, bodies[1]); second != first+"\n\n"+toolCallRetryReminder {
+					t.Fatalf("%s stream=%v %s: reminder %q", c.name, stream, name, second)
+				}
+			}
+
+			retries := []string{"Still no tools here."}
+			if c.name == "specific" {
+				retries = append(retries, readCall)
+			}
+			for _, retry := range retries {
+				h := newHarness(t, webTextConfig(defaultCandidate()))
+				h.web.replies = []fakeReply{textReply("m-give", giveUpSample(t, "positive_opencode_py_cli_csvq.txt")), textReply("m-again", retry)}
+				var err error
+				var text string
+				if stream {
+					text, err, _ = h.stream(t, sdktranslator.FormatOpenAI, c.payload)
+				} else {
+					_, err = h.execute(t, sdktranslator.FormatOpenAI, c.payload)
+				}
+				if text != "" {
+					t.Fatalf("%s stream=%v retry %q: events before the failure:\n%s", c.name, stream, retry, text)
+				}
+				if public := webtextclient.Map(err, 529, nil); public.Code != webtextclient.CodeModelUnavailable {
+					t.Fatalf("%s stream=%v retry %q: err %v public %+v", c.name, stream, retry, err, public)
+				}
+				if h.web.calls() != 2 {
+					t.Fatalf("%s stream=%v retry %q: posts %d", c.name, stream, retry, h.web.calls())
+				}
+			}
+		}
+	}
+}
+
 // Final plain text never carries protocol headers (§4.5 (c)).
 func TestStripActionHeaders(t *testing.T) {
 	cases := []struct {

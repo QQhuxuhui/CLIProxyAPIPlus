@@ -209,9 +209,31 @@ func (p *Processor) Committed() bool { return p.committed }
 func (p *Processor) StreamLimited() bool { return p.streamErr != nil && p.streamErr.UsageLimit }
 
 // Produced reports whether the reply produced any visible content or call
-// (released or still buffered).
+// (released or still buffered). Text that leaves nothing visible after UI
+// cleaning (whitespace only, removed UI tags) and echo messages do not count,
+// so such a reply can still refund its send.
 func (p *Processor) Produced() bool {
-	return p.committed || p.delivered || p.anyText || p.visible || p.calls > 0
+	return p.committed || p.delivered || p.visible || p.calls > 0 || p.pendingVisible()
+}
+
+// pendingVisible reports whether a recorded (non-echo) message text, possibly
+// still held by the buffered stages, has visible content after UI cleaning. A
+// lost message counts as visible: its content is unknown.
+func (p *Processor) pendingVisible() bool {
+	for i := range p.texts {
+		if p.texts[i].lost {
+			return true
+		}
+		raw := p.texts[i].text.String()
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		c := uiCleaner{codeFence: fenceMarker(raw)}
+		if strings.TrimSpace(c.Push(raw)+c.Flush()) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Handle processes one decoded event. It returns the operations released for
@@ -979,11 +1001,13 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 // finishBufferedToolCall decides a complete <tool_call> reply of the
 // buffered tool mode without a valid call: on the retry (ActionFinal) it
 // fails, otherwise a give-up reply (the model claims the client functions
-// are unavailable while work is pending) asks for the fallback. Forced
-// choices keep their own errors.
+// are unavailable while work is pending) asks for the fallback. A forced
+// choice (required or a specific function) takes the same fallback; its
+// requirement still holds on the retry, where only a valid allowed call
+// succeeds. Other forced failures keep their own errors.
 func (p *Processor) finishBufferedToolCall() error {
 	req := p.opts.Request
-	if req == nil || req.Protocol != ProtocolToolCall || !req.BufferedTools() || p.calls > 0 || p.forced {
+	if req == nil || req.Protocol != ProtocolToolCall || !req.BufferedTools() || p.calls > 0 {
 		return nil
 	}
 	if p.opts.ActionFinal {

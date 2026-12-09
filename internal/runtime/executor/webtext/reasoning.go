@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
+	"github.com/tidwall/gjson"
 )
 
 // ThinkingLevels are the reasoning levels registered on web text aliases
@@ -16,7 +17,10 @@ var ThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh
 // the pipeline priority: the model name suffix wins over the request body
 // (Responses reasoning.effort, Chat reasoning_effort, Claude
 // output_config.effort with adaptive thinking or a thinking budget, Gemini
-// thinking level). auto, budgets and an absent level are accepted.
+// thinking level). auto, budgets and an absent level are accepted. Besides
+// the generic extractor, the explicit level fields are read directly from the
+// body, because the extractor skips some of them (for example a Claude
+// output_config.effort without a thinking field).
 func validateReasoning(model, source string, original []byte) error {
 	if suffix := thinking.ParseSuffix(model); suffix.HasSuffix {
 		if !suffixLevelSupported(suffix.RawSuffix) {
@@ -24,11 +28,48 @@ func validateReasoning(model, source string, original []byte) error {
 		}
 		return nil
 	}
-	level := thinking.ExtractReasoningEffort(original, source, "")
-	if level == "" || level == string(thinking.LevelAuto) || thinking.HasLevel(ThinkingLevels, level) {
+	levels := append(explicitBodyLevels(original), thinking.ExtractReasoningEffort(original, source, ""))
+	for _, level := range levels {
+		if !bodyLevelSupported(level) {
+			return NewUnsupportedReasoning(strings.TrimSpace(level))
+		}
+	}
+	return nil
+}
+
+// explicitLevelPaths are the request body fields that carry an explicit
+// reasoning level in the supported client formats.
+var explicitLevelPaths = []string{
+	"output_config.effort", // Claude
+	"thinking.effort",      // Claude-style thinking object
+	"reasoning.effort",     // Responses (and Chat reasoning object)
+	"reasoning_effort",     // Chat Completions
+	"generationConfig.thinkingConfig.thinkingLevel",    // Gemini
+	"generationConfig.thinkingConfig.thinking_level",   // Gemini SDK snake_case
+	"generation_config.thinking_config.thinking_level", // Gemini snake_case
+	"request.generationConfig.thinkingConfig.thinkingLevel",
+}
+
+// explicitBodyLevels returns the normalized string levels present in the
+// explicit level fields of body.
+func explicitBodyLevels(body []byte) []string {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return nil
 	}
-	return NewUnsupportedReasoning(level)
+	var levels []string
+	for _, path := range explicitLevelPaths {
+		if value := gjson.GetBytes(body, path); value.Type == gjson.String {
+			levels = append(levels, value.String())
+		}
+	}
+	return levels
+}
+
+// bodyLevelSupported reports whether a level read from the body is absent,
+// auto or a registered level.
+func bodyLevelSupported(level string) bool {
+	level = strings.ToLower(strings.TrimSpace(level))
+	return level == "" || level == string(thinking.LevelAuto) || thinking.HasLevel(ThinkingLevels, level)
 }
 
 // suffixLevelSupported reports whether a "(value)" model suffix is a

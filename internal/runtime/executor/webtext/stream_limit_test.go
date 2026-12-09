@@ -327,3 +327,87 @@ func TestSendRefundOnAccountLevelRejection(t *testing.T) {
 		}
 	})
 }
+
+// A reminder POST that only produced whitespace before the in-stream usage
+// limit shows nothing to the client: its send is refunded, so the healthy
+// account B can still send the reminder (net sends <= 2) and its valid call
+// succeeds. Covers the ACTION and the buffered <tool_call> modes.
+func TestWhitespaceBeforeStreamLimitRefundsSend(t *testing.T) {
+	type mode struct {
+		name    string
+		harness func(t *testing.T) *harness
+		source  sdktranslator.Format
+		payload string
+		first   fakeReply
+		valid   fakeReply
+		want    string
+	}
+	modes := []mode{
+		{"action", actionHarness, sdktranslator.FormatOpenAIResponse, actionResponsesPayload,
+			actionReply("ACTION: exec_command\n```json\n{\"cmd\": \n```"), actionReply(validLsAction), `\"cmd\":\"ls\"`},
+		{"toolcall", func(t *testing.T) *harness { return newHarness(t, webTextConfig(defaultCandidate())) },
+			sdktranslator.FormatOpenAI, chatToolHistory,
+			textReply("m-give", giveUpSample(t, "positive_opencode_py_cli_csvq.txt")), textReply("m-call", toolCallPytest), "pytest -q"},
+	}
+	for _, m := range modes {
+		for _, blank := range []string{"\n", " \n\t"} {
+			for _, stream := range []bool{false, true} {
+				t.Run(m.name+map[bool]string{false: "/execute", true: "/stream"}[stream]+map[bool]string{true: "/newline", false: "/spaces"}[blank == "\n"], func(t *testing.T) {
+					cliproxyauth.ClearWebTextCapsForTest()
+					t.Cleanup(cliproxyauth.ClearWebTextCapsForTest)
+					h := m.harness(t)
+					h.clock.now = time.Now()
+					h.web.replies = []fakeReply{m.first, usageLimitReply(assistantMsg("m-blank", blank, "gpt-6-t-mini")), m.valid}
+					ctx := cliproxyexecutor.WithWebTextSendBudget(context.Background(), 2)
+					req, opts := h.request(m.source, m.payload, stream)
+					var errA error
+					if stream {
+						var result *cliproxyexecutor.StreamResult
+						if result, errA = h.exec.ExecuteStream(ctx, h.auth, req, opts); result != nil {
+							t.Fatal("account A: stream started")
+						}
+					} else {
+						_, errA = h.exec.Execute(ctx, h.auth, req, opts)
+					}
+					requireStreamLimitCap(t, errA, "acc-1", false)
+					if h.web.calls() != 2 {
+						t.Fatalf("account A: posts = %d, want 2", h.web.calls())
+					}
+					if used := cliproxyexecutor.WebTextSendsUsed(ctx); used != 1 {
+						t.Fatalf("account A: sends used = %d, want 1 after the refund", used)
+					}
+
+					authB := &cliproxyauth.Auth{ID: "auth-2", Provider: "codex", Metadata: map[string]any{"access_token": "oauth-token-b", "account_id": "acc-2"}}
+					var out string
+					var errB error
+					if stream {
+						result, errStream := h.exec.ExecuteStream(ctx, authB, req, opts)
+						errB = errStream
+						if result != nil {
+							var b strings.Builder
+							for chunk := range result.Chunks {
+								if chunk.Err != nil {
+									errB = chunk.Err
+								}
+								b.Write(chunk.Payload)
+							}
+							out = b.String()
+						}
+					} else {
+						resp, errExec := h.exec.Execute(ctx, authB, req, opts)
+						out, errB = string(resp.Payload), errExec
+					}
+					if errB != nil || !strings.Contains(out, m.want) {
+						t.Fatalf("account B: err %v\n%s", errB, out)
+					}
+					if h.web.calls() != 3 {
+						t.Fatalf("posts = %d, want 3", h.web.calls())
+					}
+					if used := cliproxyexecutor.WebTextSendsUsed(ctx); used != 2 {
+						t.Fatalf("net sends = %d, want 2", used)
+					}
+				})
+			}
+		}
+	}
+}

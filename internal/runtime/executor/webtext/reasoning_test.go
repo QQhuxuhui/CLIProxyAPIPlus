@@ -15,6 +15,9 @@ import (
 
 const (
 	claudeAdaptiveMax  = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeEffortMax    = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeEffortHigh   = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"high"},"messages":[{"role":"user","content":"Say hello"}]}`
+	chatReasoningMax   = `{"model":"gpt-6-web","reasoning":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
 	claudeAdaptiveHigh = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"messages":[{"role":"user","content":"Say hello"}]}`
 	claudeBudget       = `{"model":"gpt-6-web","max_tokens":40000,"thinking":{"type":"enabled","budget_tokens":31999},"messages":[{"role":"user","content":"Say hello"}]}`
 	claudeEnabledOnly  = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"enabled"},"messages":[{"role":"user","content":"Say hello"}]}`
@@ -37,6 +40,10 @@ func TestValidateReasoningLevels(t *testing.T) {
 	}{
 		{"claude adaptive max", testAlias, formatClaude, claudeAdaptiveMax, true, "max"},
 		{"claude adaptive high", testAlias, formatClaude, claudeAdaptiveHigh, false, ""},
+		{"claude effort max without thinking", testAlias, formatClaude, claudeEffortMax, true, "max"},
+		{"claude effort high without thinking", testAlias, formatClaude, claudeEffortHigh, false, ""},
+		{"chat reasoning object max", testAlias, formatOpenAI, chatReasoningMax, true, "max"},
+		{"suffix high overrides claude effort max", testAlias + "(high)", formatClaude, claudeEffortMax, false, ""},
 		{"claude budget", testAlias, formatClaude, claudeBudget, false, ""},
 		{"claude enabled without budget is auto", testAlias, formatClaude, claudeEnabledOnly, false, ""},
 		{"responses max", testAlias, formatResponses, responsesMax, true, "max"},
@@ -81,6 +88,16 @@ func TestExecutorRejectsUnsupportedReasoningWithoutUpstream(t *testing.T) {
 		t.Fatal("execute accepted max")
 	} else if code, status := gwCode(t, err); code != CodeUnsupportedReasoning || status != 529 {
 		t.Fatalf("execute error %s/%d", code, status)
+	}
+	if _, err := h.execute(t, sdktranslator.FormatClaude, claudeEffortMax); err == nil {
+		t.Fatal("execute accepted output_config.effort max without thinking")
+	} else if code, status := gwCode(t, err); code != CodeUnsupportedReasoning || status != 529 {
+		t.Fatalf("execute error %s/%d", code, status)
+	}
+	if _, err, _ := h.stream(t, sdktranslator.FormatClaude, claudeEffortMax); err == nil {
+		t.Fatal("stream accepted output_config.effort max without thinking")
+	} else if code, _ := gwCode(t, err); code != CodeUnsupportedReasoning {
+		t.Fatalf("stream error %s", code)
 	}
 	if _, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responsesMax); err == nil {
 		t.Fatal("stream accepted max")
@@ -130,9 +147,13 @@ func TestManagerUnsupportedReasoningFixed529(t *testing.T) {
 			t.Fatalf("error = %T %v", err, err)
 		}
 	}
-	for _, stream := range []bool{false, true} {
-		req := cliproxyexecutor.Request{Model: testAlias, Payload: []byte(claudeAdaptiveMax), Format: sdktranslator.FormatClaude}
-		opts := cliproxyexecutor.Options{Stream: stream, SourceFormat: sdktranslator.FormatClaude, OriginalRequest: []byte(claudeAdaptiveMax)}
+	for _, c := range []struct {
+		stream bool
+		body   string
+	}{{false, claudeAdaptiveMax}, {true, claudeAdaptiveMax}, {false, claudeEffortMax}, {true, claudeEffortMax}} {
+		stream := c.stream
+		req := cliproxyexecutor.Request{Model: testAlias, Payload: []byte(c.body), Format: sdktranslator.FormatClaude}
+		opts := cliproxyexecutor.Options{Stream: stream, SourceFormat: sdktranslator.FormatClaude, OriginalRequest: []byte(c.body)}
 		if stream {
 			result, err := m.ExecuteStream(context.Background(), []string{"codex"}, req, opts)
 			if err == nil && result != nil {
