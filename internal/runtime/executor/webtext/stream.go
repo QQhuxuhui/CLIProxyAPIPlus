@@ -1193,6 +1193,41 @@ func mergeTagCounts(dst *map[string]int, src map[string]int, limit int) {
 	}
 }
 
+// actionPart is one delivered text of an ACTION reply and the index of the
+// message it came from.
+type actionPart struct {
+	msg  int
+	text string
+}
+
+// actionPlainParts returns the delivered text of each visible message of an
+// ACTION reply without an action or a final answer (headers stripped, search
+// references rendered), up to the first message with unknown content.
+func (p *Processor) actionPlainParts(texts []messageText) []actionPart {
+	terminal := p.opts.Request.Terminal
+	var parts []actionPart
+	for i := range texts {
+		if texts[i].lost {
+			break
+		}
+		text := texts[i].text.String()
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		if len(p.refs) > 0 && i < len(p.texts) {
+			raw := p.texts[i].text.String()
+			c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs}
+			text = c.Push(raw) + c.Flush()
+		}
+		text = stripActionHeaders(text, terminal)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		parts = append(parts, actionPart{msg: i, text: text})
+	}
+	return parts
+}
+
 // knownActionText joins the text of the reply messages before the first one
 // with unknown content.
 func knownActionText(texts []messageText) string {
@@ -1244,10 +1279,10 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, reason)
 	}
 	if d.unresolved {
-		// A give-up reply (§4.5 #6) or one with unknown content goes to the
-		// reminder even when it also ran a built-in command: that command is
-		// never rewritten.
-		noRewrite := d.lost || (p.opts.Request.GiveUpCheck() && IsGiveUp(stripActionHeaders(knownActionText(texts), p.opts.Request.Terminal)))
+		// A give-up or announce-only reply (§4.5 #6, D14) or one with
+		// unknown content goes to the reminder even when it also ran a
+		// built-in command: that command is never rewritten.
+		noRewrite := d.lost || p.opts.Request.givesUp(stripActionHeaders(knownActionText(texts), p.opts.Request.Terminal))
 		return nil, outcome, &actionUnresolvedError{reason: d.reason, noRewrite: noRewrite}
 	}
 	// Protocol headers never reach the client as text (§4.5 (c)).
@@ -1257,29 +1292,42 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		// action (§4.5 #6, D14).
 		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable or only announced a step", noRewrite: true}
 	}
-	src := -1
+	// The delivered parts: the final answer of a terminal action, or each
+	// plain message at its own timeline position (R2-0) so its phase and the
+	// reasoning between messages keep their order.
+	var parts []actionPart
 	if d.textMsg >= 0 {
-		src = d.textMsg
-	} else if n := len(texts); n > 0 {
-		src = n - 1
+		// Search references only change the delivered text (R2-4): the
+		// decision above saw the markers in their minimal form.
+		parts = []actionPart{{msg: d.textMsg, text: p.displayActionText(d, d.text)}}
+	} else {
+		parts = p.actionPlainParts(texts)
 	}
-	if src >= 0 {
-		p.curID, p.curSlug, p.curPhase = texts[src].id, texts[src].slug, texts[src].phase
+	if len(parts) == 0 {
+		if n := len(texts); n > 0 {
+			p.curID, p.curSlug, p.curPhase = texts[n-1].id, texts[n-1].slug, texts[n-1].phase
+		}
 	}
-	// Search references only change the delivered text (R2-4): the decision
-	// above saw the markers in their minimal form.
-	d.text = p.displayActionText(d, d.text)
 	// The final text is already UI-cleaned; it runs through the stop and
-	// budget stages. Reasoning keeps its place around the source message.
+	// budget stages. Reasoning keeps its place around the source messages.
 	p.committed = true
 	p.recordOnly = false
-	key := len(p.order)
-	if src >= 0 {
-		key = p.orderIndex(texts[src].id)
-	}
 	next := 0
-	p.emitTimelineBefore(&next, key)
-	p.emitText(d.text)
+	for k, part := range parts {
+		reasoned := p.emitTimelineBefore(&next, p.orderIndex(texts[part.msg].id))
+		if p.proxyEnd != EndNone {
+			break
+		}
+		p.curID, p.curSlug, p.curPhase = texts[part.msg].id, texts[part.msg].slug, texts[part.msg].phase
+		text := part.text
+		if k > 0 && !reasoned {
+			text = "\n\n" + text
+		}
+		p.emitText(text)
+		if p.proxyEnd != EndNone {
+			break
+		}
+	}
 	p.flushStop()
 	p.flushBudget()
 	if p.proxyEnd == EndNone {

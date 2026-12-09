@@ -485,22 +485,9 @@ func Build(opts BuildOptions) (*Request, error) {
 		return nil, errSchemas
 	}
 
-	var frags []fragment
-	if instr := strings.TrimSpace(root.Get("instructions").String()); instr != "" {
-		frags = append(frags, fragment{role: RoleSystem, text: root.Get("instructions").String(), kind: fragPlain})
-	}
-	input := root.Get("input")
-	switch {
-	case input.Type == gjson.String:
-		frags = append(frags, fragment{role: RoleUser, text: input.String(), kind: fragPlain})
-	case input.IsArray():
-		for _, item := range input.Array() {
-			converted, errItem := convertItem(item, opts.GatewayStatus)
-			if errItem != nil {
-				return nil, errItem
-			}
-			frags = append(frags, converted...)
-		}
+	frags, errFrags := requestFragments(root, opts.GatewayStatus)
+	if errFrags != nil {
+		return nil, errFrags
 	}
 
 	protocol := selectProtocol(tools.Active(), opts.SourceFormat, opts.ToolProtocol)
@@ -552,10 +539,49 @@ func Build(opts BuildOptions) (*Request, error) {
 	return req, nil
 }
 
+// requestFragments converts the instructions and input of a Responses-form
+// body into fragments.
+func requestFragments(root gjson.Result, gatewayStatus int) ([]fragment, error) {
+	var frags []fragment
+	if instr := strings.TrimSpace(root.Get("instructions").String()); instr != "" {
+		frags = append(frags, fragment{role: RoleSystem, text: root.Get("instructions").String(), kind: fragPlain})
+	}
+	input := root.Get("input")
+	switch {
+	case input.Type == gjson.String:
+		frags = append(frags, fragment{role: RoleUser, text: input.String(), kind: fragPlain})
+	case input.IsArray():
+		for _, item := range input.Array() {
+			converted, errItem := convertItem(item, gatewayStatus)
+			if errItem != nil {
+				return nil, errItem
+			}
+			frags = append(frags, converted...)
+		}
+	}
+	return frags, nil
+}
+
+// ClientPublicTexts returns the public texts (R2-7) of the client's own
+// request translated to the Responses form before thinking and admin payload
+// rules, so neither changes the reported input tokens.
+func ClientPublicTexts(body []byte, gatewayStatus int) ([]string, error) {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return nil, NewUnsupportedHistory(gatewayStatus, "request body is not valid JSON")
+	}
+	root := gjson.ParseBytes(body)
+	frags, errFrags := requestFragments(root, gatewayStatus)
+	if errFrags != nil {
+		return nil, errFrags
+	}
+	return publicTexts(frags, root.Get("tools")), nil
+}
+
 // publicTexts returns the client's own content of a request: every fragment
 // as the client gave it (text, call name with arguments or input, result
 // output) and the raw tool declarations. Nothing the proxy adds (identity,
-// protocol heads, tool block, continue prompts, reminders) is included.
+// protocol heads, tool block, continue prompts, reminders, the compaction
+// summary prefix) is included.
 func publicTexts(frags []fragment, tools gjson.Result) []string {
 	out := make([]string, 0, len(frags)+1)
 	for _, f := range frags {
@@ -569,7 +595,12 @@ func publicTexts(frags []fragment, tools gjson.Result) []string {
 		case fragToolResult:
 			out = append(out, f.output)
 		default:
-			out = append(out, f.text)
+			text := f.text
+			if f.summary {
+				// The compaction summary prefix is proxy text.
+				text = strings.TrimPrefix(text, compactionSummaryPrefix)
+			}
+			out = append(out, text)
 		}
 	}
 	if tools.IsArray() && len(tools.Array()) > 0 {

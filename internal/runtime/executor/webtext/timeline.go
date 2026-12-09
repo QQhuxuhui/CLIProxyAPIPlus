@@ -156,40 +156,21 @@ func (p *Processor) PlaceRewrite(call *ToolCall, msgID string) []Op {
 	return out
 }
 
-// displayActionText returns the delivered ACTION text rendered with the
-// search references (links, navigation lists). The decision itself was made
-// on the minimal marker form; when the rendered messages do not give the
-// same terminal section the minimal text is kept.
+// displayActionText returns the delivered ACTION final answer (message
+// d.textMsg) rendered with the search references (links, navigation lists).
+// The decision itself was made on the minimal marker form; when the rendered
+// message does not give the same terminal section the minimal text is kept.
 func (p *Processor) displayActionText(d actionDecision, minimal string) string {
-	if len(p.refs) == 0 {
+	if len(p.refs) == 0 || d.textMsg < 0 || d.textMsg >= len(p.texts) || p.texts[d.textMsg].lost {
 		return minimal
 	}
-	display := make([]string, 0, len(p.texts))
-	for i := range p.texts {
-		if p.texts[i].lost {
-			break
-		}
-		raw := p.texts[i].text.String()
-		c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs}
-		display = append(display, c.Push(raw)+c.Flush())
-	}
+	raw := p.texts[d.textMsg].text.String()
+	c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs}
 	terminal := p.opts.Request.Terminal
-	if d.textMsg >= 0 {
-		if d.textMsg >= len(display) {
-			return minimal
-		}
-		for _, a := range ParseActions(display[d.textMsg], terminal) {
-			if a.Terminal {
-				return stripActionHeaders(a.Final, terminal)
-			}
-		}
-		return minimal
-	}
-	var plain []string
-	for _, text := range display {
-		if strings.TrimSpace(text) != "" {
-			plain = append(plain, text)
+	for _, a := range ParseActions(c.Push(raw)+c.Flush(), terminal) {
+		if a.Terminal {
+			return stripActionHeaders(a.Final, terminal)
 		}
 	}
-	return stripActionHeaders(strings.Join(plain, "\n\n"), terminal)
+	return minimal
 }

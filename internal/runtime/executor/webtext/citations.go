@@ -126,24 +126,31 @@ func labelState(line string) (ok, complete bool) {
 type outShaper struct {
 	// partial holds an incomplete UTF-8 sequence at the end of a chunk.
 	partial string
-	ws      string
+	ws      []byte
 	// midLine is set once the current line was released.
 	midLine bool
 	line    string
-	label   bool
-	dropped bool
+	// lineRunes counts the runes of line; a line longer than maxLabelLine
+	// is never a label, which keeps the label check bounded per character.
+	lineRunes int
+	label     bool
+	dropped   bool
 }
+
+// maxLabelLine bounds the held start of a line that can still become a
+// citation label line (runes).
+const maxLabelLine = 40
 
 func isHSpace(s string) bool { return s == " " || s == "\t" }
 
 // put writes one character through the whitespace hold.
 func (s *outShaper) put(out *strings.Builder, ch string) {
 	if isHSpace(ch) {
-		s.ws += ch
+		s.ws = append(s.ws, ch...)
 		return
 	}
-	out.WriteString(s.ws)
-	s.ws = ""
+	out.Write(s.ws)
+	s.ws = s.ws[:0]
 	out.WriteString(ch)
 	if ch == "\n" {
 		s.midLine = false
@@ -160,7 +167,7 @@ func (s *outShaper) putAll(out *strings.Builder, text string) {
 }
 
 func (s *outShaper) resetLine() {
-	s.line, s.label, s.dropped = "", false, false
+	s.line, s.lineRunes, s.label, s.dropped = "", 0, false, false
 }
 
 // write passes cleaner output t on.
@@ -186,10 +193,13 @@ func (s *outShaper) write(out *strings.Builder, t string) {
 				s.resetLine()
 				continue
 			}
-			if ok, complete := labelState(s.line + ch); ok {
-				s.line += ch
-				s.label = complete
-				continue
+			if s.lineRunes < maxLabelLine {
+				if ok, complete := labelState(s.line + ch); ok {
+					s.line += ch
+					s.lineRunes++
+					s.label = complete
+					continue
+				}
 			}
 			held := s.line
 			s.resetLine()
@@ -202,11 +212,12 @@ func (s *outShaper) write(out *strings.Builder, t string) {
 
 // markerDropped reports a marker that rendered to nothing.
 func (s *outShaper) markerDropped() {
-	s.ws = ""
+	s.ws = s.ws[:0]
 	if s.midLine {
 		return
 	}
 	s.line = strings.TrimRight(s.line, " \t")
+	s.lineRunes = utf8.RuneCountInString(s.line)
 	_, s.label = labelState(s.line)
 	if s.label {
 		s.dropped = true
@@ -230,7 +241,7 @@ func (s *outShaper) flush() string {
 		}
 		s.resetLine()
 	}
-	out.WriteString(s.ws)
-	s.ws = ""
+	out.Write(s.ws)
+	s.ws = s.ws[:0]
 	return out.String()
 }

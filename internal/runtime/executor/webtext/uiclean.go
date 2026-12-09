@@ -1409,6 +1409,33 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 			held := false
 			for i < len(buf) {
 				c := buf[i]
+				if c == markerStart[0] {
+					// A private-use marker is display content (R2-4): its
+					// body (a citation title, a link) is never scanned for
+					// tool calls. The cleaner renders it after segmentation.
+					rest := buf[i:]
+					if len(rest) < len(markerStart) && strings.HasPrefix(markerStart, rest) && !final {
+						held = true
+						break
+					}
+					if strings.HasPrefix(rest, markerStart) {
+						end := strings.Index(rest, markerEnd)
+						if end < 0 && !final && len(rest) <= maxPendingMarker {
+							held = true
+							break
+						}
+						for k := 0; k < len(markerStart); k++ {
+							t.code.char(markerStart[k])
+						}
+						if end < 0 {
+							// Unterminated: only its start character is skipped.
+							i += len(markerStart)
+						} else {
+							i += end + len(markerEnd)
+						}
+						continue
+					}
+				}
 				if isMarkRun(c) {
 					n := markRun(buf, i)
 					if i+n == len(buf) && !final {

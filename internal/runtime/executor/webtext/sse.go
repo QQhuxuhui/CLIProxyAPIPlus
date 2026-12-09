@@ -365,6 +365,13 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 			return d.newMessage(msg)
 		}
 	}
+	// A batch of patch operations is dispatched before any content handler:
+	// a batch frame without "p" inherits the path of the previous frame
+	// (for example search metadata) and must not be taken as that path's
+	// content, which would drop the text appends and status it carries.
+	if list, ok := value.([]any); ok && (operation == "patch" || (!hasPath && isPatchList(list))) {
+		return d.applyBatch(list)
+	}
 	if d.cur.isContainerExec() && operation != "patch" && d.applyExecContent(path, operation, value) {
 		return nil
 	}
@@ -382,16 +389,8 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 		// New message objects were handled above.
 		return nil
 	case []any:
-		if operation == "patch" || isPatchList(val) {
-			var out []Event
-			for _, x := range val {
-				sub, ok := x.(map[string]any)
-				if !ok {
-					continue
-				}
-				out = append(out, d.applyOp(sub, false)...)
-			}
-			return out
+		if isPatchList(val) {
+			return d.applyBatch(val)
 		}
 		return nil
 	case string:
@@ -399,6 +398,19 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 	default:
 		return nil
 	}
+}
+
+// applyBatch applies each patch operation of a batch in order.
+func (d *Decoder) applyBatch(list []any) []Event {
+	var out []Event
+	for _, x := range list {
+		sub, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, d.applyOp(sub, false)...)
+	}
+	return out
 }
 
 // isPatchList reports whether a list value is a batch of patch operations.
