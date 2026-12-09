@@ -119,6 +119,9 @@ type Processor struct {
 	// texts is the raw text of each visible (non-echo) message, kept to
 	// rebuild the output when upstream replaces a message before delivery.
 	texts []messageText
+	// order holds the visible (non-echo) messages in creation order (ACTION
+	// mode), so text of an earlier message is kept in its place.
+	order []messageRef
 
 	// current upstream message
 	curID      string
@@ -157,6 +160,11 @@ type Processor struct {
 	// the same message updates visSlug/callSlug.
 	visMsg  string
 	callMsg string
+}
+
+type messageRef struct {
+	id   string
+	slug string
 }
 
 type messageText struct {
@@ -211,8 +219,14 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		_, p.curEcho = p.historyIDs()[ev.MsgID]
 		if p.curEcho {
 			p.counters.EchoMessagesDropped++
+		} else if p.action {
+			p.order = append(p.order, messageRef{id: ev.MsgID, slug: ev.Slug})
 		}
 	case EventTextDelta:
+		if p.action && ev.MsgID != p.curID {
+			p.applyEarlierText(ev)
+			break
+		}
 		if p.curEcho || ev.Text == "" {
 			break
 		}
@@ -229,6 +243,10 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		p.observeEcho(ev.Text)
 		p.feed(text)
 	case EventReplaceText:
+		if p.action && ev.MsgID != p.curID {
+			p.applyEarlierText(ev)
+			break
+		}
 		if p.curEcho || ev.MsgID != p.curID {
 			break
 		}
@@ -329,14 +347,99 @@ func (p *Processor) setFinalText(ev Event) {
 	if ev.Text == "" && !ev.Lost {
 		return
 	}
-	mt := messageText{id: ev.MsgID, lost: ev.Lost}
-	if ev.MsgID == p.curID {
-		mt.slug = p.curSlug
-		p.curStarted = true
-		p.anyText = true
+	if ev.MsgID != p.curID {
+		i := p.insertText(ev.MsgID)
+		p.texts[i].text.WriteString(ev.Text)
+		p.texts[i].lost = ev.Lost
+		return
 	}
+	mt := messageText{id: ev.MsgID, lost: ev.Lost, slug: p.curSlug}
+	p.curStarted = true
+	p.anyText = true
 	mt.text.WriteString(ev.Text)
 	p.texts = append(p.texts, mt)
+}
+
+// applyEarlierText applies a text delta or replacement addressed to a
+// visible message other than the current one (ACTION mode): the decoder can
+// switch back to an earlier message index, and its text must stay in that
+// message's entry so the reply is decided on each message's final text.
+func (p *Processor) applyEarlierText(ev Event) {
+	if _, echo := p.historyIDs()[ev.MsgID]; echo {
+		return
+	}
+	i := -1
+	for j := len(p.texts) - 1; j >= 0; j-- {
+		if p.texts[j].id == ev.MsgID {
+			i = j
+			break
+		}
+	}
+	if i < 0 {
+		if ev.Text == "" {
+			return
+		}
+		i = p.insertText(ev.MsgID)
+	}
+	// The entry may have been moved by an earlier slice change, so the
+	// builder is reset before it is written (a moved non-zero builder must
+	// not be written to).
+	prev := ""
+	if ev.Kind != EventReplaceText {
+		prev = p.texts[i].text.String()
+	}
+	p.texts[i].text.Reset()
+	p.texts[i].text.WriteString(prev)
+	p.texts[i].text.WriteString(ev.Text)
+}
+
+// insertText adds an empty entry for a message that is not the current one,
+// placed by message creation order, and returns its index. The current
+// message is always the latest created, so its entry stays last.
+func (p *Processor) insertText(id string) int {
+	pos, slug := -1, ""
+	for k, ref := range p.order {
+		if ref.id == id {
+			pos, slug = k, ref.slug
+			break
+		}
+	}
+	at := len(p.texts)
+	if p.curStarted && at > 0 {
+		at-- // keep the current message's entry last
+	}
+	if pos >= 0 {
+		for j := range p.texts {
+			if p.orderIndex(p.texts[j].id) > pos {
+				at = j
+				break
+			}
+		}
+	}
+	// Rebuild the entries in a new slice: builders are written in place
+	// rather than copied, since a copied non-zero builder must not grow.
+	old := p.texts
+	p.texts = make([]messageText, len(old)+1)
+	for j := range old {
+		k := j
+		if j >= at {
+			k = j + 1
+		}
+		p.texts[k].id, p.texts[k].slug, p.texts[k].lost = old[j].id, old[j].slug, old[j].lost
+		p.texts[k].text.WriteString(old[j].text.String())
+	}
+	p.texts[at].id, p.texts[at].slug = id, slug
+	return at
+}
+
+// orderIndex returns the creation position of a message (-1 when unknown).
+func (p *Processor) orderIndex(id string) int {
+	for k, ref := range p.order {
+		if ref.id == id {
+			return k
+		}
+	}
+	return -1
 }
 
 // updateSlug applies a model slug that a later snapshot of the current

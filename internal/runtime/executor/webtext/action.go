@@ -25,7 +25,8 @@ type ParsedAction struct {
 	Reason    string
 }
 
-// actionHeaderRe matches an ACTION header line at the top level.
+// actionHeaderRe matches an ACTION header line at column 0 (no leading
+// whitespace) at the top level.
 var actionHeaderRe = regexp.MustCompile(`^ACTION:\s*([\w.\-:/]+)\s*$`)
 
 // fenceOpen reports whether line opens a fence and returns the marker
@@ -72,8 +73,58 @@ func fenceCloses(line string, c byte, n int) bool {
 	return strings.TrimSpace(trimmed[run:]) == ""
 }
 
+// listFenceOpen reports whether line is a list item ("-", "*", "+", "N." or
+// "N)" followed by spaces) whose content opens a fence. It returns the fence
+// marker, its run length and the content indent of the item (leading spaces,
+// marker and the spaces after it).
+func listFenceOpen(line string) (byte, int, int, bool) {
+	lead := len(line) - len(strings.TrimLeft(line, " "))
+	rest := line[lead:]
+	width := 0
+	switch {
+	case rest == "":
+		return 0, 0, 0, false
+	case rest[0] == '-' || rest[0] == '*' || rest[0] == '+':
+		width = 1
+	default:
+		for width < len(rest) && width < 9 && rest[width] >= '0' && rest[width] <= '9' {
+			width++
+		}
+		if width == 0 || width >= len(rest) || (rest[width] != '.' && rest[width] != ')') {
+			return 0, 0, 0, false
+		}
+		width++
+	}
+	spaces := 0
+	for width+spaces < len(rest) && rest[width+spaces] == ' ' {
+		spaces++
+	}
+	// Five or more spaces after the marker start indented code, not a fence.
+	if spaces == 0 || spaces > 4 {
+		return 0, 0, 0, false
+	}
+	indent := lead + width + spaces
+	c, n, _, ok := fenceOpen(line[indent:])
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return c, n, indent, true
+}
+
+// indentedFenceCloses reports whether line closes a fence of marker c and
+// length n opened inside a list item with the given content indent: the line
+// starts with that indent and the rest is a closing fence.
+func indentedFenceCloses(line string, c byte, n, indent int) bool {
+	if len(line) < indent || strings.TrimLeft(line[:indent], " ") != "" {
+		return false
+	}
+	return fenceCloses(line[indent:], c, n)
+}
+
 // ParseActions scans one reply message for ACTION blocks. A header is only
-// recognized at the top level (outside any fence). Every header except the
+// recognized at the top level: at column 0 and outside any fence, including
+// a fence opened inside a list item (closed by a matching fence at the item's
+// content indent or by the end of the reply). Every header except the
 // terminal one must be followed (blank lines allowed) by one fence, which is
 // consumed up to its matching closing fence before the scan continues, so
 // ACTION lines, nested backticks or the terminal name inside the argument
@@ -93,7 +144,15 @@ func ParseActions(text, terminal string) []ParsedAction {
 			i = j
 			continue
 		}
-		m := actionHeaderRe.FindStringSubmatch(strings.TrimSpace(line))
+		if c, n, indent, ok := listFenceOpen(line); ok {
+			j := i + 1
+			for j < len(lines) && !indentedFenceCloses(lines[j], c, n, indent) {
+				j++
+			}
+			i = j
+			continue
+		}
+		m := actionHeaderRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
