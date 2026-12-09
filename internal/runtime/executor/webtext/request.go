@@ -581,10 +581,14 @@ func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus 
 	}
 	tools := clientToolDeclarations(root)
 	publicFrags := frags
+	user = userTexts(frags)
 	var results []string
 	if len(source) > 0 && gjson.ValidBytes(source) {
 		src := gjson.ParseBytes(source)
 		tools = sourceToolDeclarations(sourceFormat, src)
+		if texts, ok := sourceUserTexts(sourceFormat, src); ok {
+			user = texts
+		}
 		if raw, ok := sourceToolResults(sourceFormat, src); ok {
 			// The tool results are counted as submitted, not as the
 			// translator shortened them.
@@ -597,7 +601,37 @@ func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus 
 			results = raw
 		}
 	}
-	return append(publicTexts(publicFrags, tools), results...), userTexts(frags), nil
+	return append(publicTexts(publicFrags, tools), results...), user, nil
+}
+
+// sourceUserTexts returns the user message texts of a client body in its own
+// protocol when the translator splits one message: a Gemini content becomes
+// one message per text part, so its parts are joined back into one text
+// (thought parts, tool results and other non-text parts skipped). ok is false
+// for the other protocols, whose translated messages are read.
+func sourceUserTexts(sourceFormat string, root gjson.Result) (out []string, ok bool) {
+	if sourceFormat != formatGemini {
+		return nil, false
+	}
+	for _, content := range root.Get("contents").Array() {
+		if role := content.Get("role").String(); role != "" && role != "user" {
+			continue
+		}
+		var parts []string
+		for _, part := range content.Get("parts").Array() {
+			text := part.Get("text")
+			if text.Type != gjson.String || part.Get("thought").Bool() {
+				continue
+			}
+			if t := realUserText(text.String()); strings.TrimSpace(t) != "" {
+				parts = append(parts, t)
+			}
+		}
+		if len(parts) > 0 {
+			out = append(out, strings.Join(parts, "\n\n"))
+		}
+	}
+	return out, true
 }
 
 // sourceToolResults returns the tool results of a client body in its own

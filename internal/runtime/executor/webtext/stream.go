@@ -269,6 +269,7 @@ func (p *Processor) Produced() bool {
 // still held by the buffered stages, has visible content after UI cleaning. A
 // lost message counts as visible: its content is unknown.
 func (p *Processor) pendingVisible() bool {
+	toolCall := p.opts.Request != nil && p.opts.Request.Protocol == ProtocolToolCall
 	for i := range p.texts {
 		if p.texts[i].lost {
 			return true
@@ -279,7 +280,9 @@ func (p *Processor) pendingVisible() bool {
 		}
 		// The attempt's search references render a resolvable navigation
 		// list as visible links, as the delivered text would show it.
-		c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs}
+		// In the ToolCall protocol the tool segmenter discards an
+		// unterminated marker before the cleaner sees it.
+		c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs, dropUnclosed: toolCall}
 		if strings.TrimSpace(c.Push(raw)+c.Flush()) != "" {
 			return true
 		}
@@ -1153,6 +1156,12 @@ func (p *Processor) finishBufferedToolCall() error {
 		// and only the reminder, since the unknown part may be a give-up.
 		p.committed = false
 		return &actionUnresolvedError{reason: "upstream changed a reply message in an unsupported way", noRewrite: true}
+	}
+	if p.proxyEnd.ProxyEnded() {
+		// A stop sequence or the output budget already ended the reply: the
+		// delivered text is its result, and text past the cut never decides
+		// a retry.
+		return nil
 	}
 	if req.givesUp(p.decisionText()) {
 		p.committed = false

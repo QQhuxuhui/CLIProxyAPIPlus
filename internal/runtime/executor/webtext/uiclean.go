@@ -695,6 +695,10 @@ type uiCleaner struct {
 	// decision renders markers in the form the ACTION decision sees (R2-4):
 	// no titles, no URLs, navlist removed; only an entity keeps its name.
 	decision bool
+	// dropUnclosed discards an unterminated marker up to its end character
+	// or the end of the stream, as the tool segmenter does, while complete
+	// markers keep their display form (the ToolCall visibility check).
+	dropUnclosed bool
 	// shape holds trailing horizontal whitespace and possible orphan
 	// citation label lines back from the output (citations.go).
 	shape outShaper
@@ -948,6 +952,11 @@ func (u *uiCleaner) leadInCode() bool {
 	return tmp.inCode()
 }
 
+// skipsMarkers reports whether marker bodies are kept out of the text the
+// way the decision and the tool segmenter see it: an unterminated marker is
+// discarded and a marker inside a writing block is handled like any other.
+func (u *uiCleaner) skipsMarkers() bool { return u.decision || u.dropUnclosed }
+
 // Push feeds text and returns the cleaned text that can be emitted.
 func (u *uiCleaner) Push(s string) string { return u.run(s, false) }
 
@@ -1050,9 +1059,41 @@ func (u *uiCleaner) clean(s string, final bool) string {
 			u.pending = buf[len(buf)-keep:]
 			return out.String()
 		}
-		if u.writing {
+		if u.writing && !(u.skipsMarkers() && strings.HasPrefix(buf[i:], markerStart)) {
 			rest := buf[i:]
 			nl := strings.IndexByte(rest, '\n')
+			if u.skipsMarkers() {
+				// In the decision form a marker inside a writing block is
+				// handled like one outside it (R2-4): the text before it
+				// goes out, the marker takes the path below. A marker
+				// start split at the end of the chunk waits for the rest.
+				seg := rest
+				if nl >= 0 {
+					seg = rest[:nl]
+				}
+				ms := strings.Index(seg, markerStart)
+				if ms < 0 && nl < 0 && !final {
+					for n := min(len(seg), len(markerStart)-1); n > 0; n-- {
+						if strings.HasPrefix(markerStart, seg[len(seg)-n:]) {
+							ms = len(seg) - n
+							break
+						}
+					}
+				}
+				if ms >= 0 {
+					if ms > 0 {
+						emit(rest[:ms])
+						i += ms
+					}
+					u.writingMid = true
+					if !strings.HasPrefix(buf[i:], markerStart) {
+						// Only a split marker start is left.
+						u.pending = buf[i:]
+						return out.String()
+					}
+					continue
+				}
+			}
 			if !u.writingMid {
 				line := rest
 				if nl >= 0 {
@@ -1105,7 +1146,7 @@ func (u *uiCleaner) clean(s string, final bool) string {
 				// reaches a decision (R2-4). For display only its start
 				// character is dropped and the body stays visible text, so a
 				// stray marker start does not lose the rest of the answer.
-				if u.decision {
+				if u.skipsMarkers() {
 					u.skipMarker = true
 				}
 				i += len(markerStart)
@@ -1114,8 +1155,13 @@ func (u *uiCleaner) clean(s string, final bool) string {
 			body := buf[i+len(markerStart) : i+end]
 			countTag(&u.Tags, "marker:"+strings.SplitN(body, markerSep, 2)[0], 0)
 			text := ""
-			if !u.decision || strings.HasPrefix(body, "entity"+markerSep) {
+			if !u.decision {
 				text = markerText(body, u.refs)
+			} else if strings.HasPrefix(body, "entity"+markerSep) {
+				// The decision form keeps an entity's name on one line: a
+				// name never forms an ACTION header and its fenced block,
+				// which need lines of their own (R2-4).
+				text = strings.TrimSpace(lineBreaks.Replace(markerText(body, nil)))
 			}
 			if text != "" {
 				endLead()
