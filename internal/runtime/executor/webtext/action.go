@@ -54,17 +54,22 @@ func fenceOpen(line string) (byte, int, string, bool) {
 }
 
 // fenceCloses reports whether line closes a fence of marker c and length n.
+// Like an opening fence (CommonMark), a closing fence has at most three
+// spaces of indentation, a run of at least n marker characters c and only
+// whitespace after it; a line indented by four or more spaces never closes.
 func fenceCloses(line string, c byte, n int) bool {
-	trimmed := strings.TrimSpace(line)
-	if len(trimmed) < n {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 {
 		return false
 	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] != c {
-			return false
-		}
+	run := 0
+	for run < len(trimmed) && trimmed[run] == c {
+		run++
 	}
-	return true
+	if run < n {
+		return false
+	}
+	return strings.TrimSpace(trimmed[run:]) == ""
 }
 
 // ParseActions scans one reply message for ACTION blocks. A header is only
@@ -157,6 +162,9 @@ type actionDecision struct {
 	reason     string
 	malformed  int
 	extra      int
+	// lost is set when a message before any valid action has unknown
+	// content, so the first valid action cannot be known.
+	lost bool
 }
 
 // decideAction picks the result of an ACTION reply from its visible messages
@@ -168,6 +176,14 @@ func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin 
 	terminalFound := false
 	var plain []string
 	for i := range texts {
+		if texts[i].lost {
+			// Unknown content may hold an earlier action: only a call from
+			// a previous message is still certainly the first.
+			if d.call == nil {
+				d.lost = true
+			}
+			break
+		}
 		raw := texts[i].text.String()
 		if strings.TrimSpace(raw) != "" {
 			plain = append(plain, raw)
@@ -208,6 +224,10 @@ func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin 
 		return d
 	}
 	switch {
+	case d.lost:
+		d.unresolved = true
+		d.reason = "upstream changed a reply message in an unsupported way"
+		return d
 	case forced:
 		d.unresolved = true
 		if d.reason == "" {

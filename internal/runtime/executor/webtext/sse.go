@@ -31,6 +31,13 @@ const (
 	// EventMessageSlug reports a model slug carried by a later snapshot of
 	// the current visible assistant message (Slug is the new value).
 	EventMessageSlug
+	// EventFinalText reports the complete final content of a visible
+	// assistant message after upstream changed it in a way the text events
+	// do not express (a removal, a content or parts replacement, a truncation
+	// or an unknown operation), and after every later change of that message.
+	// Text is the full content; Lost is set when the content is unknown. Only
+	// the ACTION protocol uses it; streaming output ignores it.
+	EventFinalText
 )
 
 // Event is one decoded stream event.
@@ -49,6 +56,8 @@ type Event struct {
 	Message        string
 	ModelNotFound  bool
 	LengthExceeded bool
+	// Lost marks an EventFinalText whose message content is unknown.
+	Lost bool
 }
 
 // LengthExceededCode is the upstream business code for oversized requests.
@@ -63,9 +72,16 @@ type messageState struct {
 	contentType string
 	status      string
 	slug        string
-	// text accumulates the visible text; appends grow it in place.
-	text   []byte
-	failed bool
+	// text accumulates the visible text as reported by the text events;
+	// appends grow it in place.
+	text []byte
+	// diverged is set once an operation changed the visible content in a way
+	// the text events do not express; final is then the real content (and
+	// finalLost marks it unknown), reported with EventFinalText.
+	diverged  bool
+	final     []byte
+	finalLost bool
+	failed    bool
 	// fragment is true for a message with metadata.is_message_fragment: a
 	// piece of the answer whose text is also streamed into the merged
 	// answer message (metadata.is_merged_message), so it is not visible.
@@ -287,6 +303,11 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 	if d.cur.isContainerExec() && operation != "patch" && d.applyExecContent(path, operation, value) {
 		return nil
 	}
+	if d.cur.visible() && operation != "patch" {
+		if events, consumed := d.applyVisibleContent(path, operation, value); consumed {
+			return events
+		}
+	}
 
 	switch val := value.(type) {
 	case map[string]any:
@@ -363,7 +384,12 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 			return nil
 		}
 		d.cur.text = append(d.cur.text, value...)
-		return []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: value}}
+		out := []Event{{Kind: EventTextDelta, MsgID: d.cur.id, Text: value}}
+		if d.cur.diverged {
+			d.cur.final = append(d.cur.final, value...)
+			out = append(out, d.finalEvent())
+		}
+		return out
 	default:
 		return nil
 	}
@@ -425,6 +451,102 @@ func (d *Decoder) applyExecContent(path, operation string, value any) bool {
 	return false
 }
 
+// applyVisibleContent keeps the final content of the current visible message
+// equal to what upstream left for operations the text events do not express:
+// a removal of the text, part, parts or content empties it, a replacement of
+// the content object or parts list sets it, a truncation of ASCII text cuts
+// it, and any other operation on the text makes it unknown. String appends
+// and replacements of the visible part are left to applyString. The text
+// events (and so streaming output) are unchanged; the new content is reported
+// with EventFinalText. It reports whether the operation was consumed.
+func (d *Decoder) applyVisibleContent(path, operation string, value any) ([]Event, bool) {
+	m := d.cur
+	switch {
+	case operation == "remove":
+		switch path {
+		case codeTextPath, visiblePartPath, execContentPath + "/parts", execContentPath:
+			d.setFinal("", false)
+			return []Event{d.finalEvent()}, true
+		}
+		return nil, strings.HasPrefix(path, execContentPath+"/")
+	case path == execContentPath:
+		content, ok := value.(map[string]any)
+		if !ok || (operation != "replace" && operation != "add") {
+			return nil, false
+		}
+		var text string
+		if parts, okParts := content["parts"].([]any); okParts && len(parts) > 0 {
+			text, _ = parts[0].(string)
+		}
+		d.setFinal(text, false)
+		return []Event{d.finalEvent()}, true
+	case path == execContentPath+"/parts":
+		parts, ok := value.([]any)
+		if !ok || isPatchList(parts) || (operation != "replace" && operation != "add") {
+			return nil, false
+		}
+		var text string
+		if len(parts) > 0 {
+			text, _ = parts[0].(string)
+		}
+		d.setFinal(text, false)
+		return []Event{d.finalEvent()}, true
+	case path == visiblePartPath:
+		switch v := value.(type) {
+		case string:
+			if operation == "" || operation == "append" || operation == "add" || operation == "replace" {
+				return nil, false
+			}
+		case map[string]any:
+			if _, isMsg := v["message"]; isMsg {
+				// A new message frame that inherited the path.
+				return nil, false
+			}
+		case []any:
+			if isPatchList(v) {
+				return nil, false
+			}
+		}
+		current := m.text
+		if m.diverged {
+			current = m.final
+		}
+		if n, ok := value.(float64); ok && operation == "truncate" && !m.finalLost && n >= 0 && n == float64(int(n)) && isASCII(current) {
+			if int(n) < len(current) {
+				d.setFinal(string(current[:int(n)]), false)
+				return []Event{d.finalEvent()}, true
+			}
+			return nil, true
+		}
+		d.setFinal("", true)
+		return []Event{d.finalEvent()}, true
+	}
+	return nil, false
+}
+
+// setFinal sets the final content of the current visible message.
+func (d *Decoder) setFinal(text string, lost bool) {
+	d.cur.diverged = true
+	d.cur.final = append(d.cur.final[:0], text...)
+	d.cur.finalLost = lost
+}
+
+// finalEvent reports the final content of the current visible message.
+func (d *Decoder) finalEvent() Event {
+	return Event{Kind: EventFinalText, MsgID: d.cur.id, Text: string(d.cur.final), Lost: d.cur.finalLost}
+}
+
+// isASCII reports whether b holds only ASCII bytes, where byte, rune and
+// UTF-16 lengths agree.
+func isASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // applyExecText appends to or replaces the command of the current
 // container.exec call message.
 func (d *Decoder) applyExecText(operation, value string) {
@@ -443,6 +565,15 @@ func (d *Decoder) applyExecText(operation, value string) {
 // extends the text seen so far is an append of the suffix, anything else is
 // reported as EventReplaceText.
 func (d *Decoder) setText(value string) []Event {
+	out := d.setTextEvents(value)
+	if d.cur.diverged {
+		d.setFinal(value, false)
+		out = append(out, d.finalEvent())
+	}
+	return out
+}
+
+func (d *Decoder) setTextEvents(value string) []Event {
 	seen := d.cur.text
 	if len(value) >= len(seen) && value[:len(seen)] == string(seen) {
 		delta := value[len(seen):]
@@ -507,6 +638,7 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 		// The same visible message sent again in full: an update of its
 		// content, not a new message. An empty part keeps the text seen.
 		m.text = prev.text
+		m.diverged, m.final, m.finalLost = prev.diverged, prev.final, prev.finalLost
 		var out []Event
 		if m.slug == "" {
 			m.slug = prev.slug

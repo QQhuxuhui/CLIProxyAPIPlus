@@ -163,6 +163,9 @@ type messageText struct {
 	id   string
 	slug string
 	text strings.Builder
+	// lost is set when upstream changed the message content in a way that
+	// left it unknown (ACTION mode only).
+	lost bool
 }
 
 // CodeUpstreamContentReplaced reports that upstream replaced text that was
@@ -235,6 +238,10 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 			break
 		}
 		p.updateSlug(ev.Slug)
+	case EventFinalText:
+		if p.action {
+			p.setFinalText(ev)
+		}
 	case EventBuiltinToolCall:
 		p.counters.BuiltinToolCalls++
 	case EventStreamError:
@@ -302,6 +309,34 @@ func (p *Processor) replaceCurrent(text string) {
 		p.feed(replay)
 	}
 	p.curID, p.curSlug = curID, curSlug
+}
+
+// setFinalText records the final content of a visible message in ACTION mode
+// (EventFinalText), so the reply is decided on what upstream left in each
+// message rather than on the accumulated deltas.
+func (p *Processor) setFinalText(ev Event) {
+	if _, echo := p.historyIDs()[ev.MsgID]; echo {
+		return
+	}
+	for i := len(p.texts) - 1; i >= 0; i-- {
+		if p.texts[i].id == ev.MsgID {
+			p.texts[i].text.Reset()
+			p.texts[i].text.WriteString(ev.Text)
+			p.texts[i].lost = ev.Lost
+			return
+		}
+	}
+	if ev.Text == "" && !ev.Lost {
+		return
+	}
+	mt := messageText{id: ev.MsgID, lost: ev.Lost}
+	if ev.MsgID == p.curID {
+		mt.slug = p.curSlug
+		p.curStarted = true
+		p.anyText = true
+	}
+	mt.text.WriteString(ev.Text)
+	p.texts = append(p.texts, mt)
 }
 
 // updateSlug applies a model slug that a later snapshot of the current
