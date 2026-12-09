@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -11,6 +12,7 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -116,29 +118,7 @@ func TestExecutorRejectsUnsupportedReasoningWithoutUpstream(t *testing.T) {
 // leaves as the public invalid_request with the fixed status 529, streaming
 // and not, and nothing is sent upstream.
 func TestManagerUnsupportedReasoningFixed529(t *testing.T) {
-	wt := webTextConfig(defaultCandidate())
-	wt.ErrorStatus = 503
-	h := newHarness(t, wt)
-	cliproxyauth.SetCodexWebTextModels([]string{testAlias})
-	cliproxyauth.ClearWebTextCapsForTest()
-	t.Cleanup(func() {
-		cliproxyauth.SetCodexWebTextModels(nil)
-		cliproxyauth.ClearWebTextCapsForTest()
-	})
-	m := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
-	m.SetConfig(h.cfg)
-	m.SetRetryConfig(0, 0, 8)
-	m.RegisterExecutor(managerExecutor{h.exec})
-	auth := &cliproxyauth.Auth{ID: "reasoning-auth-1", Provider: "codex", Status: cliproxyauth.StatusActive,
-		Attributes: map[string]string{cliproxyauth.AttributeAuthKind: cliproxyauth.AuthKindOAuth},
-		Metadata:   map[string]any{"type": "codex", "access_token": "oauth-token", "account_id": "acc-reasoning"}}
-	reg := registry.GetGlobalRegistry()
-	reg.RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: testAlias}})
-	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
-	if _, err := m.Register(context.Background(), auth); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	m.RefreshSchedulerEntry(auth.ID)
+	h, m := reasoningManager(t)
 
 	check := func(t *testing.T, err error) {
 		t.Helper()
@@ -180,6 +160,36 @@ func TestManagerUnsupportedReasoningFixed529(t *testing.T) {
 	}
 }
 
+// reasoningManager builds a real Manager over the web text executor with
+// web-text error-status 503 and one registered codex auth.
+func reasoningManager(t *testing.T) (*harness, *cliproxyauth.Manager) {
+	t.Helper()
+	wt := webTextConfig(defaultCandidate())
+	wt.ErrorStatus = 503
+	h := newHarness(t, wt)
+	cliproxyauth.SetCodexWebTextModels([]string{testAlias})
+	cliproxyauth.ClearWebTextCapsForTest()
+	t.Cleanup(func() {
+		cliproxyauth.SetCodexWebTextModels(nil)
+		cliproxyauth.ClearWebTextCapsForTest()
+	})
+	m := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
+	m.SetConfig(h.cfg)
+	m.SetRetryConfig(0, 0, 8)
+	m.RegisterExecutor(managerExecutor{h.exec})
+	auth := &cliproxyauth.Auth{ID: "reasoning-auth-1", Provider: "codex", Status: cliproxyauth.StatusActive,
+		Attributes: map[string]string{cliproxyauth.AttributeAuthKind: cliproxyauth.AuthKindOAuth},
+		Metadata:   map[string]any{"type": "codex", "access_token": "oauth-token", "account_id": "acc-reasoning"}}
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: testAlias}})
+	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+	if _, err := m.Register(context.Background(), auth); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	m.RefreshSchedulerEntry(auth.ID)
+	return h, m
+}
+
 // managerExecutor adapts the web text executor to the Manager's provider
 // executor interface (the service dispatches to it through the codex
 // executor in production).
@@ -191,4 +201,56 @@ func (managerExecutor) Refresh(_ context.Context, auth *cliproxyauth.Auth) (*cli
 
 func (managerExecutor) HttpRequest(context.Context, *cliproxyauth.Auth, *http.Request) (*http.Response, error) {
 	return nil, errors.New("not supported")
+}
+
+// A rejected level is client text: it never reaches a log line (the
+// Manager's Warn line logs the internal error) nor the client body, however
+// long; a short plain level name may still be named in the internal error.
+func TestUnsupportedReasoningLevelNeverLogged(t *testing.T) {
+	const marker = "PRIVATE_MARKER"
+	level := marker + strings.Repeat("x", 4096)
+	h, m := reasoningManager(t)
+	buf := captureProductionLog(t)
+	log.SetLevel(log.DebugLevel)
+	body := `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"` + level + `"}}`
+	for _, stream := range []bool{false, true} {
+		req := cliproxyexecutor.Request{Model: testAlias, Payload: []byte(body), Format: sdktranslator.FormatOpenAIResponse}
+		opts := cliproxyexecutor.Options{Stream: stream, SourceFormat: sdktranslator.FormatOpenAIResponse, OriginalRequest: []byte(body)}
+		var err error
+		if stream {
+			var result *cliproxyexecutor.StreamResult
+			result, err = m.ExecuteStream(context.Background(), []string{"codex"}, req, opts)
+			if err == nil && result != nil {
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						err = chunk.Err
+					}
+				}
+			}
+		} else {
+			_, err = m.Execute(context.Background(), []string{"codex"}, req, opts)
+		}
+		var public *webtextclient.Error
+		if !errors.As(err, &public) || public.StatusCode() != 529 || public.Code != webtextclient.CodeInvalidRequest {
+			t.Fatalf("stream=%v: error = %T %v", stream, err, err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(public.Error(), marker) {
+			t.Fatalf("stream=%v: client body carries the level: %s", stream, public.Error())
+		}
+	}
+	if h.web.calls() != 0 {
+		t.Fatalf("upstream conversation posts = %d", h.web.calls())
+	}
+	if !strings.Contains(buf.String(), "web text request failed") {
+		t.Fatalf("Warn line not captured:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), marker) {
+		t.Fatalf("log carries the client level:\n%s", buf.String())
+	}
+	if gw := NewUnsupportedReasoning("max"); !strings.Contains(gw.Message, `"max"`) {
+		t.Fatalf("plain level name dropped: %v", gw)
+	}
+	if gw := NewUnsupportedReasoning("Max Effort"); strings.Contains(gw.Error(), "Max Effort") {
+		t.Fatalf("non-plain level echoed: %v", gw)
+	}
 }

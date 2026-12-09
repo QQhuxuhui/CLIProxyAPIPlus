@@ -259,6 +259,14 @@ func (s *Server) codexAlphaSearchSelectionModel(ctx context.Context, c *gin.Cont
 	if !handled || !resp.Handled {
 		return model, nil
 	}
+	// A web-text alias as the routed model (or target) is rejected by the
+	// caller before any provider validation, so the client gets the public
+	// unsupported_request error instead of an internal route error.
+	for _, routed := range []string{resp.TargetModel, resp.Target} {
+		if isCodexAlphaSearchWebTextModel(routed) {
+			return strings.TrimSpace(routed), nil
+		}
+	}
 	if resp.TargetKind != pluginapi.ModelRouteTargetProvider || !strings.EqualFold(strings.TrimSpace(resp.Target), "codex") {
 		return "", fmt.Errorf("unsupported Codex Alpha Search model route target %q (%q)", resp.TargetKind, resp.Target)
 	}

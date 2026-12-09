@@ -3,6 +3,7 @@ package webtext
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -460,5 +461,63 @@ func TestActionFinalTextHeadersSplitAcrossDeltas(t *testing.T) {
 	}
 	if strings.Contains(text, "ACTION:") {
 		t.Fatalf("protocol header reached the client:\n%s", text)
+	}
+}
+
+// A give-up reply never takes the container.exec rewrite: even with a
+// finished, lossless built-in command and exec_command declared, the
+// reminder retry is posted and the built-in command never reaches the
+// client (ACTION and buffered <tool_call>).
+func TestGiveUpSkipsContainerExecRewrite(t *testing.T) {
+	const chatExecTool = `"tools":[{"type":"function","function":{"name":"exec_command","parameters":{"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"]}}}]`
+	const chatExecHistory = `{"model":"gpt-6-web","messages":[{"role":"user","content":"fix the bug"},` +
+		`{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec_command","arguments":"{\"cmd\":\"ls\"}"}}]},` +
+		`{"role":"tool","tool_call_id":"call_1","content":"a.py"}],` + chatExecTool + `}`
+	const builtin = `bash -lc 'rm -rf BUILTIN_MARKER'`
+	giveUpFrames := func(text string) fakeReply {
+		return fakeReply{body: sseBody(
+			assistantMsg("m1", "Let me look.", "gpt-6-t-mini"),
+			finishedMsg("x1", "container.exec", "code", builtin),
+			msgLine("t1", "tool", "all", "execution_output", "Command failed due to container ServerError.", ""),
+			assistantMsg("m2", text, "gpt-6-t-mini"),
+		)}
+	}
+	cases := []struct {
+		name     string
+		protocol string
+		source   sdktranslator.Format
+		payload  string
+		giveUp   string
+		retry    fakeReply
+		reminder string
+		want     string
+	}{
+		{"action", toolProtocolAction, sdktranslator.FormatOpenAIResponse, responsesToolHistory,
+			giveUpSample(t, "positive_codex_py_edge_duration_r2.txt"), actionReply(validLsAction), actionRetryReminder, `\"ls\"`},
+		{"toolcall", toolProtocolToolCall, sdktranslator.FormatOpenAI, chatExecHistory,
+			giveUpSample(t, "positive_opencode_py_cli_csvq.txt"),
+			textReply("m-call", `<tool_call>{"name":"exec_command","arguments":{"cmd":"pytest -q"}}</tool_call>`), toolCallRetryReminder, "pytest -q"},
+	}
+	for _, tc := range cases {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%v", tc.name, stream), func(t *testing.T) {
+				cfg := webTextConfig(defaultCandidate())
+				cfg.Models[0].ToolProtocol = tc.protocol
+				h := newHarness(t, cfg)
+				before := Snapshot().Counters
+				h.web.replies = []fakeReply{giveUpFrames(tc.giveUp), tc.retry}
+				out := runOnce(t, h, stream, tc.source, tc.payload)
+				if strings.Contains(out, "BUILTIN_MARKER") || !strings.Contains(out, tc.want) {
+					t.Fatalf("%s stream=%v: built-in command delivered or retry call missing:\n%s", tc.name, stream, out)
+				}
+				bodies := h.web.bodies()
+				if len(bodies) != 2 || !strings.HasSuffix(lastUserText(t, bodies[1]), tc.reminder) {
+					t.Fatalf("%s stream=%v: posts %d, reminder missing", tc.name, stream, len(bodies))
+				}
+				if after := Snapshot().Counters; after.ActionRewriteExec != before.ActionRewriteExec {
+					t.Fatalf("%s stream=%v: rewrite counter moved %+v -> %+v", tc.name, stream, before, after)
+				}
+			})
+		}
 	}
 }

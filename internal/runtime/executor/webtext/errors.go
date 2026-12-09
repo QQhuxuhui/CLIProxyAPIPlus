@@ -220,11 +220,20 @@ func NewSendBudgetExhausted(status int) *GatewayError {
 	return &GatewayError{Status: gatewayStatus(status), Code: CodeSendBudgetExhausted, Message: "the request reached its upstream send budget"}
 }
 
+// reasoningLevelNameRe matches a level name that may be echoed in the error
+// message; anything else is client text that never reaches logs.
+var reasoningLevelNameRe = regexp.MustCompile(`^[a-z0-9_-]{1,16}$`)
+
 // NewUnsupportedReasoning reports a reasoning level outside the alias's
 // registered range. It is request scoped and locally terminal, and its public
-// status is always 529 (U2).
+// status is always 529 (U2). The message names the level only when it is a
+// short plain level name, so client-supplied text is never logged.
 func NewUnsupportedReasoning(level string) *GatewayError {
-	return &GatewayError{Status: unsupportedReasoningStatus, Code: CodeUnsupportedReasoning, Message: fmt.Sprintf("reasoning level %q is not supported by this model", level)}
+	msg := "the requested reasoning level is not supported by this model"
+	if reasoningLevelNameRe.MatchString(level) {
+		msg = fmt.Sprintf("reasoning level %q is not supported by this model", level)
+	}
+	return &GatewayError{Status: unsupportedReasoningStatus, Code: CodeUnsupportedReasoning, Message: msg}
 }
 
 // NewCandidateUnavailable reports an upstream model-not-found for one candidate.

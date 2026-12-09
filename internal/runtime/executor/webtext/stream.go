@@ -1084,7 +1084,7 @@ func (p *Processor) finishBufferedToolCall() error {
 	}
 	if req.GiveUpCheck() && IsGiveUp(p.heldText()) {
 		p.committed = false
-		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable"}
+		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable", giveUp: true}
 	}
 	return nil
 }
@@ -1140,6 +1140,21 @@ func mergeTagCounts(dst *map[string]int, src map[string]int, limit int) {
 	}
 }
 
+// knownActionText joins the text of the reply messages before the first one
+// with unknown content.
+func knownActionText(texts []messageText) string {
+	var parts []string
+	for i := range texts {
+		if texts[i].lost {
+			break
+		}
+		if raw := texts[i].text.String(); strings.TrimSpace(raw) != "" {
+			parts = append(parts, raw)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // finishAction decides the result of a complete ACTION reply (D2): one call
 // for the first valid action, the final or plain text, or the fallback
 // request. UI cleaning and the output budget apply to the final text only.
@@ -1176,13 +1191,16 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, reason)
 	}
 	if d.unresolved {
-		return nil, outcome, &actionUnresolvedError{reason: d.reason}
+		// A give-up reply (§4.5 #6) goes to the reminder even when it also
+		// ran a built-in command: that command is never rewritten.
+		giveUp := p.opts.Request.GiveUpCheck() && IsGiveUp(stripActionHeaders(knownActionText(texts), p.opts.Request.Terminal))
+		return nil, outcome, &actionUnresolvedError{reason: d.reason, giveUp: giveUp}
 	}
 	// Protocol headers never reach the client as text (§4.5 (c)).
 	d.text = stripActionHeaders(d.text, p.opts.Request.Terminal)
 	if p.opts.Request.GiveUpCheck() && IsGiveUp(d.text) {
 		// A give-up is a reply without a valid action (§4.5 #6).
-		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable"}
+		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable", giveUp: true}
 	}
 	if d.textMsg >= 0 {
 		p.curID, p.curSlug = texts[d.textMsg].id, texts[d.textMsg].slug

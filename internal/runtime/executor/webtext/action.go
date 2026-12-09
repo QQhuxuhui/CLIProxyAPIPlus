@@ -372,8 +372,11 @@ func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin 
 
 // actionUnresolvedError reports an ACTION reply without a valid action that
 // needs the fallback (rewrite or retry). It never leaves the executor.
+// giveUp marks a reply that claimed the client tools are unavailable: it
+// goes straight to the reminder retry, never to the container.exec rewrite.
 type actionUnresolvedError struct {
 	reason string
+	giveUp bool
 }
 
 func (e *actionUnresolvedError) Error() string {
@@ -388,6 +391,13 @@ func (e *actionUnresolvedError) WebTextClientCode() string {
 func isActionUnresolved(err error) bool {
 	_, ok := err.(*actionUnresolvedError)
 	return ok
+}
+
+// isGiveUpUnresolved reports whether err is an unresolved reply caused by a
+// give-up hit.
+func isGiveUpUnresolved(err error) bool {
+	e, ok := err.(*actionUnresolvedError)
+	return ok && e.giveUp
 }
 
 // containerExecTool is the client tool that receives rewritten built-in

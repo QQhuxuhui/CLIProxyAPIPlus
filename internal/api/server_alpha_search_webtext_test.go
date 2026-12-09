@@ -26,7 +26,7 @@ func (s *countingSearchSelector) Pick(_ context.Context, _ string, _ string, _ c
 }
 
 // alphaSearchBannedWords must never reach a client of a web-text alias.
-var alphaSearchBannedWords = []string{"chatgpt", "web", "openai", "codex", "backend-api", "conversation", "account"}
+var alphaSearchBannedWords = []string{"chatgpt", "web", "openai", "codex", "backend-api", "conversation", "account", "route", "target"}
 
 func TestCodexAlphaSearchRejectsWebTextAlias(t *testing.T) {
 	const alias = "alpha-web-alias"
@@ -51,6 +51,20 @@ func TestCodexAlphaSearchRejectsWebTextAlias(t *testing.T) {
 			name:         "normal model routed to the alias",
 			model:        "gpt-5-codex",
 			route:        &pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetProvider, Target: "codex", TargetModel: alias + "(xhigh)"},
+			wantRouterCl: 1,
+		},
+		{
+			// The alias check runs before the provider validation: no
+			// internal route error or provider name reaches the client.
+			name:         "normal model routed to another provider with the alias",
+			model:        "gpt-5-codex",
+			route:        &pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetProvider, Target: "openai", TargetModel: alias},
+			wantRouterCl: 1,
+		},
+		{
+			name:         "normal model routed to the alias as target",
+			model:        "gpt-5-codex",
+			route:        &pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetProvider, Target: alias},
 			wantRouterCl: 1,
 		},
 	}
