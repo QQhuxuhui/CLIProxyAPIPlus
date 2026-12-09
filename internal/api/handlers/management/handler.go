@@ -66,6 +66,12 @@ type Handler struct {
 	pluginReleases          pluginReleaseCache
 	codexQuota              *codexquota.Service
 	webTextQuota            *webtextquota.Service
+	// webTextQuotaLife serializes start, auth-dir switch and stop of the web
+	// text quota service; the fields below it are guarded by it.
+	webTextQuotaLife    sync.Mutex
+	webTextQuotaCtx     context.Context
+	webTextQuotaDir     string
+	webTextQuotaStopped bool
 	// webTextMessagesPerHour mirrors web-text.messages-per-hour for the
 	// request path, which must not wait for h.mu.
 	webTextMessagesPerHour atomic.Int64

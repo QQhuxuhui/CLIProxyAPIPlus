@@ -5,8 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,5 +135,95 @@ func TestWebTextQuotaConfigChangedUpdatesCap(t *testing.T) {
 	h.SetConfig(&config.Config{})
 	if got := h.webTextQuotaCap(); got != 75 {
 		t.Fatalf("default cap = %d", got)
+	}
+}
+
+// writeWebTextQuotaDir seeds an auth dir with scan settings and one account
+// whose cap is still running.
+func writeWebTextQuotaDir(t *testing.T, concurrency int, key string, until time.Time) string {
+	t.Helper()
+	authDir := t.TempDir()
+	stateDir := filepath.Join(authDir, webtextquota.DirName)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := fmt.Sprintf(`{"scan_enabled":false,"scan_concurrency":%d,"scan_interval_minutes":30}`, concurrency)
+	accounts := fmt.Sprintf(`{"accounts":[{"key":%q,"cap":{"until":%q,"source":"429","at":%q}}]}`, key, until.Format(time.RFC3339), until.Add(-time.Hour).Format(time.RFC3339))
+	for name, body := range map[string]string{"settings.conf": settings, "accounts.dat": accounts} {
+		if err := os.WriteFile(filepath.Join(stateDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return authDir
+}
+
+func readWebTextQuotaAccounts(t *testing.T, authDir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(authDir, webtextquota.DirName, "accounts.dat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestWebTextQuotaAuthDirSwitch(t *testing.T) {
+	coreauth.ClearWebTextCapsForTest()
+	t.Cleanup(func() {
+		webtext.SetQuotaHook(nil)
+		coreauth.SetWebTextCapObserver(nil)
+		coreauth.ClearWebTextCapsForTest()
+	})
+	until := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	dirA := writeWebTextQuotaDir(t, 4, "acct-a", until)
+	dirB := writeWebTextQuotaDir(t, 7, "acct-b", until)
+	h := &Handler{cfg: &config.Config{AuthDir: dirA}, authManager: coreauth.NewManager(nil, nil, nil)}
+	h.StartWebTextQuota(context.Background())
+
+	concurrency := func() float64 {
+		t.Helper()
+		recorder, body := webTextQuotaRequest(t, h.GetWebTextQuota, http.MethodGet, "/v0/management/web-text/quota", "")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET status = %d", recorder.Code)
+		}
+		summary, _ := body["summary"].(map[string]any)
+		settings, _ := summary["settings"].(map[string]any)
+		return settings["scan_concurrency"].(float64)
+	}
+	if got := concurrency(); got != 4 {
+		t.Fatalf("A concurrency = %v", got)
+	}
+	first := h.webTextQuotaService()
+
+	h.SetConfig(&config.Config{AuthDir: dirB})
+	if h.webTextQuotaService() == first {
+		t.Fatal("service not replaced")
+	}
+	if got := concurrency(); got != 7 {
+		t.Fatalf("B concurrency = %v", got)
+	}
+	if c, ok := coreauth.WebTextCapFor("acct-b"); !ok || !c.Until.Equal(until) {
+		t.Fatalf("B cap not restored: %+v", c)
+	}
+	h.SetConfig(&config.Config{AuthDir: dirB})
+	second := h.webTextQuotaService()
+
+	h.SetConfig(&config.Config{AuthDir: dirA})
+	if h.webTextQuotaService() == second {
+		t.Fatal("service not replaced on switch back")
+	}
+	if got := concurrency(); got != 4 {
+		t.Fatalf("A concurrency after switch back = %v", got)
+	}
+	h.StopWebTextQuota(context.Background())
+	h.SetConfig(&config.Config{AuthDir: dirB})
+	if got := concurrency(); got != 4 {
+		t.Fatalf("switched after stop: concurrency = %v", got)
+	}
+
+	if b := readWebTextQuotaAccounts(t, dirB); strings.Contains(b, "acct-a") || !strings.Contains(b, "acct-b") {
+		t.Fatalf("B accounts = %s", b)
+	}
+	if a := readWebTextQuotaAccounts(t, dirA); strings.Contains(a, "acct-b") || !strings.Contains(a, "acct-a") {
+		t.Fatalf("A accounts = %s", a)
 	}
 }

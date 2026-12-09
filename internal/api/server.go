@@ -432,8 +432,9 @@ func (s *Server) Stop(ctx context.Context) error {
 
 	// Shutdown the HTTP server.
 	errShutdown := s.server.Shutdown(ctx)
-	// HTTP requests have drained, so no more web text commits can arrive;
-	// persist the web text quota state synchronously (D36).
+	// Persist the web text quota state synchronously (D36). Shutdown may have
+	// returned on its deadline with requests still in flight; their late
+	// commits are written by the stopped service itself.
 	s.mgmt.StopWebTextQuota(ctx)
 	if s.codexLiveHandler != nil {
 		s.codexLiveHandler.Close()

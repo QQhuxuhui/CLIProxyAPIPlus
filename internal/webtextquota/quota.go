@@ -86,11 +86,7 @@ func (s *Service) commit(key string, reserved bool, now time.Time) {
 		}
 		if limit > 0 {
 			account.expireWindow(now)
-			if account.WindowStart.IsZero() {
-				account.WindowStart = now.UTC()
-				account.Count = 0
-			}
-			account.Count++
+			account.addCommit(now, limit)
 			if account.Count >= limit {
 				capUntil = account.windowEnd()
 			}
@@ -101,6 +97,7 @@ func (s *Service) commit(key string, reserved bool, now time.Time) {
 	if !capUntil.IsZero() {
 		s.applyLocal(s.currentManager(), key, capUntil, now)
 	}
+	s.persistIfStopped(key)
 }
 
 // EstimateRecover returns the end of the account's window when known and in
@@ -133,10 +130,12 @@ func (s *Service) OnHourlyCap(accountKey string, now time.Time) time.Time {
 	s.mu.Unlock()
 	manager := s.currentManager()
 	if manager == nil {
+		s.persistIfStopped(accountKey)
 		return until
 	}
 	applied, _ := manager.ApplyCodexWebTextCap(context.Background(), accountKey, coreauth.WebTextCapUpdate{Until: until, Source: coreauth.WebTextCapSource429})
 	s.requestCorrection(accountKey)
+	s.persistIfStopped(accountKey)
 	if applied.Until.After(until) {
 		return applied.Until
 	}
@@ -253,7 +252,10 @@ func (s *Service) deniedCredentials() map[string]struct{} {
 }
 
 // applyInit applies a version-checked init result: a valid block sets the cap
-// and aligns the window; an explicit empty block list clears both (D28).
+// and aligns the window; an explicit empty block list clears both (D28). now
+// is when the probe returned: the clear only drops commits older than that,
+// so a message committed after the cap was lifted (even before this function
+// resets the window) is kept, and the consistent state is written at once.
 func (s *Service) applyInit(manager Manager, key string, info webimage.InitInfo, version uint64, now time.Time) {
 	update := coreauth.WebTextCapUpdate{Source: coreauth.WebTextCapSourceInit, CheckVersion: true, ExpectVersion: version}
 	if info.SendBlocked {
@@ -270,12 +272,15 @@ func (s *Service) applyInit(manager Manager, key string, info webimage.InitInfo,
 		return
 	}
 	s.mu.Lock()
-	if account := s.accounts[key]; account != nil {
-		account.WindowStart = time.Time{}
-		account.Count = 0
+	account := s.accounts[key]
+	if account != nil {
+		account.clearWindowBefore(now)
 		s.dirty = true
 	}
 	s.mu.Unlock()
+	if account != nil {
+		s.saveAccounts()
+	}
 }
 
 // alignWindow makes the upstream window authoritative: it started an hour
@@ -288,7 +293,16 @@ func (s *Service) alignWindow(key string, resetsAfter, now time.Time) {
 	s.mu.Lock()
 	account := s.accountLocked(key)
 	account.WindowStart = resetsAfter.Add(-window).UTC()
-	account.Count = max(account.Count, limit)
+	// Count gets a synthetic floor (see Account); commits before the aligned
+	// window start are no longer part of it.
+	kept := account.Commits[:0]
+	for _, at := range account.Commits {
+		if !at.Before(account.WindowStart) {
+			kept = append(kept, at)
+		}
+	}
+	account.Commits = kept
+	account.Count = max(account.Count, limit, len(kept))
 	s.dirty = true
 	s.mu.Unlock()
 }

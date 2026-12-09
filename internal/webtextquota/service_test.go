@@ -2,6 +2,7 @@ package webtextquota
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -457,6 +458,8 @@ func TestInitResults(t *testing.T) {
 			}
 			auth := authFor("a1", "acct")
 			e.send(auth, 5)
+			// The clear drops commits older than the init response only.
+			e.clk.Advance(time.Second)
 			e.s.OnHourlyCap("acct", e.clk.Now())
 			e.s.wg.Wait()
 			c := capOf("acct")
@@ -937,5 +940,115 @@ func TestSettingsPersist(t *testing.T) {
 	e.reopen()
 	if got := e.s.Settings(); got != next {
 		t.Fatalf("settings = %+v", got)
+	}
+}
+
+func TestCommitAfterShutdownIsPersisted(t *testing.T) {
+	e := newEnv(t, newFakeManager(cred("a1", "acct")))
+	auth := authFor("a1", "acct")
+	t0 := e.clk.Now()
+	e.send(auth, 2)
+	ticket, err := e.s.Reserve(auth, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := e.s
+	if err := old.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// An in-flight request finishes after the final flush.
+	ticket.Commit(t0)
+	old.OnHourlyCap("acct", t0)
+	e.reopen()
+	got := e.account("acct")
+	if got.Count != 3 || len(got.Commits) != 3 || got.Count429 != 1 || !got.WindowStart.Equal(t0) {
+		t.Fatalf("account after reopen = %+v", got)
+	}
+	if c := capOf("acct"); c.Source != coreauth.WebTextCapSource429 || !c.Until.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("cap after reopen = %+v", c)
+	}
+	loaded, err := loadHistory(filepath.Join(e.dir, historyFile), e.clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := loaded.buckets[t0.Unix()]; b == nil || b.Sent != 3 || b.Capped429 != 1 {
+		t.Fatalf("history bucket = %+v", b)
+	}
+}
+
+func TestInitClearKeepsCommitAfterClear(t *testing.T) {
+	e := newEnv(t, newFakeManager(cred("a1", "acct")))
+	auth := authFor("a1", "acct")
+	e.send(auth, 5)
+	e.clk.Advance(time.Minute)
+	e.probe.fn = func(string) (ProbeResult, error) {
+		r := initReply("acct", "fp-a1", `{"blocked_features":[]}`)
+		return r.result, r.err
+	}
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	coreauth.SetWebTextCapObserver(func(key string, c coreauth.WebTextCap) {
+		e.s.onCapChanged(key, c)
+		if c.Until.IsZero() {
+			close(reached)
+			<-release
+		}
+	})
+	e.s.OnHourlyCap("acct", e.clk.Now())
+	<-reached
+	// The cap is lifted but the old window is not reset yet: a message lands.
+	e.clk.Advance(time.Second)
+	commitAt := e.clk.Now()
+	ticket, err := e.s.Reserve(auth, commitAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Commit(commitAt)
+	close(release)
+	e.s.wg.Wait()
+
+	check := func(stage string, got Account) {
+		t.Helper()
+		if got.Count != 1 || len(got.Commits) != 1 || !got.WindowStart.Equal(commitAt) {
+			t.Fatalf("%s: account = %+v", stage, got)
+		}
+	}
+	check("memory", e.account("acct"))
+	data, err := os.ReadFile(filepath.Join(e.dir, accountsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state persistedState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	var onDisk Account
+	for _, a := range state.Accounts {
+		if a.Key == "acct" {
+			onDisk = *a
+		}
+	}
+	check("disk before flush", onDisk)
+	e.reopen()
+	check("reopened", e.account("acct"))
+}
+
+func TestLoadsWindowWithoutCommitTimes(t *testing.T) {
+	e := newEnv(t, newFakeManager(cred("a1", "acct")))
+	t0 := e.clk.Now()
+	legacy := fmt.Sprintf(`{"accounts":[{"key":"acct","window_start":%q,"count":7}]}`, t0.Add(-10*time.Minute).Format(time.RFC3339))
+	_ = e.s.Shutdown(context.Background())
+	if err := os.WriteFile(filepath.Join(e.dir, accountsFile), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.s = e.open()
+	if got := e.account("acct"); got.Count != 7 || !got.WindowStart.Equal(t0.Add(-10*time.Minute)) {
+		t.Fatalf("legacy account = %+v", got)
+	}
+	e.send(authFor("a1", "acct"), 1)
+	e.clk.Advance(time.Second)
+	e.s.applyInit(e.mgr, "acct", webimage.InitInfo{}, coreauth.WebTextCapVersion("acct"), t0)
+	if got := e.account("acct"); got.Count != 1 || !got.WindowStart.Equal(t0) {
+		t.Fatalf("after clear = %+v", got)
 	}
 }

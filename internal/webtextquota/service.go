@@ -100,16 +100,25 @@ type ProbeFunc func(ctx context.Context, authID string) (ProbeResult, error)
 
 // Account is the quota record of one upstream account (D22). It is kept
 // independently of credential membership until its cap and window expire.
+//
+// Count is the number of messages in the window starting at WindowStart.
+// Commits lists the times of the local commits inside that window (at most
+// the hourly budget, newest kept). Count may exceed len(Commits): the excess
+// is a synthetic floor set when the window was aligned to a blocked upstream
+// window (messages sent elsewhere count too) or loaded from a file written
+// before Commits existed. An init clear drops that floor together with the
+// commits older than the init response (see clearWindowBefore).
 type Account struct {
-	Key                string    `json:"key"`
-	WindowStart        time.Time `json:"window_start,omitzero"`
-	Count              int       `json:"count,omitempty"`
-	Count429           int       `json:"count_429,omitempty"`
-	Last429At          time.Time `json:"last_429_at,omitzero"`
-	ImageGenRemaining  *int      `json:"image_gen_remaining,omitempty"`
-	ImageGenResetAfter time.Time `json:"image_gen_reset_after,omitzero"`
-	ImageGenAt         time.Time `json:"image_gen_at,omitzero"`
-	Cap                *CapState `json:"cap,omitempty"`
+	Key                string      `json:"key"`
+	WindowStart        time.Time   `json:"window_start,omitzero"`
+	Count              int         `json:"count,omitempty"`
+	Commits            []time.Time `json:"commits,omitempty"`
+	Count429           int         `json:"count_429,omitempty"`
+	Last429At          time.Time   `json:"last_429_at,omitzero"`
+	ImageGenRemaining  *int        `json:"image_gen_remaining,omitempty"`
+	ImageGenResetAfter time.Time   `json:"image_gen_reset_after,omitzero"`
+	ImageGenAt         time.Time   `json:"image_gen_at,omitzero"`
+	Cap                *CapState   `json:"cap,omitempty"`
 
 	// Reserved counts in-flight reservations; never persisted.
 	Reserved int `json:"-"`
@@ -137,7 +146,48 @@ func (a *Account) expireWindow(now time.Time) bool {
 	}
 	a.WindowStart = time.Time{}
 	a.Count = 0
+	a.Commits = nil
 	return true
+}
+
+// addCommit records one local commit at now in the window, keeping at most
+// limit commit times.
+func (a *Account) addCommit(now time.Time, limit int) {
+	if a.WindowStart.IsZero() {
+		a.WindowStart = now.UTC()
+		a.Count = 0
+		a.Commits = nil
+	}
+	a.Count++
+	a.Commits = append(a.Commits, now.UTC())
+	if extra := len(a.Commits) - limit; extra > 0 {
+		a.Commits = append([]time.Time(nil), a.Commits[extra:]...)
+	}
+}
+
+// clearWindowBefore applies an init "not blocked" answer taken at cutoff: it
+// drops the commits older than cutoff and the synthetic floor, then rebuilds
+// WindowStart and Count from the remaining commits.
+func (a *Account) clearWindowBefore(cutoff time.Time) {
+	kept := a.Commits[:0]
+	for _, at := range a.Commits {
+		if !at.Before(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	a.Commits = kept
+	a.Count = len(kept)
+	a.WindowStart = time.Time{}
+	if len(kept) == 0 {
+		a.Commits = nil
+		return
+	}
+	a.WindowStart = kept[0]
+	for _, at := range kept[1:] {
+		if at.Before(a.WindowStart) {
+			a.WindowStart = at
+		}
+	}
 }
 
 // Credential is the service's view of one codex credential: live state
@@ -198,6 +248,9 @@ type Service struct {
 	scan        scanState
 	corrections map[string]*correction
 	restored    bool
+	// stopped is set by Shutdown before its final flush. Afterwards late
+	// commits of tickets issued earlier write their state synchronously.
+	stopped bool
 
 	scanBusy atomic.Bool
 	wake     chan struct{}
@@ -395,9 +448,39 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	webtext.SetQuotaHook(nil)
 	coreauth.SetWebTextCapObserver(nil)
+	// Enter stopped mode before the final flush: a commit that updated memory
+	// earlier is part of the flush, a later one persists itself.
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
 	s.flush()
 	s.probeCancel()
 	return errWait
+}
+
+// persistIfStopped writes the state of a change made after Shutdown, when no
+// tick or observer will do it anymore (best effort; failures are logged by
+// the writers). It mirrors the current cap of key first because the cap
+// observer is no longer registered.
+func (s *Service) persistIfStopped(key string) {
+	s.mu.Lock()
+	stopped := s.stopped
+	s.mu.Unlock()
+	if !stopped {
+		return
+	}
+	if key != "" {
+		if c, ok := coreauth.WebTextCapFor(key); ok {
+			next := CapState{Until: c.Until, Source: c.Source, At: c.At}
+			s.mu.Lock()
+			if account := s.accounts[key]; account != nil && (account.Cap == nil || *account.Cap != next) {
+				account.Cap = &next
+				s.dirty = true
+			}
+			s.mu.Unlock()
+		}
+	}
+	s.flush()
 }
 
 func (s *Service) isClosing() bool {
@@ -554,12 +637,21 @@ func (s *Service) syncCredentialsLocked(live []coreauth.CodexWebTextCredential, 
 }
 
 // syncCapsLocked mirrors the authoritative cap table into account records so
-// active caps are persisted even when they were set without an observer.
+// active caps are persisted even when they were set without an observer. The
+// process-wide table may still hold caps of accounts from another auth dir
+// (after an auth-dir switch); a record is only created for an account with a
+// present credential, so those caps never enter this dir's state.
 func (s *Service) syncCapsLocked(caps map[string]coreauth.WebTextCap, now time.Time) {
+	present := map[string]struct{}{}
+	for _, cred := range s.creds {
+		if cred.present && cred.AccountKey != "" {
+			present[cred.AccountKey] = struct{}{}
+		}
+	}
 	for key, c := range caps {
 		account := s.accounts[key]
 		if account == nil {
-			if !c.Until.After(now) {
+			if _, ok := present[key]; !ok || !c.Until.After(now) {
 				continue
 			}
 			account = s.accountLocked(key)
