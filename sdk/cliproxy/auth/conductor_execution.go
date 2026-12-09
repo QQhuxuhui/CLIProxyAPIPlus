@@ -132,6 +132,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	ctx = withCodexSpeedState(ctx, providers)
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
+		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
 		m.recordConcurrencyRejection(resultErr)
 	}()
 	defer func() { m.recordPoolFailureWithOptions(resultErr, opts) }()
@@ -204,6 +205,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
+		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
 		m.recordConcurrencyRejection(resultErr)
 	}()
 	if ctx == nil {
@@ -273,6 +275,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	ctx = withCodexSpeedState(ctx, providers)
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
+		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
 		m.recordConcurrencyRejection(resultErr)
 	}()
 	defer func() { m.recordPoolFailureWithOptions(resultErr, opts) }()
@@ -292,6 +295,8 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			homeRetryLimit := -1
 			return m.executeStreamMixedOnce(attemptCtx, normalized, req, opts, 1, &homeRetryLimit, 0, 0)
 		})
+		// Map before a bootstrap error is folded into the stream result.
+		err = m.webTextFinalError(ctx, normalized, authSelectionModelFromOptions(opts, req.Model), opts, err)
 		var bootstrapErr *streamBootstrapError
 		if err != nil && statusCodeFromError(err) != 529 && errors.As(err, &bootstrapErr) {
 			return streamErrorResult(codexFinalHeaders(err, bootstrapErr.Headers()), err), nil
@@ -365,6 +370,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			}
 		}
 		lastErr = m.finalizeMixedCodexRetry(ctx, normalized, retryModel, lastErr)
+		lastErr = m.webTextFinalError(ctx, normalized, retryModel, opts, lastErr)
 		if statusCodeFromError(lastErr) == 529 {
 			return nil, lastErr
 		}

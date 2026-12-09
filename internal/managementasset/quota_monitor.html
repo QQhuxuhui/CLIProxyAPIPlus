@@ -625,8 +625,72 @@
   .wt-problems { margin: 0; padding: 8px 12px 8px 28px; font-size: 12.5px; color: var(--danger); background: var(--danger-soft); border: 1px solid rgba(242, 98, 106, .3); border-radius: 8px; overflow-wrap: anywhere; }
   .wt-problems.wt-local { color: var(--warn); background: var(--warn-soft); border-color: rgba(242, 169, 59, .3); }
   .wt-empty { padding: 18px; font-size: 13px; color: var(--text-4); text-align: center; }
+  .wt-fields > label.wt-mph { grid-column: span 2; }
+  .wt-fields > label.wt-mph .wt-input { max-width: 220px; }
+  .wt-field-help { display: block; margin: 6px 0 4px; font-size: 12px; line-height: 1.45; color: var(--text-4); letter-spacing: 0; }
+  /* Web line: account quota section */
+  .wt-q-body { display: grid; gap: 18px; min-width: 0; }
+  .wt-q-body[hidden] { display: none; }
+  /* Six account-state cards on the first row, three message cards (two columns each) on the second. */
+  .wt-q-cards { grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; }
+  .wt-q-cards .wt-q-msg { grid-column: span 2; }
+  .wt-q-cards .pool-metric strong { font-size: 22px; }
+  .wt-q-cards .pool-metric strong.wt-q-warn { color: var(--warn); }
+  .wt-q-cards .pool-metric strong.wt-q-bad { color: var(--danger); }
+  .wt-q-cards .pool-metric strong.wt-q-muted { color: var(--text-3); }
+  .wt-q-cards .pool-metric small { display: block; margin-top: 4px; font-size: 12px; color: var(--text-3); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  .wt-q-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+  .wt-q-head h4 { margin: 0; }
+  .wt-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--field); border: 1px solid var(--line-2); border-radius: 8px; }
+  .wt-seg button { padding: 3px 10px; font-size: 12.5px; line-height: 20px; color: var(--text-3); white-space: nowrap; border-radius: 6px; font-variant-numeric: tabular-nums; }
+  .wt-seg button:hover { color: var(--text); }
+  .wt-seg button[aria-pressed="true"] { color: var(--text); background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--line-2); }
+  .wt-seg button span { margin-left: 4px; color: var(--text-4); }
+  .wt-chart { position: relative; min-width: 0; }
+  .wt-chart svg { display: block; width: 100%; overflow: visible; }
+  .wt-chart .wt-grid line { stroke: var(--line); }
+  .wt-chart text { fill: var(--text-4); font-size: 11px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .wt-chart .wt-bar { fill: var(--accent); opacity: .72; }
+  .wt-chart .wt-col:hover .wt-bar, .wt-chart .wt-col:focus .wt-bar { opacity: 1; }
+  .wt-chart .wt-col.wt-sel .wt-bar { fill: var(--warn); opacity: 1; }
+  .wt-chart .wt-hit { fill: transparent; cursor: default; }
+  .wt-chart .wt-col:hover .wt-hit { fill: rgba(148, 163, 184, .07); }
+  .wt-chart.wt-clickable .wt-hit { cursor: pointer; }
+  .wt-chart .wt-col:focus { outline: none; }
+  .wt-chart .wt-col:focus-visible .wt-hit { stroke: var(--accent); stroke-width: 1.5; }
+  .wt-chart .wt-line { fill: none; stroke: var(--danger); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+  .wt-chart .wt-dot { fill: var(--danger); }
+  .wt-legend-bar { background: var(--accent); }
+  .wt-legend-line { height: 2px !important; margin-bottom: 4px; background: var(--danger); }
+  .wt-q-detail { display: grid; gap: 8px; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+  .wt-q-detail[hidden] { display: none; }
+  .wt-q-scan { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .wt-q-panel { display: grid; gap: 10px; align-content: start; min-width: 0; padding: 14px 16px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+  .wt-q-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .wt-q-track { flex: 1 1 140px; max-width: 260px; height: 6px; overflow: hidden; background: var(--surface-3); border-radius: 6px; }
+  .wt-q-track span { display: block; height: 100%; background: var(--accent); border-radius: 6px; }
+  .wt-q-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; font-size: 13px; color: var(--text-2); }
+  .wt-q-form .quota-switch { min-height: 32px; font-size: 13px; }
+  .wt-q-form label.wt-q-num { display: flex; align-items: center; gap: 8px; }
+  .wt-q-form .wt-input { width: 76px; height: 30px; font-family: var(--mono); font-size: 13px; }
+  .wt-q-meter { display: inline-block; width: 44px; height: 4px; margin-left: 8px; overflow: hidden; vertical-align: middle; background: var(--surface-3); border-radius: 4px; }
+  .wt-q-meter span { display: block; height: 100%; background: var(--accent); }
+  .wt-q-meter.wt-q-full span { background: var(--warn); }
+  .wt-q-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 14px; font-size: 12.5px; color: var(--text-3); border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .wt-q-pager > span:last-child { display: flex; gap: 8px; }
+  .data-table td .wt-sub { margin-left: 6px; font-size: 12px; color: var(--text-4); }
+  @media (max-width: 900px) {
+    .wt-q-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .wt-q-cards .wt-q-msg { grid-column: auto; }
+  }
+  @media (max-width: 520px) {
+    .wt-q-cards .pool-metric { padding: 12px; }
+    .wt-q-cards .pool-metric strong { font-size: 19px; }
+  }
   @media (max-width: 760px) {
     .wt-fields { grid-template-columns: minmax(0, 1fr); }
+    .wt-fields > label.wt-mph { grid-column: auto; }
+    .wt-fields > label.wt-mph .wt-input { max-width: none; }
     .wt-alias-head label { max-width: none; flex-basis: 100%; }
     .wt-foot { margin: 0 -14px -16px; padding: 10px 14px; }
   }
@@ -1149,6 +1213,63 @@
           <span id="wt-discover-msg" class="wt-msg" role="status" aria-live="polite"></span>
         </div>
         <div id="wt-rounds-wrap" class="wt-row" hidden><span class="pv-note">最近轮次</span><ul id="wt-rounds" class="wt-rounds"></ul></div>
+      </section>
+
+      <section id="wt-quota-sec" class="pv-section" aria-labelledby="wt-h-quota">
+        <header><h3 id="wt-h-quota">号池额度</h3><span class="pv-note">每个账号每小时有消息上限；被限账号到点自动恢复，不参与选号</span></header>
+        <p id="wt-q-unavail" class="wt-notice" role="status" hidden></p>
+        <p id="wt-q-alert" class="pv-alert" role="alert" hidden></p>
+        <div id="wt-q-body" class="wt-q-body" hidden>
+          <p id="wt-q-inactive" class="wt-notice" role="status" hidden>Web 线当前没有生效的 web 别名，以下数据不会增长；启用 Web 线并配置别名后开始统计</p>
+          <div id="wt-q-cards" class="pool-cards wt-q-cards"></div>
+
+          <div class="pv-block">
+            <div class="wt-q-head">
+              <h4>用量</h4>
+              <div class="wt-row">
+                <span class="pv-legend"><span><i class="wt-legend-bar"></i>发送</span><span><i class="wt-legend-line"></i>上游 429</span></span>
+                <span id="wt-q-range" class="wt-seg" role="group" aria-label="时间范围"><button type="button" data-wt-range="1h" aria-pressed="true">1 小时</button><button type="button" data-wt-range="24h" aria-pressed="false">24 小时</button></span>
+              </div>
+            </div>
+            <div id="wt-q-chart" class="wt-chart"></div>
+            <p id="wt-q-chart-note" class="pv-note"></p>
+            <div id="wt-q-detail" class="wt-q-detail" hidden>
+              <div class="wt-q-head"><span id="wt-q-detail-title" class="pv-note"></span><button id="wt-q-detail-close" type="button" class="wt-small-btn">收起</button></div>
+              <div id="wt-q-detail-chart" class="wt-chart"></div>
+            </div>
+          </div>
+
+          <div class="wt-q-scan">
+            <div class="wt-q-panel">
+              <div class="wt-q-head"><h4>额度扫描</h4><button id="wt-q-scan" type="button" class="pv-btn pv-primary">立即扫描</button></div>
+              <div id="wt-q-progress" class="wt-q-progress"></div>
+              <span id="wt-q-scan-msg" class="wt-msg" role="status" aria-live="polite"></span>
+            </div>
+            <form id="wt-q-settings" class="wt-q-panel" novalidate>
+              <div class="wt-q-head"><h4>定时扫描</h4><span id="wt-q-settings-dirty" class="wt-tag wt-warn" hidden>未保存</span></div>
+              <div class="wt-q-form">
+                <label class="quota-switch"><span>定时扫描</span><input id="wt-q-enabled" type="checkbox" role="switch"><i aria-hidden="true"></i></label>
+                <label class="wt-q-num">并发<input id="wt-q-conc" class="wt-input" type="number" min="1" max="20" step="1" inputmode="numeric"></label>
+                <label class="wt-q-num">间隔<input id="wt-q-interval" class="wt-input" type="number" min="5" max="1440" step="1" inputmode="numeric">分钟</label>
+                <button id="wt-q-save" type="submit" class="pv-btn">保存设置</button>
+              </div>
+              <span id="wt-q-settings-msg" class="wt-msg" role="status" aria-live="polite"></span>
+              <span class="pv-note">并发 1–20，间隔 5–1440 分钟；立即生效，服务重启后保留</span>
+            </form>
+          </div>
+
+          <div class="pv-block">
+            <div class="wt-q-head"><h4>账号</h4><span id="wt-q-filter" class="wt-seg" role="group" aria-label="按状态筛选"></span></div>
+            <div class="wt-table-wrap">
+              <table class="data-table">
+                <thead><tr><th>名称（凭据数）</th><th>状态</th><th class="wt-num">本窗口已用 / 上限</th><th>被限到</th><th>来源</th><th>最近 429</th><th class="wt-num">image_gen 剩余</th><th>最近扫描</th></tr></thead>
+                <tbody id="wt-q-rows"></tbody>
+              </table>
+              <div id="wt-q-empty" class="wt-empty" hidden>没有符合条件的账号</div>
+              <div class="wt-q-pager"><span id="wt-q-page-info"></span><span><button id="wt-q-prev" type="button" class="wt-small-btn">上一页</button><button id="wt-q-next" type="button" class="wt-small-btn">下一页</button></span></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="pv-section" aria-labelledby="wt-h-counters">
@@ -3737,6 +3858,9 @@
         'error-status': num(raw['error-status'], 529),
         'discovery-interval': raw['discovery-interval'] == null || raw['discovery-interval'] === '' ? '30m' : String(raw['discovery-interval']),
         'max-concurrency-per-account': num(raw['max-concurrency-per-account'], 2),
+        // messages-per-hour keeps '' for "default"; mphLoaded remembers whether the loaded config carried the key.
+        'messages-per-hour': raw['messages-per-hour'] == null || raw['messages-per-hour'] === '' ? '' : raw['messages-per-hour'],
+        mphLoaded: Object.prototype.hasOwnProperty.call(raw, 'messages-per-hour'),
         models: (raw.models || []).map(function (m) {
           return {
             alias: String(m.alias || ''),
@@ -3763,28 +3887,38 @@
       text.replace(/(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g, function (_, n, u) { total += Number(n) * unit[u]; return ''; });
       return total;
     },
+    // mphField parses the messages-per-hour input: blank stays '' (default), digits become a number, other text is kept.
+    mphField: function (value) {
+      var text = String(value == null ? '' : value).trim();
+      return text === '' ? '' : WebTextLogic.parseIntField(text);
+    },
     // toPayload builds the PUT body: numbers parsed, strings trimmed, zero/false candidate fields omitted.
+    // messages-per-hour is sent when the loaded config had it (blank -> null resets to the default) or when the
+    // user typed a value; otherwise it is omitted so the server keeps what is on disk.
     toPayload: function (draft) {
       var P = WebTextLogic.parseIntField;
-      return {
+      var out = {
         enabled: !!draft.enabled,
         'error-status': P(draft['error-status']),
         'discovery-interval': String(draft['discovery-interval'] || '').trim(),
-        'max-concurrency-per-account': P(draft['max-concurrency-per-account']),
-        models: (draft.models || []).map(function (m) {
-          return {
-            alias: String(m.alias || '').trim(),
-            candidates: (m.candidates || []).map(function (c) {
-              var out = { model: String(c.model || '').trim() };
-              if (c['thinking-effort']) out['thinking-effort'] = true;
-              var ctx = P(c['context-limit-tokens']), max = P(c['max-chars']);
-              if (ctx !== 0) out['context-limit-tokens'] = ctx;
-              if (max !== 0) out['max-chars'] = max;
-              return out;
-            })
-          };
-        })
+        'max-concurrency-per-account': P(draft['max-concurrency-per-account'])
       };
+      var mph = WebTextLogic.mphField(draft['messages-per-hour']);
+      if (draft.mphLoaded || mph !== '') out['messages-per-hour'] = mph === '' ? null : mph;
+      out.models = (draft.models || []).map(function (m) {
+        return {
+          alias: String(m.alias || '').trim(),
+          candidates: (m.candidates || []).map(function (c) {
+            var item = { model: String(c.model || '').trim() };
+            if (c['thinking-effort']) item['thinking-effort'] = true;
+            var ctx = P(c['context-limit-tokens']), max = P(c['max-chars']);
+            if (ctx !== 0) item['context-limit-tokens'] = ctx;
+            if (max !== 0) item['max-chars'] = max;
+            return item;
+          })
+        };
+      });
+      return out;
     },
     isDirty: function (draft, base) {
       if (!draft || !base) return false;
@@ -3804,6 +3938,8 @@
       }
       var conc = P(draft['max-concurrency-per-account']);
       if (!isInt(conc) || conc < 0) out.push('单号并发需为不小于 1 的整数（留空使用默认 2）');
+      var mph = WebTextLogic.mphField(draft['messages-per-hour']);
+      if (mph !== '' && (!isInt(mph) || mph < 0 || mph > 10000)) out.push('每号每小时消息上限需为 0–10000 的整数（留空使用默认 75，0 为只统计不限额）');
       var seen = {};
       (draft.models || []).forEach(function (m, i) {
         var alias = String(m.alias || '').trim(), name = alias ? '别名 ' + alias : '第 ' + (i + 1) + ' 个别名';
@@ -3916,6 +4052,195 @@
       return 'error';
     }
   };
+  // WebTextQuotaLogic holds the pure helpers of the 「号池额度」 section (GET /web-text/quota and friends).
+  var WebTextQuotaLogic = {
+    // Filter order of the account table; 'all' first, then the backend status order.
+    FILTERS: ['all', 'capped', 'available', 'disabled', 'invalid', 'ineligible'],
+    STATUS: {
+      all: { label: '全部', tone: 'accent' },
+      available: { label: '可用', tone: 'ok' },
+      capped: { label: '被限', tone: 'warn' },
+      invalid: { label: '失效', tone: 'bad' },
+      disabled: { label: '禁用', tone: 'off' },
+      ineligible: { label: '不可承接', tone: 'off' }
+    },
+    SOURCE_LABELS: { '429': '上游 429', local: '本地计数', init: '上游校正', scan: '扫描' },
+    PAGE_SIZE: 50,
+
+    statusLabel: function (status) {
+      var s = WebTextQuotaLogic.STATUS[status];
+      return s ? { label: s.label, tone: s.tone } : { label: status ? String(status) : '未知', tone: 'off' };
+    },
+    sourceLabel: function (source) {
+      var s = String(source == null ? '' : source);
+      return WebTextQuotaLogic.SOURCE_LABELS[s] || (s ? s : '—');
+    },
+    // count returns a finite non-negative integer for any input.
+    count: function (v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; },
+    // normalize turns the GET /web-text/quota body into a defensive camelCase view.
+    normalize: function (raw) {
+      raw = raw || {};
+      var t = WebTextLogic.validTime, C = WebTextQuotaLogic.count, s = raw.summary || {}, scan = s.scan || {}, set = s.settings || {};
+      var defaults = { enabled: false, concurrency: 3, interval: 30 };
+      return {
+        summary: {
+          lineActive: !!s.line_active, cap: C(s.cap),
+          total: C(s.total), available: C(s.available), capped: C(s.capped), invalid: C(s.invalid), disabled: C(s.disabled), ineligible: C(s.ineligible),
+          earliestRecover: t(s.earliest_recover),
+          messagesLeft: s.messages_left == null || !isFinite(Number(s.messages_left)) ? null : Number(s.messages_left),
+          sentLastHour: C(s.sent_last_hour), capped429LastHour: C(s.capped429_last_hour),
+          trend: (Array.isArray(s.trend) ? s.trend : []).map(function (p) {
+            return { t: Date.parse((p && p.minute) || ''), sent: C(p && p.sent), capped429: C(p && p.capped429) };
+          }).filter(function (p) { return !isNaN(p.t); }),
+          scan: {
+            running: !!scan.running, startedAt: t(scan.started_at), finishedAt: t(scan.finished_at),
+            queued: C(scan.queued), succeeded: C(scan.succeeded), failed: C(scan.failed), lastError: String(scan.last_error || '')
+          },
+          settings: {
+            enabled: set.scan_enabled == null ? defaults.enabled : !!set.scan_enabled,
+            concurrency: C(set.scan_concurrency) || defaults.concurrency,
+            interval: C(set.scan_interval_minutes) || defaults.interval
+          },
+          generatedAt: t(s.generated_at)
+        },
+        accounts: (Array.isArray(raw.accounts) ? raw.accounts : []).map(function (a) {
+          a = a || {};
+          return {
+            keyHash: String(a.key_hash || ''), name: String(a.name || ''), credentials: C(a.credentials),
+            status: String(a.status || ''), used: C(a.used), cap: C(a.cap), windowStart: t(a.window_start),
+            cappedUntil: t(a.capped_until), source: String(a.cap_source || ''),
+            last429At: t(a.last_429_at), count429: C(a.count_429), lastScanAt: t(a.last_scan_at),
+            imageGenRemaining: a.image_gen_remaining == null || !isFinite(Number(a.image_gen_remaining)) ? null : Number(a.image_gen_remaining),
+            imageGenResetAfter: t(a.image_gen_reset_after)
+          };
+        }),
+        page: C(raw.page) || 1, size: C(raw.size) || WebTextQuotaLogic.PAGE_SIZE, totalFiltered: C(raw.total_filtered)
+      };
+    },
+    // statusCount returns how many accounts the summary reports for a filter value.
+    statusCount: function (summary, status) {
+      if (!summary) return 0;
+      return status === 'all' ? summary.total : (summary[status] || 0);
+    },
+    // relativeUntil describes how far an ISO instant lies after now ("约 1 小时 5 分钟后"); past instants read "已到期".
+    relativeUntil: function (iso, nowMs) {
+      var ms = Date.parse(iso || '') - nowMs;
+      if (isNaN(ms)) return '';
+      if (ms <= 0) return '已到期';
+      var mins = Math.ceil(ms / 60000);
+      if (mins < 60) return '约 ' + mins + ' 分钟后';
+      var h = Math.floor(mins / 60), m = mins % 60;
+      return '约 ' + h + ' 小时' + (m ? ' ' + m + ' 分钟' : '') + '后';
+    },
+    pad2: function (n) { return (n < 10 ? '0' : '') + n; },
+    // clock formats a millisecond instant as local HH:MM.
+    clock: function (ms) {
+      var d = new Date(ms), P = WebTextQuotaLogic.pad2;
+      return P(d.getHours()) + ':' + P(d.getMinutes());
+    },
+    // shortTime formats an ISO instant as local "MM-DD HH:MM" ('' for none).
+    shortTime: function (iso) {
+      var ms = Date.parse(iso || '');
+      if (isNaN(ms)) return '';
+      var d = new Date(ms), P = WebTextQuotaLogic.pad2;
+      return P(d.getMonth() + 1) + '-' + P(d.getDate()) + ' ' + P(d.getHours()) + ':' + P(d.getMinutes());
+    },
+    // formatRecover returns the local time and the relative text of a recover instant.
+    formatRecover: function (iso, nowMs) {
+      var at = WebTextQuotaLogic.shortTime(iso);
+      if (!at) return { at: '', rel: '', text: '—' };
+      var rel = WebTextQuotaLogic.relativeUntil(iso, nowMs);
+      return { at: at, rel: rel, text: at + (rel ? '（' + rel + '）' : '') };
+    },
+    // trendBars groups the per-minute trend: '1h' = the last 60 minutes one bar each,
+    // '24h' = groups of 10 minutes counted back from the newest point (at most 144 bars).
+    trendBars: function (trend, range) {
+      var pts = trend || [], bars = [];
+      if (range === '1h') {
+        return pts.slice(-60).map(function (p) { return { start: p.t, end: p.t + 60000, sent: p.sent, capped429: p.capped429, points: [p] }; });
+      }
+      var all = pts.slice(-1440);
+      for (var end = all.length; end > 0 && bars.length < 144; end -= 10) {
+        var group = all.slice(Math.max(0, end - 10), end), sent = 0, capped = 0;
+        group.forEach(function (p) { sent += p.sent; capped += p.capped429; });
+        bars.unshift({ start: group[0].t, end: group[group.length - 1].t + 60000, sent: sent, capped429: capped, points: group });
+      }
+      return bars;
+    },
+    // findBar returns the index of the bar that starts at startMs, or -1.
+    findBar: function (bars, startMs) {
+      for (var i = 0; i < (bars || []).length; i++) if (bars[i].start === startMs) return i;
+      return -1;
+    },
+    barLabel: function (bar) {
+      var C = WebTextQuotaLogic.clock;
+      return C(bar.start) + '–' + C(bar.end);
+    },
+    barTip: function (bar) {
+      return WebTextQuotaLogic.barLabel(bar) + '\n发送 ' + bar.sent.toLocaleString('en-US') + ' · 上游 429 ' + bar.capped429.toLocaleString('en-US');
+    },
+    // niceScale returns a y-axis top and step (4 steps) covering max with 1/2/5 x 10^k steps.
+    niceScale: function (max) {
+      var raw = Math.max(1, max) / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), step = mag;
+      [1, 2, 5, 10].some(function (k) { if (k * mag >= raw) { step = k * mag; return true; } return false; });
+      step = Math.max(1, step);
+      return { max: step * 4, step: step };
+    },
+    // pageInfo clamps a page against the filtered total and builds the pager text.
+    pageInfo: function (page, size, total) {
+      size = Math.max(1, Number(size) || WebTextQuotaLogic.PAGE_SIZE);
+      total = Math.max(0, Number(total) || 0);
+      var pages = Math.max(1, Math.ceil(total / size)), p = Math.min(Math.max(1, Number(page) || 1), pages);
+      return { page: p, pages: pages, hasPrev: p > 1, hasNext: p < pages, text: '第 ' + p + ' / ' + pages + ' 页，共 ' + total + ' 个' };
+    },
+    usedText: function (row) {
+      return row.used.toLocaleString('en-US') + ' / ' + (row.cap > 0 ? row.cap.toLocaleString('en-US') : '不限');
+    },
+    usedRatio: function (row) { return row.cap > 0 ? Math.min(1, row.used / row.cap) : 0; },
+    messagesLeftText: function (summary) {
+      return summary.messagesLeft == null ? '未知' : summary.messagesLeft.toLocaleString('en-US');
+    },
+    capText: function (cap) { return cap > 0 ? String(cap) : '不限'; },
+    // scanProgress summarizes summary.scan for display.
+    scanProgress: function (scan) {
+      var done = scan.succeeded + scan.failed, state = scan.running ? 'running' : (scan.finishedAt || scan.startedAt ? 'done' : 'never');
+      var ratio = scan.queued > 0 ? Math.min(1, done / scan.queued) : (state === 'done' ? 1 : 0);
+      var text = state === 'never' ? '尚未扫描' : (state === 'running' ? '扫描中 ' : '上次扫描 ') + done + ' / ' + scan.queued + '（成功 ' + scan.succeeded + ' · 失败 ' + scan.failed + '）';
+      return { state: state, done: done, ratio: ratio, text: text };
+    },
+    // validateSettings checks the form values against the backend rules and returns the PUT body.
+    validateSettings: function (form) {
+      var problems = [];
+      function int(v) { var text = String(v == null ? '' : v).trim(); return /^\d+$/.test(text) ? Number(text) : null; }
+      var conc = int(form.concurrency), interval = int(form.interval);
+      if (conc === null || conc < 1 || conc > 20) problems.push('并发需为 1–20 的整数');
+      if (interval === null || interval < 5 || interval > 1440) problems.push('间隔需为 5–1440 分钟的整数');
+      return { problems: problems, body: problems.length ? null : { scan_enabled: !!form.enabled, scan_concurrency: conc, scan_interval_minutes: interval } };
+    },
+    // scanResult turns a POST /web-text/quota/scan response into a message and tone.
+    scanResult: function (status, body) {
+      body = body || {};
+      if (status === 202 || (status >= 200 && status < 300)) {
+        var n = WebTextQuotaLogic.count(body.queued);
+        return { text: n ? '已排队 ' + n + ' 个账号' : '没有可扫描的账号', tone: n ? 'ok' : 'warn' };
+      }
+      if (status === 409) return { text: '扫描进行中', tone: 'warn' };
+      if (status === 503) return { text: '额度服务未启动', tone: 'err' };
+      return { text: '扫描失败：' + (body.error || 'HTTP ' + status), tone: 'err' };
+    },
+    settingsResult: function (status, body) {
+      body = body || {};
+      if (status >= 200 && status < 300) return { text: '已保存，立即生效', tone: 'ok' };
+      if (status === 400) return { text: '设置被拒绝：' + (body.error || '参数无效'), tone: 'err' };
+      if (status === 503) return { text: '额度服务未启动', tone: 'err' };
+      return { text: '保存失败：' + (body.error || 'HTTP ' + status), tone: 'err' };
+    },
+    // query builds the GET query string for the current filter and page.
+    query: function (status, page, size) {
+      if (WebTextQuotaLogic.FILTERS.indexOf(status) < 0) status = 'all';
+      return '?status=' + status + '&page=' + (Number(page) || 1) + '&size=' + (Number(size) || WebTextQuotaLogic.PAGE_SIZE);
+    }
+  };
   /* WEB_TEXT_LOGIC_END */
   // ---- Web line (web-text) ----
   // wtSession is bumped by clearWebText so callbacks from an earlier login are ignored.
@@ -3924,7 +4249,9 @@
   function newWtState() {
     return { running: false, timer: null, snapController: null, snapAgain: false, snap: null,
       base: null, draft: null, etag: '', remoteEtag: '', configSeq: 0, configController: null, configError: '',
-      saving: false, saveController: null, actions: [], discoveryWait: null, applyWait: null, inactiveReason: '' };
+      saving: false, saveController: null, actions: [], discoveryWait: null, applyWait: null, inactiveReason: '',
+      quota: { data: null, controller: null, again: false, status: 'all', page: 1, range: '1h', expand: null,
+        scanning: false, settingsDirty: false, settingsSaving: false } };
   }
   var wt = newWtState();
   function wtEl(id) { return document.getElementById('wt-' + id); }
@@ -3962,6 +4289,9 @@
     if (wt.snapController) wt.snapController.abort();
     wt.snapController = null;
     wt.snapAgain = false;
+    if (wt.quota.controller) wt.quota.controller.abort();
+    wt.quota.controller = null;
+    wt.quota.again = false;
   }
   function clearWebText() {
     wtSession++;
@@ -3974,6 +4304,9 @@
     wtEl('updated').textContent = '';
     ['discover-msg', 'action-msg', 'save-msg'].forEach(function (id) { wtMsg(id, ''); });
     wtEl('discover').disabled = true;
+    ['cards', 'chart', 'detail-chart', 'progress', 'filter', 'rows'].forEach(function (id) { var el = wtQEl(id); el.innerHTML = ''; el._wtHtml = null; });
+    ['unavail', 'alert', 'body', 'detail'].forEach(function (id) { wtQEl(id).hidden = true; });
+    ['scan-msg', 'settings-msg'].forEach(function (id) { wtQMsg(id, ''); });
     wtSyncEditorControls();
   }
   // wtSchedule polls faster while a discovery round or a saved config is being awaited.
@@ -3991,6 +4324,7 @@
   function wtFetchSnapshot() {
     var key = getStoredKey();
     if (!key || !firstSuccess || currentTab !== 'webtext') return;
+    wtFetchQuota();
     if (wt.snapController) { wt.snapAgain = true; return; }
     var session = wtSession, controller = new AbortController();
     wt.snapController = controller;
@@ -4158,6 +4492,8 @@
       '<label>错误状态码<input class="wt-input" type="number" min="400" max="599" step="1" placeholder="默认 529" data-wt-g="error-status" value="' + wtNumValue(d['error-status']) + '"' + dis + '></label>' +
       '<label>发现间隔<input class="wt-input" type="text" spellcheck="false" placeholder="默认 30m，最小 1m" data-wt-g="discovery-interval" value="' + escapeHtml(d['discovery-interval']) + '"' + dis + '></label>' +
       '<label>单号并发<input class="wt-input" type="number" min="1" step="1" placeholder="默认 2" data-wt-g="max-concurrency-per-account" value="' + wtNumValue(d['max-concurrency-per-account']) + '"' + dis + '></label>' +
+      '<label class="wt-mph">每号每小时消息上限<input class="wt-input" type="number" min="0" max="10000" step="1" placeholder="默认 75" data-wt-g="messages-per-hour" value="' + escapeHtml(String(d['messages-per-hour'])) + '"' + dis + '>' +
+      '<span class="wt-field-help">留空用默认 75；0 = 只统计不限额（上游 429 仍会冷却）</span></label>' +
       '</div><h4 class="mt-5 mb-3">别名（' + d.models.length + '）</h4><div class="wt-aliases">';
     d.models.forEach(function (m, ai) {
       html += '<div class="wt-alias-card"><div class="wt-alias-head"><label>别名<input class="wt-input" type="text" spellcheck="false" data-wt-a="alias" data-ai="' + ai + '" value="' + escapeHtml(m.alias) + '" placeholder="客户端使用的模型名"' + dis + '></label>' +
@@ -4204,6 +4540,7 @@
     var ai = Number(t.getAttribute('data-ai')), ci = Number(t.getAttribute('data-ci'));
     if (g === 'enabled') d.enabled = t.checked;
     else if (g === 'discovery-interval') d[g] = t.value;
+    else if (g === 'messages-per-hour') d[g] = WebTextLogic.mphField(t.value);
     else if (g) d[g] = WebTextLogic.parseIntField(t.value);
     else if (a === 'alias' && d.models[ai]) { d.models[ai].alias = t.value; wtRenderCatalog(); }
     else if (c && d.models[ai] && d.models[ai].candidates[ci]) {
@@ -4381,6 +4718,309 @@
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && currentTab === 'webtext' && wt.running) { wtFetchSnapshot(); wtSchedule(); }
   });
+
+  // ---- Web line: account quota (号池额度) ----
+  function wtQEl(id) { return document.getElementById('wt-q-' + id); }
+  function wtQMsg(id, text, tone) { var el = wtQEl(id); el.textContent = text || ''; el.className = 'wt-msg' + (tone ? ' wt-msg-' + tone : ''); }
+  function wtFetchQuota() {
+    var key = getStoredKey(), q = wt.quota;
+    if (!key || !firstSuccess || currentTab !== 'webtext') return;
+    if (q.controller) { q.again = true; return; }
+    var session = wtSession, controller = new AbortController();
+    q.controller = controller;
+    fetch('/v0/management/web-text/quota' + WebTextQuotaLogic.query(q.status, q.page, WebTextQuotaLogic.PAGE_SIZE), { headers: { Authorization: 'Bearer ' + key }, signal: controller.signal })
+      .then(function (resp) {
+        if (session !== wtSession) return null;
+        if (wtAuthLost(resp)) return null;
+        if (resp.status === 503) { wtQuotaUnavailable('额度服务未启动：号池额度暂不可用，Web 线其余功能不受影响'); return null; }
+        if (resp.status === 404) { wtQuotaUnavailable('额度接口不存在（服务端版本过旧）'); return null; }
+        if (!resp.ok) return wtJson(resp).then(function (body) { throw new Error(body.error || 'HTTP ' + resp.status); });
+        return resp.json();
+      })
+      .then(function (data) {
+        if (!data || session !== wtSession) return;
+        var view = WebTextQuotaLogic.normalize(data);
+        // A shrinking filtered total can leave the current page past the end: jump to the last page.
+        var info = WebTextQuotaLogic.pageInfo(q.page, view.size, view.totalFiltered);
+        if (info.page !== q.page) { q.page = info.page; q.again = true; }
+        q.data = view;
+        wtQEl('alert').hidden = true;
+        wtRenderQuota();
+      })
+      .catch(function (e) {
+        if (e.name === 'AbortError' || session !== wtSession) return;
+        wtQEl('alert').textContent = '额度数据加载失败：' + e.message + '；稍后自动重试';
+        wtQEl('alert').hidden = false;
+      })
+      .finally(function () {
+        if (q.controller !== controller) return;
+        q.controller = null;
+        if (q.again && wt.running && session === wtSession) { q.again = false; wtFetchQuota(); }
+      });
+  }
+  // wtQuotaRefetch restarts the read after a filter or page change so the newest choice wins.
+  function wtQuotaRefetch() {
+    var q = wt.quota;
+    if (q.controller) { q.controller.abort(); q.controller = null; }
+    q.again = false;
+    wtFetchQuota();
+  }
+  function wtQuotaUnavailable(text) {
+    wt.quota.data = null;
+    wtQEl('unavail').textContent = text;
+    wtQEl('unavail').hidden = false;
+    wtQEl('alert').hidden = true;
+    wtQEl('body').hidden = true;
+  }
+  function wtRenderQuota() {
+    var q = wt.quota, v = q.data, L = WebTextQuotaLogic;
+    if (!v) return;
+    var s = v.summary, now = Date.now();
+    wtQEl('unavail').hidden = true;
+    wtQEl('body').hidden = false;
+    wtQEl('inactive').hidden = s.lineActive;
+
+    var metric = function (label, value, cls, sub, wide) {
+      return '<div class="pool-metric' + (wide ? ' wt-q-msg' : '') + '">' + label + '<strong' + (cls ? ' class="' + cls + '"' : '') + '>' + value + '</strong>' + (sub ? '<small>' + sub + '</small>' : '') + '</div>';
+    };
+    var fmt = function (n) { return n.toLocaleString('en-US'); };
+    var recover = L.formatRecover(s.earliestRecover, now);
+    wtSetHtml(wtQEl('cards'), [
+      metric('账号总数', fmt(s.total)),
+      metric('可用', fmt(s.available)),
+      metric('被限', fmt(s.capped), s.capped ? 'wt-q-warn' : '', s.capped && recover.at ? '最早 ' + escapeHtml(recover.at) + (recover.rel ? '<br>' + escapeHtml(recover.rel) : '') : ''),
+      metric('失效', fmt(s.invalid), s.invalid ? 'wt-q-bad' : ''),
+      metric('禁用', fmt(s.disabled)),
+      metric('不可承接', fmt(s.ineligible)),
+      metric('本小时剩余估算', escapeHtml(L.messagesLeftText(s)), s.messagesLeft == null ? 'wt-q-muted' : '', s.messagesLeft == null ? '本地计数已关闭' : '可用账号剩余消息数', true),
+      metric('每号上限', escapeHtml(L.capText(s.cap)), s.cap ? '' : 'wt-q-muted', s.cap ? '条消息 / 小时' : '只统计不限额', true),
+      metric('近 1 小时发送', fmt(s.sentLastHour), '', '上游 429 <b style="color:' + (s.capped429LastHour ? 'var(--danger)' : 'inherit') + ';font-weight:600">' + fmt(s.capped429LastHour) + '</b> 次', true)
+    ].join(''));
+
+    wtRenderQuotaChart();
+    wtRenderQuotaScan();
+
+    wtSetHtml(wtQEl('filter'), L.FILTERS.map(function (f) {
+      return '<button type="button" data-wt-status="' + f + '" aria-pressed="' + (q.status === f) + '">' + L.STATUS[f].label + '<span>' + L.statusCount(s, f) + '</span></button>';
+    }).join(''));
+    wtSetHtml(wtQEl('rows'), v.accounts.map(function (a) {
+      var st = L.statusLabel(a.status), rec = L.formatRecover(a.cappedUntil, now), ratio = L.usedRatio(a);
+      var meter = a.cap > 0 ? '<span class="wt-q-meter' + (ratio >= 1 ? ' wt-q-full' : '') + '" aria-hidden="true"><span style="width:' + Math.round(ratio * 100) + '%"></span></span>' : '';
+      var last429 = a.last429At ? escapeHtml(L.shortTime(a.last429At)) +  (a.count429 ? '<span class="wt-sub">共 ' + a.count429 + ' 次</span>' : '') : (a.count429 ? '共 ' + a.count429 + ' 次' : '—');
+      var img = a.imageGenRemaining == null ? '—' : fmt(a.imageGenRemaining);
+      var imgTip = a.imageGenResetAfter ? ' data-tip="' + escapeHtml('image_gen 重置于 ' + L.formatRecover(a.imageGenResetAfter, now).text) + '"' : '';
+      return '<tr' + (a.status === 'invalid' || a.status === 'disabled' ? ' class="wt-dim"' : '') + '>' +
+        '<td><span class="wt-mono">' + escapeHtml(a.name || a.keyHash || '—') + '</span><span class="wt-sub">（' + a.credentials + '）</span></td>' +
+        '<td>' + wtTag(st.label, st.tone) + '</td>' +
+        '<td class="wt-num">' + escapeHtml(L.usedText(a)) + meter + '</td>' +
+        '<td>' + (a.cappedUntil ? escapeHtml(rec.at) + '<span class="wt-sub">' + escapeHtml(rec.rel) + '</span>' : '—') + '</td>' +
+        '<td>' + escapeHtml(a.source ? L.sourceLabel(a.source) : '—') + '</td>' +
+        '<td>' + last429 + '</td>' +
+        '<td class="wt-num"' + imgTip + '>' + img + '</td>' +
+        '<td>' + (a.lastScanAt ? escapeHtml(L.shortTime(a.lastScanAt)) : '<span class="wt-sub" style="margin:0">从未</span>') + '</td></tr>';
+    }).join(''));
+    wtQEl('empty').hidden = v.accounts.length > 0;
+    var info = L.pageInfo(q.page, v.size, v.totalFiltered);
+    wtQEl('page-info').textContent = info.text;
+    wtQEl('prev').disabled = !info.hasPrev;
+    wtQEl('next').disabled = !info.hasNext;
+  }
+  // wtDrawBars renders a hand-drawn bar (sent) + line (429) chart; columns carry data-tip for the shared hover tip.
+  function wtDrawBars(container, bars, opts) {
+    var L = WebTextQuotaLogic;
+    if (!bars.length) { container.innerHTML = '<div class="wt-empty">暂无数据</div>'; container._wtHtml = null; return; }
+    var W = Math.max(260, Math.round(container.clientWidth) || 800), H = opts.height;
+    var padL = 36, padR = 8, padT = 10, padB = 22, iw = W - padL - padR, ih = H - padT - padB;
+    var maxV = 0;
+    bars.forEach(function (b) { maxV = Math.max(maxV, b.sent, b.capped429); });
+    var sc = L.niceScale(maxV), slot = iw / bars.length;
+    var gap = slot >= 8 ? Math.max(Math.min(6, slot * 0.28), slot - 36) : (slot >= 3 ? 1 : 0), bw = Math.max(1, slot - gap);
+    var y = function (v) { return padT + ih - (v / sc.max) * ih; };
+    var r1 = function (n) { return Math.round(n * 10) / 10; };
+    var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" height="' + H + '" role="img" aria-label="' + escapeHtml(opts.label) + '"><g class="wt-grid">';
+    for (var k = 0; k <= 4; k++) {
+      var gy = r1(y(k * sc.step));
+      svg += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + gy + '" y2="' + gy + '"></line><text x="' + (padL - 6) + '" y="' + (gy + 3.5) + '" text-anchor="end">' + (k * sc.step).toLocaleString('en-US') + '</text>';
+    }
+    svg += '</g>';
+    var lastLabel = -Infinity, labels = '', line = [], dots = '';
+    bars.forEach(function (b, i) {
+      var x = padL + i * slot, cx = r1(x + slot / 2), h = b.sent > 0 ? Math.max(1.5, ih - (y(b.sent) - padT)) : 0;
+      var tip = L.barTip(b), attrs = ' class="wt-col' + (i === opts.selected ? ' wt-sel' : '') + '" data-i="' + i + '" data-tip="' + escapeHtml(tip) + '"';
+      if (opts.clickable) attrs += ' tabindex="0" role="button" aria-label="' + escapeHtml(tip.replace('\n', ' ')) + '，展开每分钟"';
+      svg += '<g' + attrs + '><rect class="wt-hit" x="' + r1(x) + '" y="' + padT + '" width="' + r1(slot) + '" height="' + ih + '"></rect>' +
+        (h ? '<rect class="wt-bar" x="' + r1(x + gap / 2) + '" y="' + r1(padT + ih - h) + '" width="' + r1(bw) + '" height="' + r1(h) + '" rx="' + (bw >= 4 ? 1.5 : 0) + '"></rect>' : '') + '</g>';
+      var cy = r1(y(b.capped429));
+      line.push(cx + ',' + cy);
+      if (b.capped429 > 0) dots += '<circle class="wt-dot" cx="' + cx + '" cy="' + cy + '" r="2.4"></circle>';
+      var text = opts.labelFn(b, i);
+      if (text && cx - lastLabel >= 44) {
+        labels += '<text x="' + cx + '" y="' + (H - 6) + '" text-anchor="middle">' + escapeHtml(text) + '</text>';
+        lastLabel = cx;
+      }
+    });
+    svg += '<polyline class="wt-line" points="' + line.join(' ') + '" pointer-events="none"></polyline><g pointer-events="none">' + dots + '</g>' + labels + '</svg>';
+    wtSetHtml(container, svg);
+  }
+  function wtRenderQuotaChart() {
+    var q = wt.quota, v = q.data, L = WebTextQuotaLogic;
+    if (!v) return;
+    var is24 = q.range === '24h', bars = L.trendBars(v.summary.trend, q.range);
+    var sel = is24 && q.expand != null ? L.findBar(bars, q.expand) : -1;
+    if (sel < 0) q.expand = null;
+    Array.prototype.forEach.call(wtQEl('range').querySelectorAll('[data-wt-range]'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-wt-range') === q.range)); });
+    var chart = wtQEl('chart');
+    chart.classList.toggle('wt-clickable', is24);
+    wtDrawBars(chart, bars, {
+      height: 190, selected: sel, clickable: is24, label: is24 ? '近 24 小时每 10 分钟发送数与上游 429 数' : '近 1 小时每分钟发送数与上游 429 数',
+      labelFn: function (b) {
+        var d = new Date(b.start);
+        if (is24) return d.getMinutes() < 10 && d.getHours() % 3 === 0 ? L.pad2(d.getHours()) + ':00' : '';
+        return d.getMinutes() % 10 === 0 ? L.clock(b.start) : '';
+      }
+    });
+    var sent = 0, capped = 0;
+    bars.forEach(function (b) { sent += b.sent; capped += b.capped429; });
+    wtQEl('chart-note').textContent = (is24 ? '每柱 10 分钟，点击柱子展开该段每分钟' : '每柱 1 分钟') + ' · 区间合计发送 ' + sent.toLocaleString('en-US') + ' · 上游 429 ' + capped.toLocaleString('en-US');
+    var detail = wtQEl('detail');
+    detail.hidden = sel < 0;
+    if (sel < 0) return;
+    var bar = bars[sel];
+    wtQEl('detail-title').textContent = L.barLabel(bar) + ' 每分钟 · 发送 ' + bar.sent.toLocaleString('en-US') + ' · 上游 429 ' + bar.capped429.toLocaleString('en-US');
+    wtDrawBars(wtQEl('detail-chart'), L.trendBars(bar.points, '1h'), {
+      height: 130, selected: -1, clickable: false, label: L.barLabel(bar) + ' 每分钟发送数与上游 429 数',
+      labelFn: function (b) { return L.clock(b.start); }
+    });
+  }
+  function wtRenderQuotaScan() {
+    var q = wt.quota, s = q.data.summary, L = WebTextQuotaLogic, p = L.scanProgress(s.scan);
+    var tag = p.state === 'running' ? wtTag('运行中', 'accent') : (p.state === 'never' ? wtTag('空闲', 'off') : wtTag('已结束', 'ok'));
+    var html = tag + '<span>' + escapeHtml(p.text) + '</span>';
+    if (p.state === 'running') html += '<span class="wt-q-track" aria-hidden="true"><span style="width:' + Math.round(p.ratio * 100) + '%"></span></span>';
+    var when = p.state === 'running' ? s.scan.startedAt : s.scan.finishedAt;
+    if (when) html += '<span class="pv-note">' + (p.state === 'running' ? '开始于 ' : '完成于 ') + escapeHtml(wtTime(when)) + '</span>';
+    if (s.scan.lastError) html += '<span class="wt-msg wt-msg-err" style="flex-basis:100%">最近错误：' + escapeHtml(s.scan.lastError) + '</span>';
+    wtSetHtml(wtQEl('progress'), html);
+    wtQEl('scan').disabled = s.scan.running || q.scanning;
+    if (!q.settingsDirty && !q.settingsSaving) {
+      wtQEl('enabled').checked = s.settings.enabled;
+      wtQEl('conc').value = String(s.settings.concurrency);
+      wtQEl('interval').value = String(s.settings.interval);
+    }
+    wtQSyncSettings();
+  }
+  function wtQSettingsForm() { return { enabled: wtQEl('enabled').checked, concurrency: wtQEl('conc').value, interval: wtQEl('interval').value }; }
+  function wtQSyncSettings() {
+    var q = wt.quota;
+    wtQEl('settings-dirty').hidden = !q.settingsDirty;
+    var invalid = WebTextQuotaLogic.validateSettings(wtQSettingsForm()).problems.length > 0;
+    wtQEl('save').disabled = !q.settingsDirty || q.settingsSaving || invalid;
+    ['enabled', 'conc', 'interval'].forEach(function (id) { wtQEl(id).disabled = q.settingsSaving; });
+  }
+  function wtQuotaScan() {
+    var key = getStoredKey(), q = wt.quota;
+    if (!key || q.scanning) return;
+    var session = wtSession, controller = wtTrack(new AbortController());
+    q.scanning = true;
+    wtQEl('scan').disabled = true;
+    wtQMsg('scan-msg', '请求中…', '');
+    fetch('/v0/management/web-text/quota/scan', { method: 'POST', signal: controller.signal, headers: { Authorization: 'Bearer ' + key } })
+      .then(function (resp) {
+        if (session !== wtSession || wtAuthLost(resp)) return;
+        return wtJson(resp).then(function (body) {
+          if (session !== wtSession) return;
+          var r = WebTextQuotaLogic.scanResult(resp.status, body);
+          wtQMsg('scan-msg', r.text, r.tone);
+          wtFetchQuota();
+        });
+      })
+      .catch(function (e) { if (e.name !== 'AbortError' && session === wtSession) wtQMsg('scan-msg', '扫描失败：网络错误 ' + e.message, 'err'); })
+      .finally(function () {
+        wtUntrack(controller);
+        if (session !== wtSession) return;
+        q.scanning = false;
+        wtQEl('scan').disabled = !!(q.data && q.data.summary.scan.running);
+      });
+  }
+  function wtQuotaSaveSettings(e) {
+    e.preventDefault();
+    var key = getStoredKey(), q = wt.quota;
+    if (!key || q.settingsSaving || !q.settingsDirty) return;
+    var check = WebTextQuotaLogic.validateSettings(wtQSettingsForm());
+    if (check.problems.length) { wtQMsg('settings-msg', check.problems.join('；'), 'err'); return; }
+    var session = wtSession, controller = wtTrack(new AbortController());
+    q.settingsSaving = true;
+    wtQSyncSettings();
+    wtQMsg('settings-msg', '保存中…', '');
+    fetch('/v0/management/web-text/quota/settings', { method: 'PUT', signal: controller.signal,
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(check.body) })
+      .then(function (resp) {
+        if (session !== wtSession || wtAuthLost(resp)) return;
+        return wtJson(resp).then(function (body) {
+          if (session !== wtSession) return;
+          var r = WebTextQuotaLogic.settingsResult(resp.status, body);
+          wtQMsg('settings-msg', r.text, r.tone);
+          if (resp.ok) {
+            q.settingsDirty = false;
+            if (q.data) q.data.summary.settings = WebTextQuotaLogic.normalize({ summary: { settings: body } }).summary.settings;
+          }
+        });
+      })
+      .catch(function (err) { if (err.name !== 'AbortError' && session === wtSession) wtQMsg('settings-msg', '保存失败：网络错误 ' + err.message, 'err'); })
+      .finally(function () {
+        wtUntrack(controller);
+        if (session !== wtSession) return;
+        q.settingsSaving = false;
+        if (q.data) wtRenderQuotaScan(); else wtQSyncSettings();
+      });
+  }
+  wtQEl('scan').addEventListener('click', wtQuotaScan);
+  wtQEl('settings').addEventListener('submit', wtQuotaSaveSettings);
+  wtQEl('settings').addEventListener('input', function () {
+    wt.quota.settingsDirty = true;
+    var check = WebTextQuotaLogic.validateSettings(wtQSettingsForm());
+    wtQMsg('settings-msg', check.problems.join('；'), check.problems.length ? 'err' : '');
+    wtQSyncSettings();
+  });
+  wtQEl('filter').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-wt-status]') : null;
+    if (!b) return;
+    var status = b.getAttribute('data-wt-status');
+    if (status === wt.quota.status) return;
+    wt.quota.status = status;
+    wt.quota.page = 1;
+    Array.prototype.forEach.call(wtQEl('filter').querySelectorAll('[data-wt-status]'), function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    wtQuotaRefetch();
+  });
+  wtQEl('prev').addEventListener('click', function () { if (wt.quota.page > 1) { wt.quota.page--; wtQuotaRefetch(); } });
+  wtQEl('next').addEventListener('click', function () { wt.quota.page++; wtQuotaRefetch(); });
+  wtQEl('range').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-wt-range]') : null;
+    if (!b || b.getAttribute('data-wt-range') === wt.quota.range) return;
+    wt.quota.range = b.getAttribute('data-wt-range');
+    wt.quota.expand = null;
+    wtRenderQuotaChart();
+  });
+  function wtQuotaToggleBar(target) {
+    var col = target && target.closest ? target.closest('[data-i]') : null, q = wt.quota;
+    if (!col || q.range !== '24h' || !q.data) return;
+    var bar = WebTextQuotaLogic.trendBars(q.data.summary.trend, '24h')[Number(col.getAttribute('data-i'))];
+    if (!bar) return;
+    q.expand = q.expand === bar.start ? null : bar.start;
+    wtRenderQuotaChart();
+    if (q.expand != null) wtQEl('detail').scrollIntoView({ block: 'nearest' });
+  }
+  wtQEl('chart').addEventListener('click', function (e) { wtQuotaToggleBar(e.target); });
+  wtQEl('chart').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    var i = e.target.getAttribute && e.target.getAttribute('data-i');
+    wtQuotaToggleBar(e.target);
+    var again = i != null ? wtQEl('chart').querySelector('[data-i="' + i + '"]') : null;
+    if (again) again.focus();
+  });
+  wtQEl('detail-close').addEventListener('click', function () { wt.quota.expand = null; wtRenderQuotaChart(); });
+  window.addEventListener('resize', function () { if (currentTab === 'webtext' && wt.quota.data) wtRenderQuotaChart(); });
 
   // ---- Proxy settings ----
   var proxyLoaded = false;

@@ -74,7 +74,37 @@ type webTextConfigRequest struct {
 	ErrorStatus              int                    `json:"error-status"`
 	DiscoveryInterval        string                 `json:"discovery-interval"`
 	MaxConcurrencyPerAccount int                    `json:"max-concurrency-per-account"`
+	MessagesPerHour          optionalInt            `json:"messages-per-hour"`
 	Models                   *[]config.WebTextModel `json:"models"`
+}
+
+// optionalInt distinguishes an omitted JSON field (set=false), an explicit
+// null (set=true, value=nil) and a number.
+type optionalInt struct {
+	set   bool
+	value *int
+}
+
+func (o *optionalInt) UnmarshalJSON(data []byte) error {
+	o.set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		o.value = nil
+		return nil
+	}
+	var value int
+	if errDecode := json.Unmarshal(data, &value); errDecode != nil {
+		return errDecode
+	}
+	o.value = &value
+	return nil
+}
+
+// webTextConfigSubmission is a decoded PUT body. keepMessagesPerHour is set
+// when the client omitted messages-per-hour (an older client): the value on
+// disk is kept instead of being reset to the default.
+type webTextConfigSubmission struct {
+	config.WebTextConfig
+	keepMessagesPerHour bool
 }
 
 func webTextBadRequest(c *gin.Context, message string, problems []string) {
@@ -85,28 +115,32 @@ func webTextBadRequest(c *gin.Context, message string, problems []string) {
 }
 
 // decodeWebTextConfigRequest decodes exactly one JSON object with known fields.
-func decodeWebTextConfigRequest(body io.Reader) (config.WebTextConfig, error) {
+func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error) {
 	var req webTextConfigRequest
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if errDecode := dec.Decode(&req); errDecode != nil {
-		return config.WebTextConfig{}, errDecode
+		return webTextConfigSubmission{}, errDecode
 	}
 	if _, errExtra := dec.Token(); !errors.Is(errExtra, io.EOF) {
-		return config.WebTextConfig{}, errors.New("body must contain a single JSON object")
+		return webTextConfigSubmission{}, errors.New("body must contain a single JSON object")
 	}
 	if req.Enabled == nil {
-		return config.WebTextConfig{}, errors.New("enabled is required")
+		return webTextConfigSubmission{}, errors.New("enabled is required")
 	}
 	if req.Models == nil {
-		return config.WebTextConfig{}, errors.New("models is required (use [] to clear)")
+		return webTextConfigSubmission{}, errors.New("models is required (use [] to clear)")
 	}
-	return config.WebTextConfig{
-		Enabled:                  *req.Enabled,
-		ErrorStatus:              req.ErrorStatus,
-		DiscoveryInterval:        req.DiscoveryInterval,
-		MaxConcurrencyPerAccount: req.MaxConcurrencyPerAccount,
-		Models:                   *req.Models,
+	return webTextConfigSubmission{
+		WebTextConfig: config.WebTextConfig{
+			Enabled:                  *req.Enabled,
+			ErrorStatus:              req.ErrorStatus,
+			DiscoveryInterval:        req.DiscoveryInterval,
+			MaxConcurrencyPerAccount: req.MaxConcurrencyPerAccount,
+			MessagesPerHour:          req.MessagesPerHour.value,
+			Models:                   *req.Models,
+		},
+		keepMessagesPerHour: !req.MessagesPerHour.set,
 	}, nil
 }
 
@@ -135,7 +169,7 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 		webTextBadRequest(c, "invalid request body", []string{errDecode.Error()})
 		return
 	}
-	normalized := submitted
+	normalized := submitted.WebTextConfig
 	normalized.Models = append([]config.WebTextModel(nil), submitted.Models...)
 	if warnings := normalized.Normalize(); len(warnings) > 0 {
 		webTextBadRequest(c, "invalid web-text config", warnings)
@@ -157,6 +191,9 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	if currentETag := config.WebTextConfigETag(current); currentETag != ifMatch {
 		c.JSON(http.StatusPreconditionFailed, gin.H{"error": "web-text config was changed", "etag": currentETag})
 		return
+	}
+	if submitted.keepMessagesPerHour {
+		normalized.MessagesPerHour = current.MessagesPerHour
 	}
 	candidate, errReplace := config.ReplaceWebTextSubtree(data, normalized)
 	if errReplace != nil {

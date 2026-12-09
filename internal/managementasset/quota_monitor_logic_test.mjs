@@ -1164,3 +1164,182 @@ test('web text counterRows skips map fields and tagRows sorts by count', () => {
   assert.equal(plain(wtl.tagRows({ a: 1, b: 2, c: 3 }, 2)).length, 2);
   assert.deepEqual(plain(wtl.tagRows(undefined)), []);
 });
+
+test('web text messages-per-hour is sent when loaded or typed, null when cleared, omitted when absent and untouched', () => {
+  const absent = wtConfig();
+  assert.equal(absent.mphLoaded, false);
+  assert.equal(absent['messages-per-hour'], '');
+  assert.equal('messages-per-hour' in plain(wtl.toPayload(absent)), false);
+  const typed = wtl.cloneDraft(absent);
+  typed['messages-per-hour'] = wtl.mphField(' 120 ');
+  assert.equal(wtl.toPayload(typed)['messages-per-hour'], 120);
+  assert.equal(wtl.isDirty(typed, absent), true);
+  typed['messages-per-hour'] = wtl.mphField('');
+  assert.equal('messages-per-hour' in plain(wtl.toPayload(typed)), false);
+  assert.equal(wtl.isDirty(typed, absent), false);
+
+  const loaded = wtl.normalizeConfig({ enabled: true, 'messages-per-hour': 75 });
+  assert.equal(loaded.mphLoaded, true);
+  assert.equal(wtl.toPayload(loaded)['messages-per-hour'], 75);
+  const zero = wtl.cloneDraft(loaded);
+  zero['messages-per-hour'] = wtl.mphField('0');
+  assert.equal(wtl.toPayload(zero)['messages-per-hour'], 0);
+  assert.equal(wtl.isDirty(zero, loaded), true);
+  const cleared = wtl.cloneDraft(loaded);
+  cleared['messages-per-hour'] = wtl.mphField('');
+  assert.equal(wtl.toPayload(cleared)['messages-per-hour'], null);
+  assert.ok('messages-per-hour' in plain(wtl.toPayload(cleared)));
+  assert.equal(wtl.normalizeConfig({ 'messages-per-hour': null }).mphLoaded, true);
+  assert.equal(wtl.toPayload(wtl.normalizeConfig({ 'messages-per-hour': null }))['messages-per-hour'], null);
+});
+
+test('web text messages-per-hour validation accepts blank and 0–10000 only', () => {
+  const d = wtConfig();
+  for (const ok of ['', '0', '75', '10000']) {
+    d['messages-per-hour'] = wtl.mphField(ok);
+    assert.deepEqual(plain(wtl.validateDraft(d)), [], ok);
+  }
+  for (const bad of ['-1', '10001', '1.5', 'x']) {
+    d['messages-per-hour'] = wtl.mphField(bad);
+    assert.match(wtl.validateDraft(d).join('\n'), /每号每小时消息上限需为 0–10000/, bad);
+  }
+});
+
+const wq = context.WebTextQuotaLogic;
+const quotaBody = () => ({
+  summary: {
+    line_active: true, cap: 75, total: 120, available: 80, capped: 30, invalid: 5, disabled: 3, ineligible: 2,
+    earliest_recover: '2026-12-09T10:30:00Z', messages_left: 4321, sent_last_hour: 900, capped429_last_hour: 12,
+    trend: Array.from({ length: 1440 }, (_, i) => ({ minute: new Date(Date.UTC(2026, 11, 8, 10, 0) + i * 60000).toISOString(), sent: i % 3, capped429: i % 100 === 0 ? 1 : 0 })),
+    scan: { running: true, started_at: '2026-12-09T09:00:00Z', finished_at: null, queued: 10, succeeded: 3, failed: 1, last_error: '' },
+    settings: { scan_enabled: true, scan_concurrency: 5, scan_interval_minutes: 60 },
+    generated_at: '2026-12-09T10:00:00Z',
+  },
+  accounts: [{
+    key_hash: 'abcd1234', name: 'codex-a.json', credentials: 2, status: 'capped', used: 75, cap: 75, window_start: '2026-12-09T09:10:00Z',
+    capped_until: '2026-12-09T10:10:00Z', cap_source: '429', last_429_at: '2026-12-09T09:50:00Z', count_429: 3, last_scan_at: null,
+    image_gen_remaining: null, image_gen_reset_after: null,
+  }],
+  page: 1, size: 50, total_filtered: 30,
+});
+
+test('web text quota normalize is defensive and keeps null messages_left and image_gen as unknown', () => {
+  const v = plain(wq.normalize(quotaBody()));
+  assert.equal(v.summary.cap, 75);
+  assert.equal(v.summary.messagesLeft, 4321);
+  assert.equal(v.summary.trend.length, 1440);
+  assert.deepEqual(v.summary.settings, { enabled: true, concurrency: 5, interval: 60 });
+  assert.equal(v.summary.scan.finishedAt, '');
+  const a = v.accounts[0];
+  assert.deepEqual([a.name, a.credentials, a.status, a.used, a.cap, a.source, a.count429, a.imageGenRemaining, a.lastScanAt], ['codex-a.json', 2, 'capped', 75, 75, '429', 3, null, '']);
+  assert.equal(v.totalFiltered, 30);
+  const body = quotaBody();
+  body.summary.messages_left = null;
+  body.summary.cap = 0;
+  const off = wq.normalize(body).summary;
+  assert.equal(off.messagesLeft, null);
+  assert.equal(wq.messagesLeftText(off), '未知');
+  assert.equal(wq.capText(0), '不限');
+  assert.equal(wq.messagesLeftText(wq.normalize(quotaBody()).summary), '4,321');
+  const empty = plain(wq.normalize(null));
+  assert.deepEqual([empty.accounts, empty.summary.trend, empty.page, empty.size], [[], [], 1, 50]);
+  assert.deepEqual(empty.summary.settings, { enabled: false, concurrency: 3, interval: 30 });
+});
+
+test('web text quota labels status, source and counts per filter', () => {
+  assert.deepEqual(plain(wq.FILTERS), ['all', 'capped', 'available', 'disabled', 'invalid', 'ineligible']);
+  assert.deepEqual(plain(wq.statusLabel('capped')), { label: '被限', tone: 'warn' });
+  assert.equal(wq.statusLabel('ineligible').label, '不可承接');
+  assert.equal(wq.statusLabel('invalid').label, '失效');
+  assert.equal(wq.statusLabel('weird').label, 'weird');
+  assert.equal(wq.sourceLabel('429'), '上游 429');
+  assert.equal(wq.sourceLabel('local'), '本地计数');
+  assert.equal(wq.sourceLabel('init'), '上游校正');
+  assert.equal(wq.sourceLabel('scan'), '扫描');
+  assert.equal(wq.sourceLabel(''), '—');
+  const s = wq.normalize(quotaBody()).summary;
+  assert.equal(wq.statusCount(s, 'all'), 120);
+  assert.equal(wq.statusCount(s, 'capped'), 30);
+  assert.equal(wq.statusCount(s, 'ineligible'), 2);
+  assert.equal(wq.query('capped', 2, 50), '?status=capped&page=2&size=50');
+  assert.equal(wq.query('bogus', 0, 0), '?status=all&page=1&size=50');
+});
+
+test('web text quota recover formatting uses local time and a relative hint', () => {
+  const now = Date.parse('2026-12-09T10:00:00Z');
+  assert.equal(wq.relativeUntil('2026-12-09T10:12:00Z', now), '约 12 分钟后');
+  assert.equal(wq.relativeUntil('2026-12-09T10:00:30Z', now), '约 1 分钟后');
+  assert.equal(wq.relativeUntil('2026-12-09T11:05:00Z', now), '约 1 小时 5 分钟后');
+  assert.equal(wq.relativeUntil('2026-12-09T12:00:00Z', now), '约 2 小时后');
+  assert.equal(wq.relativeUntil('2026-12-09T09:00:00Z', now), '已到期');
+  assert.equal(wq.relativeUntil('', now), '');
+  const d = new Date('2026-12-09T10:12:00Z');
+  const p = (n) => String(n).padStart(2, '0');
+  const at = p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  assert.deepEqual(plain(wq.formatRecover('2026-12-09T10:12:00Z', now)), { at, rel: '约 12 分钟后', text: at + '（约 12 分钟后）' });
+  assert.deepEqual(plain(wq.formatRecover('', now)), { at: '', rel: '', text: '—' });
+});
+
+test('web text quota trend becomes 60 one-minute bars or 144 ten-minute bars', () => {
+  const trend = wq.normalize(quotaBody()).summary.trend;
+  const hour = wq.trendBars(trend, '1h');
+  assert.equal(hour.length, 60);
+  assert.equal(hour[59].start, trend[1439].t);
+  assert.equal(hour[59].end - hour[59].start, 60000);
+  assert.equal(hour[0].sent, trend[1380].sent);
+  const day = wq.trendBars(trend, '24h');
+  assert.equal(day.length, 144);
+  assert.equal(day[143].end, trend[1439].t + 60000);
+  assert.equal(day[0].start, trend[0].t);
+  assert.equal(day[0].points.length, 10);
+  // sent = i % 3 over 0..9 -> 0+1+2+0+1+2+0+1+2+0 = 9; capped429 only at i = 0.
+  assert.deepEqual([day[0].sent, day[0].capped429], [9, 1]);
+  const total = day.reduce((n, b) => n + b.sent, 0);
+  assert.equal(total, trend.reduce((n, p) => n + p.sent, 0));
+  assert.equal(wq.findBar(day, day[7].start), 7);
+  assert.equal(wq.findBar(day, 1), -1);
+  // Short trends group from the newest point; the oldest bar may be partial.
+  const short = wq.trendBars(trend.slice(0, 25), '24h');
+  assert.deepEqual(plain(short.map((b) => b.points.length)), [5, 10, 10]);
+  assert.deepEqual(plain(wq.trendBars([], '1h')), []);
+  // An expanded 10-minute bar re-renders as its 10 minute points.
+  assert.equal(wq.trendBars(day[3].points, '1h').length, 10);
+  assert.match(wq.barTip(day[0]), /\n发送 9 · 上游 429 1$/);
+});
+
+test('web text quota chart scale and pager math', () => {
+  assert.deepEqual(plain(wq.niceScale(0)), { max: 4, step: 1 });
+  assert.deepEqual(plain(wq.niceScale(7)), { max: 8, step: 2 });
+  assert.deepEqual(plain(wq.niceScale(37)), { max: 40, step: 10 });
+  assert.deepEqual(plain(wq.niceScale(130)), { max: 200, step: 50 });
+  assert.deepEqual(plain(wq.pageInfo(1, 50, 30)), { page: 1, pages: 1, hasPrev: false, hasNext: false, text: '第 1 / 1 页，共 30 个' });
+  assert.deepEqual(plain(wq.pageInfo(2, 50, 120)), { page: 2, pages: 3, hasPrev: true, hasNext: true, text: '第 2 / 3 页，共 120 个' });
+  assert.equal(wq.pageInfo(5, 50, 120).page, 3);
+  assert.equal(wq.pageInfo(3, 50, 0).text, '第 1 / 1 页，共 0 个');
+  assert.equal(wq.usedText({ used: 12, cap: 75 }), '12 / 75');
+  assert.equal(wq.usedText({ used: 12, cap: 0 }), '12 / 不限');
+  assert.equal(wq.usedRatio({ used: 90, cap: 75 }), 1);
+});
+
+test('web text quota scan progress, settings validation and action results', () => {
+  const s = wq.normalize(quotaBody()).summary;
+  assert.deepEqual(plain(wq.scanProgress(s.scan)), { state: 'running', done: 4, ratio: 0.4, text: '扫描中 4 / 10（成功 3 · 失败 1）' });
+  assert.equal(wq.scanProgress(wq.normalize({}).summary.scan).text, '尚未扫描');
+  assert.equal(wq.scanProgress({ running: false, finishedAt: 'x', startedAt: 'x', queued: 2, succeeded: 2, failed: 0 }).state, 'done');
+  assert.deepEqual(plain(wq.validateSettings({ enabled: true, concurrency: '3', interval: ' 30 ' })), {
+    problems: [], body: { scan_enabled: true, scan_concurrency: 3, scan_interval_minutes: 30 },
+  });
+  for (const [conc, interval, want] of [['0', '30', /并发需为 1–20/], ['21', '30', /并发/], ['2.5', '30', /并发/], ['3', '4', /间隔需为 5–1440/], ['3', '1441', /间隔/], ['3', '', /间隔/]]) {
+    const r = wq.validateSettings({ enabled: false, concurrency: conc, interval });
+    assert.equal(r.body, null);
+    assert.match(r.problems.join(';'), want);
+  }
+  assert.deepEqual(plain(wq.scanResult(202, { queued: 7 })), { text: '已排队 7 个账号', tone: 'ok' });
+  assert.equal(wq.scanResult(202, { queued: 0 }).tone, 'warn');
+  assert.deepEqual(plain(wq.scanResult(409, { error: 'scan already running' })), { text: '扫描进行中', tone: 'warn' });
+  assert.equal(wq.scanResult(503, {}).text, '额度服务未启动');
+  assert.equal(wq.scanResult(500, { error: 'boom' }).text, '扫描失败：boom');
+  assert.equal(wq.settingsResult(200, {}).tone, 'ok');
+  assert.equal(wq.settingsResult(400, { error: 'scan_concurrency must be 1-20' }).text, '设置被拒绝：scan_concurrency must be 1-20');
+  assert.equal(wq.settingsResult(503, {}).text, '额度服务未启动');
+});

@@ -68,6 +68,9 @@ type Result struct {
 	// observed watermark. Count-tokens requests reuse the credential but are not
 	// generation traffic; their response headers are not a generation snapshot.
 	SkipQuotaObservation bool
+
+	// webTextCap carries the web-text hourly cap signal of the executor error.
+	webTextCap *webTextCapHint
 }
 
 // Selector chooses an auth candidate for execution.

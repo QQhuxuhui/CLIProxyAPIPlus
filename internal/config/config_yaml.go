@@ -967,7 +967,7 @@ func replacePluginConfigsSubtree(dstRoot, srcRoot *yaml.Node) {
 
 // webTextKnownKeys are the web-text keys this version writes; ReplaceWebTextSubtree
 // replaces exactly these and keeps any other key of the block.
-var webTextKnownKeys = []string{"enabled", "error-status", "discovery-interval", "max-concurrency-per-account", "models"}
+var webTextKnownKeys = []string{"enabled", "error-status", "discovery-interval", "max-concurrency-per-account", "messages-per-hour", "models"}
 
 // ParseWebTextSubtree decodes only the web-text block of a config file payload
 // and returns its normalized copy (defaults filled, models never nil). Empty

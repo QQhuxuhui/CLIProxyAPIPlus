@@ -846,6 +846,16 @@ func (s *FillFirstSelector) Pick(ctx context.Context, provider, model string, op
 }
 
 func isAuthBlockedForModel(auth *Auth, model string, now time.Time) (bool, blockReason, time.Time) {
+	return authBlockedForModel(auth, model, now, false)
+}
+
+// isAuthBlockedForModelIgnoringWebTextCap is isAuthBlockedForModel without the
+// web-text hourly cap, for callers that classify the cap separately.
+func isAuthBlockedForModelIgnoringWebTextCap(auth *Auth, model string, now time.Time) (bool, blockReason, time.Time) {
+	return authBlockedForModel(auth, model, now, true)
+}
+
+func authBlockedForModel(auth *Auth, model string, now time.Time, ignoreWebTextCap bool) (bool, blockReason, time.Time) {
 	if auth == nil {
 		return true, blockReasonOther, time.Time{}
 	}
@@ -866,6 +876,13 @@ func isAuthBlockedForModel(auth *Auth, model string, now time.Time) (bool, block
 	textQuotaOnly := isCodexWebLineModel(auth, model) && codexTextQuotaActive(auth, now)
 	if !textQuotaOnly && auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 		return true, blockReasonCooldown, auth.Quota.NextRecoverAt
+	}
+	// The web-text hourly cap is kept per upstream account, so every credential
+	// of the account follows it for every web-text alias (not web image).
+	if !ignoreWebTextCap {
+		if until, capped := webTextCapBlocks(auth, model, now); capped {
+			return true, blockReasonCooldown, until
+		}
 	}
 	if model != "" {
 		if len(auth.ModelStates) > 0 {

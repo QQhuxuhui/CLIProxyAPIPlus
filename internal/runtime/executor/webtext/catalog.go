@@ -484,6 +484,7 @@ var counters struct {
 	builtinToolCalls      atomic.Int64
 	modelMismatch         atomic.Int64
 	modelUnknown          atomic.Int64
+	hourlyCap             atomic.Int64
 }
 
 // countError increments the counter matching a gateway error code.
@@ -622,6 +623,8 @@ type CountersSnapshot struct {
 	BuiltinToolCalls      int64 `json:"builtin_tool_calls"`
 	ModelMismatch         int64 `json:"model_mismatch"`
 	ModelUnknown          int64 `json:"model_unknown"`
+	// HourlyCap counts upstream "limit of messages per hour" 429 responses.
+	HourlyCap int64 `json:"hourly_cap"`
 	// UITagsRemoved counts removed UI component tags (and <CodeBlock>
 	// components turned into fences) by name; UnknownTags counts kept tag
 	// names seen in answer prose, to spot UI components the cleaner misses.
@@ -696,6 +699,7 @@ func Snapshot() StatusSnapshot {
 		BuiltinToolCalls:      counters.builtinToolCalls.Load(),
 		ModelMismatch:         counters.modelMismatch.Load(),
 		ModelUnknown:          counters.modelUnknown.Load(),
+		HourlyCap:             counters.hourlyCap.Load(),
 	}
 	snap.Counters.UITagsRemoved, snap.Counters.UnknownTags = tagStats.snapshot()
 	fillControlSnapshot(&snap)

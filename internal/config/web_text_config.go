@@ -28,6 +28,11 @@ const (
 	DefaultWebTextGateContextLimitTokens = 100000
 	// DefaultWebTextMaxChars is the default request character cap for non-gate candidates.
 	DefaultWebTextMaxChars = 118000
+	// DefaultWebTextMessagesPerHour is the default per-account hourly message
+	// budget of the ChatGPT web text line (all web text models share it).
+	DefaultWebTextMessagesPerHour = 75
+	// maxWebTextMessagesPerHour bounds a configured messages-per-hour value.
+	maxWebTextMessagesPerHour = 10000
 
 	minWebTextDiscoveryInterval = time.Minute
 )
@@ -48,11 +53,27 @@ type WebTextModel struct {
 
 // WebTextConfig configures the ChatGPT web text line (/backend-api/f/conversation).
 type WebTextConfig struct {
-	Enabled                  bool           `yaml:"enabled" json:"enabled"`
-	ErrorStatus              int            `yaml:"error-status,omitempty" json:"error-status,omitempty"`                               // default 529, valid 400-599
-	DiscoveryInterval        string         `yaml:"discovery-interval,omitempty" json:"discovery-interval,omitempty"`                   // duration string, default "30m", min 1m
-	MaxConcurrencyPerAccount int            `yaml:"max-concurrency-per-account,omitempty" json:"max-concurrency-per-account,omitempty"` // default 2
-	Models                   []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
+	Enabled                  bool   `yaml:"enabled" json:"enabled"`
+	ErrorStatus              int    `yaml:"error-status,omitempty" json:"error-status,omitempty"`                               // default 529, valid 400-599
+	DiscoveryInterval        string `yaml:"discovery-interval,omitempty" json:"discovery-interval,omitempty"`                   // duration string, default "30m", min 1m
+	MaxConcurrencyPerAccount int    `yaml:"max-concurrency-per-account,omitempty" json:"max-concurrency-per-account,omitempty"` // default 2
+	// MessagesPerHour is the local per-account hourly message budget: nil =
+	// default 75, 0 = local counting and reservation off, valid 0-10000.
+	MessagesPerHour *int           `yaml:"messages-per-hour,omitempty" json:"messages-per-hour,omitempty"`
+	Models          []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
+}
+
+// EffectiveMessagesPerHour returns the hourly message budget in effect: 75
+// when unset or invalid, 0 when local counting is turned off.
+func (c WebTextConfig) EffectiveMessagesPerHour() int {
+	if c.MessagesPerHour == nil {
+		return DefaultWebTextMessagesPerHour
+	}
+	value := *c.MessagesPerHour
+	if value < 0 || value > maxWebTextMessagesPerHour {
+		return DefaultWebTextMessagesPerHour
+	}
+	return value
 }
 
 // Normalize trims values, drops empty aliases and candidates, drops aliases
@@ -87,6 +108,18 @@ func (c *WebTextConfig) Normalize() []string {
 	} else if c.MaxConcurrencyPerAccount < 1 {
 		warnings = append(warnings, fmt.Sprintf("web-text.max-concurrency-per-account %d is below 1; using %d", c.MaxConcurrencyPerAccount, DefaultWebTextMaxConcurrencyPerAccount))
 		c.MaxConcurrencyPerAccount = DefaultWebTextMaxConcurrencyPerAccount
+	}
+
+	if c.MessagesPerHour != nil {
+		if value := *c.MessagesPerHour; value < 0 || value > maxWebTextMessagesPerHour {
+			warnings = append(warnings, fmt.Sprintf("web-text.messages-per-hour %d is outside 0-%d; using %d", value, maxWebTextMessagesPerHour, DefaultWebTextMessagesPerHour))
+			fixed := DefaultWebTextMessagesPerHour
+			c.MessagesPerHour = &fixed
+		} else {
+			// Copy so a normalized copy never shares the pointer with its source.
+			copied := value
+			c.MessagesPerHour = &copied
+		}
 	}
 
 	models := make([]WebTextModel, 0, len(c.Models))
@@ -219,6 +252,7 @@ type webTextConfigDocument struct {
 	ErrorStatus              int            `json:"error-status"`
 	DiscoveryInterval        string         `json:"discovery-interval"`
 	MaxConcurrencyPerAccount int            `json:"max-concurrency-per-account"`
+	MessagesPerHour          int            `json:"messages-per-hour"`
 	Models                   []WebTextModel `json:"models"`
 }
 
@@ -243,6 +277,7 @@ func WebTextConfigJSON(wt WebTextConfig) []byte {
 		ErrorStatus:              n.ErrorStatus,
 		DiscoveryInterval:        n.DiscoveryInterval,
 		MaxConcurrencyPerAccount: n.MaxConcurrencyPerAccount,
+		MessagesPerHour:          n.EffectiveMessagesPerHour(),
 		Models:                   n.Models,
 	})
 	if errMarshal != nil {

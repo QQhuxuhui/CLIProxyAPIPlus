@@ -291,6 +291,14 @@ func (m *Manager) codexFinalError(b *codexRetryBudget, model string, fallback er
 		now := time.Now()
 		var earliest time.Time
 		attempted := b.exclusions()
+		// Web-text aliases take their deadline from the account-keyed cap table,
+		// which also covers pooled credentials outside m.auths.
+		if IsCodexWebTextModel(model) {
+			earliest = m.webTextCapEarliestForAuthIDs(attempted, now)
+		}
+		if !earliest.IsZero() {
+			attempted = nil
+		}
 		m.mu.RLock()
 		for id := range attempted {
 			if a := m.auths[id]; a != nil {

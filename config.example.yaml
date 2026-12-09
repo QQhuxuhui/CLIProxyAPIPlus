@@ -321,6 +321,7 @@ disable-image-generation: false
 #   error-status: 529              # Status for oversized requests / empty replies (400-599).
 #   discovery-interval: 30m        # Hidden-model discovery period (minimum 1m).
 #   max-concurrency-per-account: 2 # Concurrent web-text requests per account; a full account is skipped.
+#   messages-per-hour: 75          # Local hourly message budget per upstream account (0 = off, max 10000); a full account is skipped until its window resets.
 #   models:
 #     - alias: gpt-6-web
 #       candidates:

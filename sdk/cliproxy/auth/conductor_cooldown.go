@@ -920,6 +920,13 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 // markResult shares availability updates with background probes while keeping
 // probe outcomes out of business counters, hooks, and session affinity.
 func (m *Manager) markResult(ctx context.Context, result Result, probe bool) {
+	// The web-text cap is keyed by the account that sent the request, so it is
+	// applied before (and independently of) the credential-level update.
+	webTextFallbackPending := result.webTextCap != nil && !result.webTextCap.applied
+	if webTextFallbackPending && result.webTextCap.key != "" {
+		m.applyWebTextCapFallback(ctx, result, "")
+		webTextFallbackPending = false
+	}
 	ctx, result, ok := m.prepareMarkResult(ctx, result, probe)
 	if !ok {
 		return
@@ -939,7 +946,18 @@ func (m *Manager) markResult(ctx context.Context, result Result, probe bool) {
 	if guard.pool != nil {
 		guard.pool.markDirtyLocked(result.AuthID)
 	}
+	fallbackKey := ""
+	if webTextFallbackPending {
+		fallbackKey = CodexWebTextAccountKey(guard.auths[result.AuthID])
+	}
 	guard.unlock()
+	if fallbackKey != "" {
+		m.applyWebTextCapFallback(ctx, result, fallbackKey)
+		if update.authSnapshot != nil {
+			// The snapshot was taken before the cap existed; re-evaluate all shards.
+			update.credentialWide = true
+		}
+	}
 	m.finishMarkResult(ctx, result, probe, update)
 }
 
@@ -1127,7 +1145,7 @@ func (m *Manager) markAuthResultLocked(ctx context.Context, result Result, model
 			} else {
 				clearAuthStateOnSuccess(auth, now)
 			}
-		} else {
+		} else if !webTextCapResult(auth, modelKey, result) {
 			if modelKey != "" {
 				if !shouldSkipCredentialCooldown(result.Error) {
 					disableCooling := m.cooldownDisabledForAuth(auth)
@@ -2940,6 +2958,48 @@ func fillQuotaHints(result *Result, err error) {
 		detail := qd
 		result.QuotaDetail = &detail
 	}
+	result.webTextCap = webTextCapHintFromError(err)
+}
+
+// webTextCapResult reports whether a failed result is the web-text hourly cap
+// of a codex web-text alias. Such results never write per-model backoff,
+// auth.Quota or LastError: the cap lives in the account-keyed cap table.
+func webTextCapResult(auth *Auth, modelKey string, result Result) bool {
+	if result.Success || auth == nil {
+		return false
+	}
+	if result.webTextCap == nil && (result.QuotaDetail == nil || strings.TrimSpace(result.QuotaDetail.ReasonCode) != WebTextHourlyCapReason) {
+		return false
+	}
+	for _, model := range []string{modelKey, result.RouteModel} {
+		if isCodexWebLineModel(auth, model) && IsCodexWebTextModel(model) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyWebTextCapFallback applies the cap carried by a result when the quota
+// hook did not (service not started). Nothing is counted here.
+func (m *Manager) applyWebTextCapFallback(ctx context.Context, result Result, key string) {
+	hint := result.webTextCap
+	if hint == nil || hint.applied || result.Success || !strings.EqualFold(strings.TrimSpace(result.Provider), "codex") {
+		return
+	}
+	if !IsCodexWebTextModel(result.Model) && !IsCodexWebTextModel(result.RouteModel) {
+		return
+	}
+	if hint.key != "" {
+		key = hint.key
+	}
+	if key == "" {
+		return
+	}
+	until := hint.resetAt
+	if !until.After(webTextCapNow()) {
+		until = webTextCapNow().Add(time.Hour)
+	}
+	m.ApplyCodexWebTextCap(ctx, key, WebTextCapUpdate{Until: until, Source: WebTextCapSource429})
 }
 
 // isCanceledResultError reports whether a status-less failure was caused by

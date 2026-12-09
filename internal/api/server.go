@@ -302,6 +302,8 @@ func (s *Server) Start() error {
 	quotaCtx, quotaCancel := context.WithCancel(context.Background())
 	s.codexQuotaCancel = quotaCancel
 	s.mgmt.StartCodexQuota(quotaCtx)
+	// The web text quota service is stopped by Stop after HTTP requests drain.
+	s.mgmt.StartWebTextQuota(context.Background())
 
 	addr := s.server.Addr
 	listener, errListen := net.Listen("tcp", addr)
@@ -430,6 +432,9 @@ func (s *Server) Stop(ctx context.Context) error {
 
 	// Shutdown the HTTP server.
 	errShutdown := s.server.Shutdown(ctx)
+	// HTTP requests have drained, so no more web text commits can arrive;
+	// persist the web text quota state synchronously (D36).
+	s.mgmt.StopWebTextQuota(ctx)
 	if s.codexLiveHandler != nil {
 		s.codexLiveHandler.Close()
 	}

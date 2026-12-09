@@ -35,7 +35,10 @@ type UpstreamError struct {
 	Status        int
 	Code          string // detail.code / error.code / code from body
 	ModelNotFound bool   // explicit model-not-found code/message only
-	Err           error  // the StatusError from classifyHTTPError (Unwrap)
+	// HourlyCap is set for an HTTP 429 whose JSON "detail" string says the
+	// account reached its limit of messages per hour (prepare or conversation).
+	HourlyCap bool
+	Err       error // the StatusError from classifyHTTPError (Unwrap)
 }
 
 func (e *UpstreamError) Error() string {
@@ -192,6 +195,124 @@ func (e *Executor) FetchModels(ctx context.Context, creds Credentials) ([]byte, 
 	return data, nil
 }
 
+// conversationInitBody is the read-only init request the ChatGPT web client
+// sends when a page loads; it does not count against the message budget.
+var conversationInitBody = []byte(`{"gizmo_id":null,"requested_default_model":null,"conversation_id":null,"timezone_offset_min":-480,"system_hints":[]}`)
+
+// FetchConversationInit returns the raw body of POST
+// /backend-api/conversation/init for creds. Non-2xx responses are returned as
+// *UpstreamError so callers can recognise 401.
+func (e *Executor) FetchConversationInit(ctx context.Context, creds Credentials) ([]byte, error) {
+	if e == nil || e.cfg == nil {
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindProtocol, Stage: "config", Msg: "web conversation is not configured"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(creds.AccessToken) == "" {
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindAuth, Stage: "auth", Msg: "web conversation credential has no access token"}
+	}
+	session, errSession := e.sessions.Get(creds)
+	if errSession != nil {
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: "session", Msg: "web conversation browser session setup failed"}
+	}
+	deadline := time.Now().Add(e.duration(e.cfg.WebImageTotalDeadline, config.DefaultWebImageTotalDeadline))
+	state := generationState{turnTraceID: newTurnTraceID()}
+	if errBootstrap := e.bootstrap(ctx, session, creds, &state, deadline); errBootstrap != nil {
+		return nil, errBootstrap
+	}
+	if errBudget := e.checkBudget(ctx, deadline, "init"); errBudget != nil {
+		return nil, errBudget
+	}
+	_, data, errDo := e.doRaw(ctx, session, creds, http.MethodPost, "/backend-api/conversation/init", conversationInitBody, nil, "init", true)
+	if errDo != nil {
+		return nil, errDo
+	}
+	return data, nil
+}
+
+// InitInfo is the quota state parsed from a conversation init response.
+type InitInfo struct {
+	SendBlocked        bool
+	SendResetsAfter    time.Time // zero when unknown
+	ImageGenRemaining  *int
+	ImageGenResetAfter time.Time
+}
+
+// ErrInitPartial reports an init response whose send block state cannot be
+// trusted (blocked_features missing, null or malformed, or a send block
+// without a valid resets_after).
+var ErrInitPartial = errors.New("web conversation init response is incomplete")
+
+// ParseConversationInit extracts the send block and image_gen progress from a
+// conversation init body. Unknown fields are ignored. Invalid JSON returns an
+// error; an untrusted send state returns ErrInitPartial with whatever could be
+// parsed; an explicit empty blocked_features array means not blocked.
+func ParseConversationInit(body []byte) (InitInfo, error) {
+	var info InitInfo
+	var decoded map[string]json.RawMessage
+	if errDecode := json.Unmarshal(body, &decoded); errDecode != nil {
+		return info, fmt.Errorf("decode web conversation init response: %w", errDecode)
+	}
+	if decoded == nil {
+		return info, fmt.Errorf("decode web conversation init response: not a JSON object")
+	}
+
+	if rawProgress, ok := decoded["limits_progress"]; ok {
+		var progress []map[string]any
+		if errProgress := json.Unmarshal(rawProgress, &progress); errProgress == nil {
+			for _, entry := range progress {
+				if name, _ := entry["feature_name"].(string); name != "image_gen" {
+					continue
+				}
+				if remaining, okRemaining := entry["remaining"].(float64); okRemaining {
+					value := int(remaining)
+					info.ImageGenRemaining = &value
+				}
+				if resetAfter, okReset := parseInitTime(entry["reset_after"]); okReset {
+					info.ImageGenResetAfter = resetAfter
+				}
+				break
+			}
+		}
+	}
+
+	rawBlocked, ok := decoded["blocked_features"]
+	if !ok {
+		return info, ErrInitPartial
+	}
+	var blocked []map[string]any
+	if errBlocked := json.Unmarshal(rawBlocked, &blocked); errBlocked != nil || blocked == nil {
+		// json.Unmarshal leaves the slice nil for a JSON null.
+		return info, ErrInitPartial
+	}
+	for _, entry := range blocked {
+		if name, _ := entry["name"].(string); name != "send" {
+			continue
+		}
+		info.SendBlocked = true
+		resetsAfter, okReset := parseInitTime(entry["resets_after"])
+		if !okReset {
+			return info, ErrInitPartial
+		}
+		info.SendResetsAfter = resetsAfter
+		return info, nil
+	}
+	return info, nil
+}
+
+func parseInitTime(value any) (time.Time, bool) {
+	text, ok := value.(string)
+	if !ok || strings.TrimSpace(text) == "" {
+		return time.Time{}, false
+	}
+	parsed, errParse := time.Parse(time.RFC3339Nano, strings.TrimSpace(text))
+	if errParse != nil {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
 func (e *Executor) prepareTextConversation(ctx context.Context, session *Session, creds Credentials, state *generationState, model string, req ConversationRequest, deadline time.Time) error {
 	if errBudget := e.checkBudget(ctx, deadline, "conversation prepare"); errBudget != nil {
 		return errBudget
@@ -273,8 +394,26 @@ func newUpstreamError(stage string, response *http.Response) *UpstreamError {
 		Status:        response.StatusCode,
 		Code:          code,
 		ModelNotFound: modelNotFound,
+		HourlyCap:     response.StatusCode == http.StatusTooManyRequests && isHourlyCapBody(data),
 		Err:           classifyHTTPError(stage, &buffered),
 	}
+}
+
+// hourlyCapDetailMarker is the case-insensitive fragment of the "detail"
+// message ChatGPT returns when an account used up its hourly message budget.
+const hourlyCapDetailMarker = "limit of messages per hour"
+
+// isHourlyCapBody reports whether a JSON error body carries the hourly
+// message limit text in its top-level string "detail".
+func isHourlyCapBody(data []byte) bool {
+	var decoded struct {
+		Detail any `json:"detail"`
+	}
+	if errDecode := json.Unmarshal(data, &decoded); errDecode != nil {
+		return false
+	}
+	detail, ok := decoded.Detail.(string)
+	return ok && strings.Contains(strings.ToLower(detail), hourlyCapDetailMarker)
 }
 
 // upstreamBusinessCode extracts detail.code, error.code or code from a JSON

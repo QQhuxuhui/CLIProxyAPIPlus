@@ -39,6 +39,9 @@ type Executor struct {
 // package-wide for RunDiscovery.
 func New(cfg *config.Config, img *webimage.Executor) *Executor {
 	registerImageExecutor(img)
+	if img != nil && cfg != nil {
+		registeredConfig.Store(cfg)
+	}
 	return &Executor{cfg: cfg, img: img}
 }
 
@@ -200,6 +203,17 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 		sel.finish(resultNotSent, "")
 		return nil, &UpstreamFailure{Status: http.StatusServiceUnavailable, Code: "web_transport_unavailable", Message: "web text transport is not configured"}
 	}
+	// The account key is captured at send time so a later credential
+	// replacement cannot move the hourly cap to another account.
+	accountKey := cliproxyauth.CodexWebTextAccountKey(auth)
+	ticket, errReserve := reserveQuota(auth, nowFunc())
+	if errReserve != nil {
+		sel.finish(resultNotSent, "")
+		if !errors.Is(errReserve, ErrReservationFull) {
+			log.Debugf("web text: quota reservation failed: %v", errReserve)
+		}
+		return nil, &AccountBusyError{AuthID: authID(auth)}
+	}
 	resp, errOpen := e.img.OpenConversation(ctx, CredentialsFor(e.cfg, auth), webimage.ConversationRequest{
 		Model:            sel.candidate.Model,
 		Messages:         p.web.WebMessages(),
@@ -207,16 +221,31 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 		PromptForPrepare: p.web.PromptForPrepare,
 	})
 	if errOpen != nil {
-		return nil, e.mapOpenError(ctx, sel, errOpen)
+		ticket.Release()
+		return nil, e.mapOpenError(ctx, sel, accountKey, errOpen)
 	}
+	ticket.Commit(nowFunc())
 	return &attempt{sel: sel, resp: resp, inputTokens: inputTokens}, nil
 }
 
 // mapOpenError finishes the selection and maps a transport error: upstream
+// hourly message cap -> HourlyCapError (the cooldown is applied through the
+// quota hook exactly once, even when the client already went away), upstream
 // length rejection -> context_length_exceeded, explicit model-not-found ->
 // candidate_unavailable (local terminal), anything else as is (retryable
 // through the conductor: 429/401/403/Cloudflare/5xx).
-func (e *Executor) mapOpenError(ctx context.Context, sel *selection, err error) error {
+func (e *Executor) mapOpenError(ctx context.Context, sel *selection, accountKey string, err error) error {
+	var capped *webimage.UpstreamError
+	if errors.As(err, &capped) && capped != nil && capped.HourlyCap {
+		resetAt, applied := applyHourlyCap(accountKey, nowFunc())
+		if errCtx := ctx.Err(); errCtx != nil {
+			sel.finish(resultCancelled, "")
+			return errCtx
+		}
+		sel.finish(resultNoEvidence, "")
+		counters.hourlyCap.Add(1)
+		return &HourlyCapError{AccountKey: accountKey, ResetAt: resetAt, Applied: applied}
+	}
 	if errCtx := ctx.Err(); errCtx != nil {
 		sel.finish(resultCancelled, "")
 		return errCtx

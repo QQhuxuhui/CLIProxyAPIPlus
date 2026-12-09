@@ -763,3 +763,15 @@ func TestBuildConfigChangeDetails_WebText(t *testing.T) {
 		t.Fatalf("nil vs empty models reported: %v", got)
 	}
 }
+
+func TestWebTextMessagesPerHourChange(t *testing.T) {
+	zero := 0
+	changes := webTextConfigChanges(config.WebTextConfig{}, config.WebTextConfig{MessagesPerHour: &zero})
+	if len(changes) != 1 || changes[0] != "web-text.messages-per-hour: 75 -> 0" {
+		t.Fatalf("changes = %v", changes)
+	}
+	explicitDefault := 75
+	if changes := webTextConfigChanges(config.WebTextConfig{}, config.WebTextConfig{MessagesPerHour: &explicitDefault}); len(changes) != 0 {
+		t.Fatalf("unchanged effective value reported: %v", changes)
+	}
+}
