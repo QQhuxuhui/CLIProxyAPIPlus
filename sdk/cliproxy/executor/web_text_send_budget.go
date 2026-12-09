@@ -14,6 +14,10 @@ type webTextSendBudget struct {
 	// reminder retry is about to be sent), so an attempt on another account
 	// continues with the reminder and accepts only a valid call.
 	fallback atomic.Bool
+	// toolProtocol is the alias tool-protocol setting of the first attempt;
+	// later account attempts reuse it, so a config reload between attempts
+	// cannot switch a logical request between protocols.
+	toolProtocol atomic.Pointer[string]
 }
 
 // WithWebTextSendBudget attaches a per-logical-request budget of upstream
@@ -69,6 +73,20 @@ func MarkWebTextActionFallback(ctx context.Context) {
 func WebTextActionFallback(ctx context.Context) bool {
 	budget := webTextSendBudgetFrom(ctx)
 	return budget != nil && budget.fallback.Load()
+}
+
+// PinWebTextToolProtocol returns the tool-protocol setting of the logical
+// request: the first call records protocol, every later call returns the
+// recorded value. Without a budget it returns protocol unchanged.
+func PinWebTextToolProtocol(ctx context.Context, protocol string) string {
+	budget := webTextSendBudgetFrom(ctx)
+	if budget == nil {
+		return protocol
+	}
+	if budget.toolProtocol.CompareAndSwap(nil, &protocol) {
+		return protocol
+	}
+	return *budget.toolProtocol.Load()
 }
 
 func webTextSendBudgetFrom(ctx context.Context) *webTextSendBudget {

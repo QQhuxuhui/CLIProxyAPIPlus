@@ -151,7 +151,10 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 		Body:          body,
 		Parallel:      ParallelToolCalls(body),
 		GatewayStatus: status,
-		ToolProtocol:  aliasToolProtocol(alias),
+		// The setting is fixed per logical request (D13, D14): an attempt
+		// on another account after a config reload keeps the protocol, the
+		// fallback state and the send budget of the first attempt.
+		ToolProtocol: cliproxyexecutor.PinWebTextToolProtocol(ctx, aliasToolProtocol(alias)),
 	})
 	if errBuild != nil {
 		return nil, errBuild

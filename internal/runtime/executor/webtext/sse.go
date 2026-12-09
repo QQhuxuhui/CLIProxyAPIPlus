@@ -300,6 +300,14 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 	operation, _ := op["o"].(string)
 	value := op["v"]
 
+	// A new message object is a new message even when the frame inherited
+	// the path of a content operation on the current one: it is never a
+	// content change of a container.exec call or a visible message.
+	if val, ok := value.(map[string]any); ok {
+		if msg, okMsg := val["message"].(map[string]any); okMsg && (path == "" || operation == "add" || !hasPath) {
+			return d.newMessage(msg)
+		}
+	}
 	if d.cur.isContainerExec() && operation != "patch" && d.applyExecContent(path, operation, value) {
 		return nil
 	}
@@ -311,9 +319,7 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 
 	switch val := value.(type) {
 	case map[string]any:
-		if msg, ok := val["message"].(map[string]any); ok && (path == "" || operation == "add" || !hasPath) {
-			return d.newMessage(msg)
-		}
+		// New message objects were handled above.
 		return nil
 	case []any:
 		if operation == "patch" || isPatchList(val) {

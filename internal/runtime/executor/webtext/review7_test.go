@@ -106,6 +106,13 @@ func TestActionInsideCodeBlockIsNotACall(t *testing.T) {
 // returns B's result.
 func fallbackSwitch(t *testing.T, stream bool, bReply string) (*harness, cliproxyexecutor.Response, string, error) {
 	t.Helper()
+	return fallbackSwitchWith(t, stream, bReply, nil)
+}
+
+// fallbackSwitchWith is fallbackSwitch with a hook run between the two
+// account attempts (e.g. a config reload).
+func fallbackSwitchWith(t *testing.T, stream bool, bReply string, between func()) (*harness, cliproxyexecutor.Response, string, error) {
+	t.Helper()
 	h := actionHarness(t)
 	malformed := "ACTION: exec_command\n```json\n{\"cmd\": \n```"
 	h.web.replies = []fakeReply{actionReply(malformed), actionReply(bReply)}
@@ -137,6 +144,9 @@ func fallbackSwitch(t *testing.T, stream bool, bReply string) (*harness, cliprox
 		t.Fatalf("account A: posts %d used %d", h.web.calls(), cliproxyexecutor.WebTextSendsUsed(ctx))
 	}
 
+	if between != nil {
+		between()
+	}
 	authB := &cliproxyauth.Auth{ID: "auth-2", Provider: "codex", Metadata: map[string]any{
 		"access_token": "oauth-token-b", "account_id": "acc-2",
 	}}

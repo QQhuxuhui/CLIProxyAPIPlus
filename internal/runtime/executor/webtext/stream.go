@@ -971,8 +971,12 @@ func (p *Processor) cleanActionTexts() []messageText {
 		if p.texts[i].lost {
 			continue
 		}
-		var c uiCleaner
-		out[i].text.WriteString(c.Push(p.texts[i].text.String()))
+		raw := p.texts[i].text.String()
+		// The whole message is known here: a <CodeBlock> fence longer than
+		// any backtick run in it keeps every example inside the component
+		// out of ParseActions (an inner ``` cannot close it).
+		c := uiCleaner{codeFence: fenceMarker(raw)}
+		out[i].text.WriteString(c.Push(raw))
 		out[i].text.WriteString(c.Flush())
 		p.counters.UITagsRemoved += c.Removed
 		mergeTagCounts(&p.counters.UITags, c.Tags, 0)

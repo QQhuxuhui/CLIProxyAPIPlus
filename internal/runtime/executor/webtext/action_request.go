@@ -147,27 +147,27 @@ func actionSystemText(terminal string) string {
 // fence wraps content in a code fence whose backtick run is longer than any
 // run inside the content (at least three).
 func fence(lang, content string) string {
-	longest, run := 0, 0
-	for i := 0; i < len(content); i++ {
-		if content[i] == '`' {
-			run++
-			if run > longest {
-				longest = run
-			}
-			continue
-		}
-		run = 0
-	}
-	n := longest + 1
-	if n < 3 {
-		n = 3
-	}
-	marker := strings.Repeat("`", n)
+	marker := fenceMarker(content)
 	body := content
 	if !strings.HasSuffix(body, "\n") {
 		body += "\n"
 	}
 	return marker + lang + "\n" + body + marker
+}
+
+// fenceMarker returns a backtick run longer than any run inside content (at
+// least three), so a fence made of it cannot be closed by the content.
+func fenceMarker(content string) string {
+	longest, run := 0, 0
+	for i := 0; i < len(content); i++ {
+		if content[i] == '`' {
+			run++
+			longest = max(longest, run)
+			continue
+		}
+		run = 0
+	}
+	return strings.Repeat("`", max(longest+1, 3))
 }
 
 // compactRaw removes insignificant whitespace from a JSON document while

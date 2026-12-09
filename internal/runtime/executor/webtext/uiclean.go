@@ -672,6 +672,10 @@ type uiCleaner struct {
 	// fence. codeBlockStart drops the line break right after the opening tag.
 	codeBlock      bool
 	codeBlockStart bool
+	// codeFence is the fence written around a <CodeBlock> component ("```"
+	// when empty). A caller holding the whole text sets a run longer than
+	// any inside it, so the component content cannot close the fence early.
+	codeFence string
 
 	// Tags counts removed UI tags (and converted <CodeBlock> components) by
 	// lower-case name; Unknown counts the names of kept tags in prose that
@@ -806,12 +810,20 @@ func (u *uiCleaner) classify(tag string) uiTag {
 	return t
 }
 
+// blockFence returns the fence for <CodeBlock> components.
+func (u *uiCleaner) blockFence() string {
+	if u.codeFence == "" {
+		return "```"
+	}
+	return u.codeFence
+}
+
 // openCodeBlock starts a Markdown fence for a <CodeBlock> component.
 func (u *uiCleaner) openCodeBlock(lang string, emit func(string)) {
 	if u.prev != 0 && u.prev != '\n' {
 		emit("\n")
 	}
-	emit("```" + lang + "\n")
+	emit(u.blockFence() + lang + "\n")
 	u.codeBlock, u.codeBlockStart = true, true
 	u.Removed++
 	countTag(&u.Tags, "codeblock", 0)
@@ -1090,7 +1102,7 @@ func (u *uiCleaner) run(s string, final bool) string {
 			if u.prev != '\n' {
 				emit("\n")
 			}
-			emit("```")
+			emit(u.blockFence())
 			u.codeBlock, u.codeBlockStart = false, false
 			u.lineContent = true
 			if !closed {
@@ -1263,7 +1275,7 @@ func (u *uiCleaner) run(s string, final bool) string {
 		if u.prev != '\n' {
 			emit("\n")
 		}
-		emit("```")
+		emit(u.blockFence())
 		u.codeBlock, u.codeBlockStart = false, false
 	}
 	if final && u.lead != "" {

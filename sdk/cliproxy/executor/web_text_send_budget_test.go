@@ -62,3 +62,18 @@ func TestWebTextActionFallbackMark(t *testing.T) {
 		t.Fatal("the mark must be shared by every context of the logical request")
 	}
 }
+
+func TestPinWebTextToolProtocol(t *testing.T) {
+	if got := PinWebTextToolProtocol(context.Background(), "tool_call"); got != "tool_call" {
+		t.Fatalf("without budget: %q", got)
+	}
+	ctx := WithWebTextSendBudget(context.Background(), 2)
+	if got := PinWebTextToolProtocol(ctx, "action"); got != "action" {
+		t.Fatalf("first: %q", got)
+	}
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if got := PinWebTextToolProtocol(child, "tool_call"); got != "action" {
+		t.Fatalf("later attempt: %q", got)
+	}
+}
