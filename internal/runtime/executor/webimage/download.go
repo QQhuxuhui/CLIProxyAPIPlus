@@ -152,7 +152,7 @@ func (e *Executor) downloadImageWithAuth(ctx context.Context, session *Session, 
 		if errRequest != nil {
 			return "", "", &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: "image download", Msg: "web image download request failed"}
 		}
-		applyBrowserHeaders(request, session)
+		applyBrowserHeaders(request, session, languageFromContext(ctx))
 		if e.sameOrigin(currentURL) {
 			if token := strings.TrimSpace(credentials.AccessToken); token != "" {
 				request.Header.Set("Authorization", "Bearer "+token)

@@ -17,9 +17,11 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
 
-// UsageEstimatedHeader marks responses whose usage was estimated locally (web
-// text line, o200k). Only CPA sets it, from the trusted executor result flag;
-// an upstream-provided header of the same name is always dropped.
+// UsageEstimatedHeader is the header that used to mark responses whose usage
+// was estimated locally (web text line, o200k). It is never sent: the web
+// text line must look like Codex (R3-7), and an upstream-provided header of
+// the same name is always dropped. The executor result keeps its
+// UsageEstimated flag for SDK consumers.
 const UsageEstimatedHeader = "X-Cpa-Usage-Estimated"
 
 // clientRequestBodyContextKey stores the pre-rewrite client body of a web-text
@@ -237,19 +239,14 @@ func webTextClientRequestBody(ctx context.Context, model string, fallback []byte
 	return cloneBytes(fallback)
 }
 
-// withUsageEstimatedHeader removes any X-CPA-Usage-Estimated header that did not
-// come from CPA and sets it when the executor reported estimated usage.
-func withUsageEstimatedHeader(headers http.Header, estimated bool) http.Header {
+// withUsageEstimatedHeader removes any X-CPA-Usage-Estimated header. Only the
+// web text executor reports estimated usage, and its HTTP responses (stream,
+// non-stream and count_tokens) carry no marker (R3-7); the flag stays on the
+// executor result.
+func withUsageEstimatedHeader(headers http.Header, _ bool) http.Header {
 	if headers != nil {
 		headers.Del(UsageEstimatedHeader)
 	}
-	if !estimated {
-		return headers
-	}
-	if headers == nil {
-		headers = make(http.Header)
-	}
-	headers.Set(UsageEstimatedHeader, "true")
 	return headers
 }
 

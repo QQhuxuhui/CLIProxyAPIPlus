@@ -144,7 +144,7 @@ func TestStreamLimitAfterCommitIsRateLimited(t *testing.T) {
 		if !errors.As(err, &inStream) {
 			t.Fatalf("error = %v, want an in-stream error after commit", err)
 		}
-		if !strings.Contains(text, "first part") {
+		if !strings.Contains(joinedDeltas(text), "first part") {
 			t.Fatalf("committed text missing: %s", text)
 		}
 		requireStreamLimitCap(t, inStream.err, "acc-1", true)

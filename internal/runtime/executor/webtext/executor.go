@@ -98,6 +98,45 @@ type prepared struct {
 	originalPayload []byte
 	body            []byte
 	web             *Request
+	// inputTokens is the public input token count of the logical request:
+	// the client's own content before any injection (R2-7). Usage,
+	// CountTokens and Claude message_start report it; the limit checks
+	// measure each attempt's actual text.
+	inputTokens int
+	// summaries is the client's own reasoning summary intent (R3-6) and
+	// echo the request fields the Responses object echoes.
+	summaries bool
+	echo      ResponseEcho
+}
+
+// responseOptions returns the builder options of the request; stream splits
+// text deltas into token pieces.
+func (p *prepared) responseOptions(stream bool) ResponseOptions {
+	echo := p.echo
+	return ResponseOptions{
+		Model:          p.alias,
+		InputTokens:    p.inputTokens,
+		Summaries:      p.summaries,
+		MergeSummaries: !stream && p.responseFormat != sdktranslator.FormatOpenAIResponse,
+		Chunk:          stream,
+		Echo:           &echo,
+	}
+}
+
+// requestEcho returns the echoed response fields: the client's own Responses
+// request when it is one, else the translated Codex body.
+func requestEcho(from sdktranslator.Format, original, body []byte) ResponseEcho {
+	if from == sdktranslator.FormatOpenAIResponse && len(original) > 0 {
+		return NewResponseEcho(original)
+	}
+	return NewResponseEcho(body)
+}
+
+// summaryIntent reports whether the client asked for reasoning summaries,
+// read from the original request in its own protocol (an admin payload rule
+// that adds a summary does not count).
+func summaryIntent(from sdktranslator.Format, original []byte) bool {
+	return thinking.ExtractSummaryConfig(original, from.String()).Mode == thinking.SummaryEnabled
 }
 
 // prepare runs every local check and builds the web conversation in the
@@ -165,6 +204,11 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if errBuild != nil {
 		return nil, errBuild
 	}
+	web.Language = RequestLanguage(web.UserTexts, opts.Headers.Get("Accept-Language"))
+	inputTokens, _, errMeasure := Measure(web.PublicTexts)
+	if errMeasure != nil {
+		return nil, errMeasure
+	}
 	return &prepared{
 		alias:           alias,
 		from:            from,
@@ -172,15 +216,17 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 		originalPayload: originalPayload,
 		body:            body,
 		web:             web,
+		inputTokens:     inputTokens,
+		summaries:       summaryIntent(from, original),
+		echo:            requestEcho(from, original, body),
 	}, nil
 }
 
 // attempt is one opened upstream conversation.
 type attempt struct {
-	sel         *selection
-	release     func()
-	resp        *http.Response
-	inputTokens int
+	sel     *selection
+	release func()
+	resp    *http.Response
 	// accountKey is the upstream account captured when the request was sent.
 	accountKey string
 	// send is the send ticket of this conversation POST (nil when the POST
@@ -237,7 +283,7 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 	if errResolve != nil {
 		return nil, errResolve
 	}
-	inputTokens, errLimits := CheckLimits(web.Texts(), sel.candidate, e.gatewayStatus())
+	_, errLimits := CheckLimits(web.Texts(), sel.candidate, e.gatewayStatus())
 	if errLimits != nil {
 		sel.finish(resultNotSent, "")
 		return nil, errLimits
@@ -270,6 +316,7 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 		Messages:         web.WebMessages(),
 		Extra:            ThinkingEffortExtra(web.ReasoningEffort, sel.candidate),
 		PromptForPrepare: web.PromptForPrepare,
+		Language:         web.Language,
 		CountSend:        web.BufferedTools(),
 		OnSend:           func(t *cliproxyexecutor.SendTicket) { send = t },
 	})
@@ -283,7 +330,7 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 		return nil, e.mapOpenError(ctx, sel, accountKey, errOpen)
 	}
 	ticket.Commit(nowFunc())
-	return &attempt{sel: sel, resp: resp, inputTokens: inputTokens, accountKey: accountKey, send: send}, nil
+	return &attempt{sel: sel, resp: resp, accountKey: accountKey, send: send}, nil
 }
 
 // accountLevelOpenError reports a conversation POST refused for the account
@@ -456,15 +503,17 @@ func readReply(ctx context.Context, at *attempt, dec *Decoder, proc *Processor) 
 //
 // It returns the attempt whose selection the caller still has to finish, or
 // nil when the request already ended with the returned error.
-func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p *prepared, at *attempt, dec *Decoder, outcome *Outcome, errFinish error) (*attempt, []Op, *Outcome, error) {
+func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p *prepared, at *attempt, dec *Decoder, proc *Processor, outcome *Outcome, errFinish error) (*attempt, []Op, *Outcome, error) {
 	// A give-up reply, or one with unknown content that may hide a give-up,
 	// has no valid call of its own: a built-in command it ran upstream is
 	// never handed to the client; only the reminder applies.
 	if !skipsExecRewrite(errFinish) {
-		if call := rewriteContainerExec(p.web.Tools, dec.ContainerExecCommands(), nil); call != nil {
+		if call, msgID := rewriteContainerExec(p.web.Tools, dec.ContainerExecCommands(), nil); call != nil {
 			counters.actionRewriteExec.Add(1)
 			outcome.ToolCalls = 1
-			return at, []Op{{Kind: OpCall, Call: call}}, outcome, nil
+			// The call keeps the place of its built-in command among the
+			// reply's reasoning (R3-4).
+			return at, proc.PlaceRewrite(call, msgID), outcome, nil
 		}
 	}
 	log.Debugf("web text: alias %s ACTION reply needs a retry: %v", p.alias, errFinish)
@@ -555,7 +604,7 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 		counters.actionRetryOK.Add(1)
 	}
 	if isActionUnresolved(errFinish) {
-		final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, outcome, errFinish)
+		final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, proc, outcome, errFinish)
 		if final == nil {
 			return resp, errResolved
 		}
@@ -566,7 +615,7 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 		return resp, errFinish
 	}
 	ops = append(ops, more...)
-	terminal, est := BuildNonStream(p.alias, at.inputTokens, ops, outcome.Incomplete)
+	terminal, est := BuildNonStreamWith(p.responseOptions(false), ops, outcome.Incomplete)
 	var param any
 	out := sdktranslator.TranslateNonStream(ctx, sdktranslator.FormatCodex, p.responseFormat, p.alias, p.originalPayload, p.body, terminal, &param)
 	if p.responseFormat == sdktranslator.FormatOpenAI && outcome.End == EndProxyStop {
@@ -652,7 +701,7 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 			counters.actionRetryOK.Add(1)
 		}
 		if isActionUnresolved(errFinish) {
-			final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, outcome, errFinish)
+			final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, proc, outcome, errFinish)
 			if final == nil {
 				return nil, errResolved
 			}
@@ -674,11 +723,11 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 		reader:   reader,
 		reporter: reporter,
 		release:  release,
-		builder:  NewResponseBuilder(p.alias, at.inputTokens),
+		builder:  NewResponseBuilderWith(p.responseOptions(true)),
 		out:      make(chan cliproxyexecutor.StreamChunk, streamChannelCapacity),
 	}
 	if p.from == sdktranslator.FormatClaude && p.responseFormat == sdktranslator.FormatClaude {
-		s.claude = helps.NewClaudeInputTokenStateWithCount(p.from, sdktranslator.FormatCodex, p.responseFormat, int64(at.inputTokens))
+		s.claude = helps.NewClaudeInputTokenStateWithCount(p.from, sdktranslator.FormatCodex, p.responseFormat, int64(p.inputTokens))
 	}
 	handedOff = true
 	go s.run(pending, final)
@@ -720,6 +769,9 @@ func (s *streamRun) emit(lines [][]byte, rewriteStop bool) bool {
 		for _, chunk := range chunks {
 			if rewriteStop {
 				chunk = RewriteChatFinishReason(chunk)
+			}
+			if s.p.responseFormat == sdktranslator.FormatOpenAIResponse {
+				chunk = withEventLine(chunk)
 			}
 			select {
 			case s.out <- cliproxyexecutor.StreamChunk{Payload: chunk}:
@@ -807,18 +859,15 @@ func authID(auth *cliproxyauth.Auth) string {
 	return auth.ID
 }
 
-// CountTokens estimates the o200k input tokens of the web messages built for
-// the request (the same estimate used for the limits and usage).
+// CountTokens estimates the o200k input tokens of the client's own content
+// (the public count also used for usage; R2-7).
 func (e *Executor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	defer func() { countError(err) }()
 	p, err := e.prepare(ctx, req, opts)
 	if err != nil {
 		return resp, err
 	}
-	tokens, _, err := Measure(p.web.Texts())
-	if err != nil {
-		return resp, err
-	}
+	tokens := p.inputTokens
 	usageJSON := fmt.Sprintf(`{"response":{"usage":{"input_tokens":%d,"output_tokens":0,"total_tokens":%d}}}`, tokens, tokens)
 	out := sdktranslator.TranslateTokenCount(ctx, sdktranslator.FormatCodex, p.responseFormat, int64(tokens), []byte(usageJSON))
 	return cliproxyexecutor.Response{Payload: out, UsageEstimated: true}, nil

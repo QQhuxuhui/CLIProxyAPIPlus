@@ -9,8 +9,9 @@ import (
 
 // The recorded give-ups of the v115 acceptance batch (OpenCode py_bugfix_cart,
 // py_cli_csvq, py_logdiag_jobqueue, py_edge_duration; Codex py_edge_duration
-// r2) all hit; every finished summary of the same batches (js_router
-// "已完成并验证" included) does not.
+// r2) and of v117 (OpenCode js_router, py_logdiag_jobqueue) all hit; every
+// finished summary of the same batches (js_router "已完成并验证" included)
+// does not.
 func TestGiveUpRecordedSamples(t *testing.T) {
 	files, errGlob := filepath.Glob(filepath.Join("testdata", "giveup", "*.txt"))
 	if errGlob != nil || len(files) == 0 {
@@ -33,7 +34,7 @@ func TestGiveUpRecordedSamples(t *testing.T) {
 			t.Errorf("%s: IsGiveUp = %v, want %v", name, got, want)
 		}
 	}
-	if positives != 5 || negatives < 3 {
+	if positives != 7 || negatives != 13 {
 		t.Fatalf("positives %d negatives %d", positives, negatives)
 	}
 }

@@ -59,24 +59,10 @@ func selectProtocol(active bool, source, toolProtocol string) Protocol {
 	return ProtocolAction
 }
 
-// decisionHead is the decision-module head shared by both tool protocols
-// (research script DEC_HEAD, measured 2026-12-09). actionHead and
-// toolCallHead differ only in how the single step is described. The ACTION
-// head keeps the measured wording and only appends that the actions are
-// always available; the <tool_call> head drops the contradictory "You have
-// NO tools" and says that the client executes the functions (D4), so the
-// model does not claim the tools are unavailable in the middle of a task.
-const (
-	decisionHeadModule = "You are the decision module of an automated software-engineering pipeline."
-	decisionHeadFirst  = decisionHeadModule + " You have NO tools and you never execute anything yourself.\n"
-	decisionHeadLast   = ", and sends you its result in the next message. Keep going step by step until the user's task is fully done and verified."
-
-	actionAvailable = " The actions listed for you are always available in every reply; never say that tools or actions are unavailable — choose the next action."
-	toolCallClient  = " You never execute anything yourself; the client application executes the functions you call and returns their results. The client functions are always available — never say they are unavailable.\n"
-
-	actionHead   = decisionHeadFirst + "A separate program reads your reply, performs exactly ONE action you choose from the list below" + decisionHeadLast + actionAvailable
-	toolCallHead = decisionHeadModule + toolCallClient + "A separate program reads your reply, performs exactly the client function call you write in the format described in the user's message" + decisionHeadLast
-)
+// The ACTION and <tool_call> heads (actionHead, toolCallHead) are the v3
+// identity texts in identity.go. Both keep the sentence that the client
+// functions or actions are always available, so the model does not claim
+// the tools are unavailable in the middle of a task.
 
 // terminalPlaceholder is replaced by the terminal action name.
 const terminalPlaceholder = "<TERMINAL>"

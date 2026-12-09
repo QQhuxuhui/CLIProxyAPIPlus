@@ -376,8 +376,8 @@ func TestExecuteTextAnswerAllSources(t *testing.T) {
 				t.Fatalf("model = %q, payload %s", got, resp.Payload)
 			}
 			if tc.source == sdktranslator.FormatOpenAIResponse {
-				if out.Get("usage.output_tokens_details").Exists() || strings.Contains(string(resp.Payload), "reasoning_tokens") {
-					t.Fatalf("responses usage must not carry reasoning_tokens: %s", resp.Payload)
+				if out.Get("usage.output_tokens_details.reasoning_tokens").Int() != 0 || out.Get("usage.input_tokens_details.cached_tokens").Int() != 0 {
+					t.Fatalf("responses usage details must be zero: %s", resp.Payload)
 				}
 				if out.Get("usage.input_tokens").Int() <= 0 || out.Get("usage.output_tokens").Int() <= 0 {
 					t.Fatalf("usage missing: %s", resp.Payload)
@@ -423,7 +423,7 @@ func TestExecuteStreamTextAnswerAllSources(t *testing.T) {
 			if completed.Get("response.model").String() != testAlias {
 				t.Fatalf("model wrong: %s", completed.Raw)
 			}
-			if completed.Get("response.usage.total_tokens").Int() <= 0 || strings.Contains(completed.Raw, "reasoning_tokens") {
+			if completed.Get("response.usage.total_tokens").Int() <= 0 || completed.Get("response.usage.output_tokens_details.reasoning_tokens").Int() != 0 {
 				t.Fatalf("usage wrong: %s", completed.Get("response.usage").Raw)
 			}
 		}},
@@ -829,7 +829,7 @@ func disableCandidate(t *testing.T, h *harness) {
 }
 
 func TestProbeReleasedOnCancelAndPrecheck(t *testing.T) {
-	h := newHarness(t, webTextConfig(config.WebTextCandidate{Model: "model-a", ContextLimitTokens: 200}, config.WebTextCandidate{Model: "model-b", ContextLimitTokens: 200}))
+	h := newHarness(t, webTextConfig(config.WebTextCandidate{Model: "model-a", ContextLimitTokens: 600}, config.WebTextCandidate{Model: "model-b", ContextLimitTokens: 600}))
 	disableCandidate(t, h)
 
 	// Local precheck failure on the probe releases it without penalty.

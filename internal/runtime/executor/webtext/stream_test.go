@@ -97,7 +97,7 @@ func TestPipelineToolTagSplitAcrossChunks(t *testing.T) {
 	if res.text() != "Let me check. " {
 		t.Fatalf("text = %q", res.text())
 	}
-	if res.ops[0].Kind != OpText || res.ops[1].Kind != OpCall {
+	if opKinds(res.ops) != "TC" {
 		t.Fatalf("order = %+v", res.ops)
 	}
 	if res.outcome.ModelSlug != "gpt-6" || res.outcome.ToolCalls != 1 {

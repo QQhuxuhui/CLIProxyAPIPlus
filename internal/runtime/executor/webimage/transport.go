@@ -34,6 +34,10 @@ type ConversationRequest struct {
 	// exhausted nothing is sent and OpenConversation returns
 	// ErrSendBudgetExhausted.
 	CountSend bool
+	// Language is the request language tag (OAI-Language and
+	// Accept-Language of every upstream request of this conversation);
+	// empty keeps the image line language (zh-CN).
+	Language string
 	// OnSend, when set, receives the send ticket drawn for this POST (nil
 	// when no budget is attached), so the caller can refund a send that an
 	// account-level rejection made void.
@@ -133,6 +137,7 @@ func (e *Executor) OpenConversation(ctx context.Context, creds Credentials, req 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = withLanguage(ctx, req.Language)
 	model := strings.TrimSpace(req.Model)
 	if model == "" || len(req.Messages) == 0 {
 		return nil, &StatusError{Status: http.StatusBadRequest, Kind: ErrorKindProtocol, Stage: "request", Msg: "web conversation request has no model or messages"}

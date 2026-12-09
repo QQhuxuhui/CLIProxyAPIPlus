@@ -28,7 +28,7 @@ func build(t *testing.T, source string, original, body string) (*Request, error)
 	if errValidate := ValidateOriginal(source, []byte(original), 529); errValidate != nil {
 		return nil, errValidate
 	}
-	return Build(BuildOptions{
+	req, err := Build(BuildOptions{
 		SourceFormat:  source,
 		Original:      []byte(original),
 		Body:          []byte(body),
@@ -39,6 +39,12 @@ func build(t *testing.T, source string, original, body string) (*Request, error)
 		Now:          fixedNow,
 		NewID:        seqIDs(),
 	})
+	if err != nil {
+		return req, err
+	}
+	// The construction tests check the messages without the identity head
+	// (identity_test.go checks it).
+	return stripIdentity(t, req), nil
 }
 
 func mustBuild(t *testing.T, source, original, body string) *Request {

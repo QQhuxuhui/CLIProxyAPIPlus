@@ -63,6 +63,17 @@ type Request struct {
 	HistoryIDs map[string]struct{}
 	// HistoryAssistantTexts are the assistant texts sent upstream (possible_echo counter).
 	HistoryAssistantTexts []string
+	// Language is the upstream request language tag (OAI-Language), set by
+	// the executor from RequestLanguage.
+	Language string
+	// PublicTexts are the client's own texts (instructions, messages, tool
+	// history and tool declarations) before any injected head, protocol
+	// text or reminder: the source of the public input token count (R2-7).
+	PublicTexts []string
+	// UserTexts are the client's real user message texts in order (no tool
+	// results, no client context blocks); language choice and the
+	// announce-only plan exclusion read them.
+	UserTexts []string
 
 	// newID regenerates message ids for the ACTION retry request.
 	newID func() string
@@ -509,6 +520,8 @@ func Build(opts BuildOptions) (*Request, error) {
 		texts = injectToolPrompt(texts, tools)
 	}
 
+	texts = injectIdentity(texts)
+
 	historyCalls := false
 	for _, f := range frags {
 		if f.kind == fragToolCall {
@@ -523,6 +536,8 @@ func Build(opts BuildOptions) (*Request, error) {
 		Terminal:        terminal,
 		ReasoningEffort: strings.ToLower(strings.TrimSpace(root.Get("reasoning.effort").String())),
 		HistoryIDs:      map[string]struct{}{},
+		PublicTexts:     publicTexts(frags, root.Get("tools")),
+		UserTexts:       userTexts(frags),
 		newID:           newID,
 	}
 	if v := root.Get("max_output_tokens"); v.Exists() && v.Int() > 0 && float64(v.Int()) == v.Float() {
@@ -535,6 +550,51 @@ func Build(opts BuildOptions) (*Request, error) {
 	req.setMessages(texts, base)
 	req.PromptForPrepare = promptForPrepare
 	return req, nil
+}
+
+// publicTexts returns the client's own content of a request: every fragment
+// as the client gave it (text, call name with arguments or input, result
+// output) and the raw tool declarations. Nothing the proxy adds (identity,
+// protocol heads, tool block, continue prompts, reminders) is included.
+func publicTexts(frags []fragment, tools gjson.Result) []string {
+	out := make([]string, 0, len(frags)+1)
+	for _, f := range frags {
+		switch f.kind {
+		case fragToolCall:
+			args := f.callInput
+			if !f.isCustom {
+				args = f.callArgs.String()
+			}
+			out = append(out, promptNameOf(f.callNS, f.callName)+args)
+		case fragToolResult:
+			out = append(out, f.output)
+		default:
+			out = append(out, f.text)
+		}
+	}
+	if tools.IsArray() && len(tools.Array()) > 0 {
+		out = append(out, tools.Raw)
+	}
+	return out
+}
+
+// userTexts returns the texts of the client's real user messages in order:
+// plain user fragments only, without tool results and without client
+// context blocks (a whole message wrapped in one XML-like tag, such as the
+// Codex CLI environment context, or the Codex AGENTS.md instructions).
+func userTexts(frags []fragment) []string {
+	var out []string
+	for _, f := range frags {
+		if f.role != RoleUser || f.kind != fragPlain {
+			continue
+		}
+		trimmed := strings.TrimSpace(f.text)
+		if trimmed == "" || (strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">")) || strings.HasPrefix(trimmed, "# AGENTS.md instructions") {
+			continue
+		}
+		out = append(out, f.text)
+	}
+	return out
 }
 
 // setMessages assigns ids and create times to texts and records the history

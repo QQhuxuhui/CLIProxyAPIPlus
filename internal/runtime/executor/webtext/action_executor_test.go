@@ -61,7 +61,7 @@ func TestActionExecuteValidCall(t *testing.T) {
 		t.Fatalf("only the call is returned: %s", resp.Payload)
 	}
 	msgs := sentMessages(t, h.web.lastBody())
-	if !strings.HasPrefix(msgs[0].Get("content.parts.0").String(), actionHead) {
+	if !strings.HasPrefix(msgs[0].Get("content.parts.0").String(), identityHead+"\n\n"+actionHead+"\n\n") {
 		t.Fatalf("system = %s", msgs[0].Raw)
 	}
 	if h.web.calls() != 1 {

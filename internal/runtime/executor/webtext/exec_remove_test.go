@@ -51,7 +51,7 @@ func TestDecoderContainerExecFollowsContent(t *testing.T) {
 		}
 		d.FeedLine(execFinishLine)
 		got := d.ContainerExecCommands()
-		if len(got) != 1 || got[0] != tc.want {
+		if len(got) != 1 || got[0].Command != tc.want {
 			t.Fatalf("%s: commands = %q", tc.name, got)
 		}
 	}

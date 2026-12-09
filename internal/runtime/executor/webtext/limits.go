@@ -122,8 +122,8 @@ func Measure(texts []string) (tokens int, chars int, err error) {
 }
 
 // CheckLimits measures the final message texts and compares them with the
-// candidate limits. It returns the o200k input token estimate (the single
-// source for usage, CountTokens and Claude message_start) and a
+// candidate limits. It returns the o200k input token count of the texts
+// really sent (the public usage count comes from Request.PublicTexts) and a
 // context_length_exceeded gateway error when a limit is exceeded.
 func CheckLimits(texts []string, candidate config.WebTextCandidate, gatewayStatus int) (int, error) {
 	tokens, chars, errMeasure := Measure(texts)

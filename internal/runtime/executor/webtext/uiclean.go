@@ -688,6 +688,13 @@ type uiCleaner struct {
 	// when the current block line was partly emitted already.
 	writing    bool
 	writingMid bool
+
+	// refs are the search references of the attempt (display rendering of
+	// citation markers); nil renders markers in their minimal form.
+	refs map[string]citeRef
+	// shape holds trailing horizontal whitespace and possible orphan
+	// citation label lines back from the output (citations.go).
+	shape outShaper
 }
 
 // Private-use markers ChatGPT puts in answer text when DIL markup is off:
@@ -703,9 +710,11 @@ const (
 )
 
 // markerText returns the visible replacement for a complete marker body
-// ("<type>\ue202<args...>"): an entity's display name, a link as Markdown,
-// nothing for citations, images and widgets.
-func markerText(body string) string {
+// ("<type>\ue202<args...>"): an entity's display name, a link as Markdown
+// (a reference target resolved through refs), a navigation list as Markdown
+// link lines (refs only), nothing for citations, images and widgets. Without
+// refs the markers keep their minimal form (titles of the text itself only).
+func markerText(body string, refs map[string]citeRef) string {
 	parts := strings.Split(body, markerSep)
 	switch parts[0] {
 	case "entity":
@@ -720,13 +729,23 @@ func markerText(body string) string {
 	case "url":
 		if len(parts) > 2 {
 			title, target := strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
-			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-				return "[" + title + "](" + target + ")"
+			if isWebURL(target) {
+				return markdownLink(title, target)
+			}
+			if ref, ok := refs[target]; ok && isWebURL(ref.URL) {
+				if title == "" {
+					title = ref.Title
+				}
+				return markdownLink(title, ref.URL)
 			}
 			return title
 		}
 		if len(parts) > 1 {
 			return strings.TrimSpace(parts[1])
+		}
+	case "navlist":
+		if len(parts) > 2 && len(refs) > 0 {
+			return navList(parts[2], refs)
 		}
 	}
 	return ""
@@ -943,6 +962,14 @@ func tagEnd(buf string, i int, final bool) (end int, hold bool) {
 }
 
 func (u *uiCleaner) run(s string, final bool) string {
+	out := u.clean(s, final)
+	if final {
+		out += u.shape.flush()
+	}
+	return out
+}
+
+func (u *uiCleaner) clean(s string, final bool) string {
 	buf := u.pending + s
 	u.pending = ""
 	var out strings.Builder
@@ -950,7 +977,7 @@ func (u *uiCleaner) run(s string, final bool) string {
 		if t == "" {
 			return
 		}
-		out.WriteString(t)
+		u.shape.write(&out, t)
 		r, _ := utf8.DecodeLastRuneInString(t)
 		u.prev = r
 	}
@@ -1049,10 +1076,19 @@ func (u *uiCleaner) run(s string, final bool) string {
 			}
 			body := buf[i+len(markerStart) : i+end]
 			countTag(&u.Tags, "marker:"+strings.SplitN(body, markerSep, 2)[0], 0)
-			if text := markerText(body); text != "" {
+			if text := markerText(body, u.refs); text != "" {
 				endLead()
 				emit(text)
 				u.lineContent = true
+			} else {
+				// The inline whitespace before a removed marker goes with it;
+				// a line that held only removed markers disappears.
+				u.shape.markerDropped()
+				if !u.lineContent {
+					// Indentation before a removed marker at line start
+					// would leave a whitespace-only line.
+					u.lead = ""
+				}
 			}
 			i += end + len(markerEnd)
 			continue
@@ -1501,23 +1537,41 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 			t.jsonEnd = t.pos
 			t.state = stCloseTag
 		case stCloseTag:
-			for t.pos < len(t.pending) && isJSONSpace(t.pending[t.pos]) {
+			// Lenient tail (D12): only JSON whitespace and extra closing
+			// braces may follow the first complete object (the web model
+			// sometimes writes one "}" too many before </tool_call>).
+			for t.pos < len(t.pending) && (isJSONSpace(t.pending[t.pos]) || t.pending[t.pos] == '}') {
 				t.pos++
+			}
+			// badTail is where the malformed text starts: the first extra
+			// brace, else the current position.
+			badTail := t.pos
+			if extra := strings.IndexByte(t.pending[t.jsonEnd:t.pos], '}'); extra >= 0 {
+				badTail = t.jsonEnd + extra
 			}
 			rest := t.pending[t.pos:]
 			if len(rest) < len(toolCloseTag) {
 				if strings.HasPrefix(toolCloseTag, rest) && !final {
 					return out
 				}
-				malformed(t.pos)
+				malformed(badTail)
 				continue
 			}
 			if !strings.HasPrefix(rest, toolCloseTag) {
-				malformed(t.pos)
+				malformed(badTail)
 				continue
 			}
+			callJSON := t.pending[t.jsonStart:t.jsonEnd]
+			if badTail < t.pos {
+				trimmed, ok := lenientCallJSON(t.pending[t.jsonStart:t.pos])
+				if !ok {
+					malformed(badTail)
+					continue
+				}
+				callJSON = trimmed
+			}
 			end := t.pos + len(toolCloseTag)
-			out = append(out, segment{kind: segCall, text: t.pending[:end], json: t.pending[t.jsonStart:t.jsonEnd]})
+			out = append(out, segment{kind: segCall, text: t.pending[:end], json: callJSON})
 			t.pending = t.pending[end:]
 			t.state = stText
 			t.pos = 0

@@ -489,6 +489,24 @@ func invalidCall(format string, args ...any) error {
 	return &errInvalidCall{reason: fmt.Sprintf(format, args...)}
 }
 
+// lenientCallJSON returns the first JSON object of raw when everything after
+// it is JSON whitespace or extra closing braces (the lenient <tool_call>
+// tail, D12). ACTION argument blocks do not use it and stay strict.
+func lenientCallJSON(raw string) (string, bool) {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	var obj json.RawMessage
+	if errDecode := dec.Decode(&obj); errDecode != nil || len(obj) == 0 || obj[0] != '{' {
+		return "", false
+	}
+	end := int(dec.InputOffset())
+	for i := end; i < len(raw); i++ {
+		if c := raw[i]; c != '}' && !isJSONSpace(c) {
+			return "", false
+		}
+	}
+	return strings.TrimSpace(raw[:end]), true
+}
+
 // ParseCall parses and validates the JSON of one <tool_call> segment against
 // the allowed set. newCallID generates call ids (nil uses a random id).
 func (t *ToolSet) ParseCall(raw string, newCallID func() string) (*ToolCall, error) {
@@ -658,7 +676,7 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func randomCallID() string { return "call_" + randomHex(12) }
+func randomCallID() string { return "call_" + randomHex(16) }
 
 // isInvalidCall reports whether err came from tool call validation.
 func isInvalidCall(err error) bool {

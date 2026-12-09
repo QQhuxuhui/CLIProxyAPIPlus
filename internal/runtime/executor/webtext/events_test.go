@@ -87,7 +87,7 @@ func TestResponseBuilderEventSequence(t *testing.T) {
 	}
 	usage := terminal.Get("response.usage")
 	if usage.Get("input_tokens").Int() != 42 || usage.Get("output_tokens").Int() <= 0 ||
-		usage.Get("total_tokens").Int() != 42+usage.Get("output_tokens").Int() || usage.Get("output_tokens_details").Exists() {
+		usage.Get("total_tokens").Int() != 42+usage.Get("output_tokens").Int() || usage.Get("output_tokens_details.reasoning_tokens").Int() != 0 {
 		t.Fatalf("usage = %s", usage.Raw)
 	}
 	for i := range out {

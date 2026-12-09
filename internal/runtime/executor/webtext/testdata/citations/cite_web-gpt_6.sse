@@ -1,0 +1,212 @@
+data: {"p":"","o":"add","v":{"message":{"id":"5c35b3a0-7062-445c-a961-3103f9d53ce6","author":{"role":"user"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":["Summarize the latest Rust release notes with links."]},"status":"finished_successfully","metadata":{}}},"c":0}
+
+data: {"v":{"message":{"id":"d81fb4dc-bbac-4814-af7b-c9bbbfd155bc","author":{"role":"system"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":1}
+
+data: {"v":{"message":{"id":"2b25fc12-c6d0-4211-b386-2cdb40ad9462","author":{"role":"system"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":2}
+
+data: {"v":{"message":{"id":"a6cafc60-2c82-47d3-901e-e409e72f2dfe","author":{"role":"system"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":3}
+
+data: {"v":{"message":{"id":"4aee85c0-e977-4903-8442-3bb127d231f4","author":{"role":"system"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":4}
+
+data: {"v":{"message":{"id":"77641094-cb6e-4813-b076-5e2bf70641e6","author":{"role":"system"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":5}
+
+data: {"v":{"message":{"id":"c4fbb113-6fa4-45f3-95fa-c8d43d07d11b","author":{"role":"assistant"},"recipient":"web.run","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":6}
+
+data: {"v":{"message":{"id":"07db2874-8939-4f8c-a7f8-85daaedaf326","author":{"role":"tool"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":7}
+
+data: {"v":{"message":{"id":"9128a108-9c41-404d-b9ce-86c0a1f59c2d","author":{"role":"tool"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","search_result_groups":[{"type":"search_result_group","entries":[{"type":"search_result","url":"https://doc.rust-lang.org/releases.html","title":"Rust Release Notes","ref_id":{"turn_index":969877,"ref_type":"search","ref_index":0}},{"type":"search_result","url":"https://doc.rust-lang.org/stable/releases.html","title":"Rust Release Notes","ref_id":{"turn_index":969877,"ref_type":"search","ref_index":4}}]},{"type":"search_result_group","entries":[{"type":"search_result","url":"https://blog.rust-lang.org/releases/","title":"The Rust Release Announcements","ref_id":{"turn_index":969877,"ref_type":"search","ref_index":1}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/","title":"Announcing Rust 1.100.1 | Rust Blog","ref_id":{"turn_index":969877,"ref_type":"search","ref_index":2}},{"type":"search_result","url":"https://blog.rust-lang.org/","title":"The Rust Programming Language Blog","ref_id":{"turn_index":969877,"ref_type":"search","ref_index":3}},{"type":"search_result","url":"https://blog.rust-lang.org/releases/latest/","title":"Announcing Rust 1.100.0 | Rust Blog","ref_id":{"turn_index":969877,"ref_type":"search","ref_index":5}}]}]}}},"c":8}
+
+data: {"v":{"message":{"id":"2ce6be40-b8ef-4d5a-9e74-1636ef7a84f7","author":{"role":"assistant"},"recipient":"all","channel":null,"content":{"content_type":"thoughts","thoughts":[{"summary":"已搜索 2 个网站","content":"","chunks":[],"finished":true}],"source_analysis_msg_id":"30bc5c62-6a63-4a7e-a06a-52dadfba41d8"},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":9}
+
+data: {"v":{"message":{"id":"d8e4ce60-9c66-4e76-905c-5928d59201ef","author":{"role":"assistant"},"recipient":"all","channel":"commentary","content":{"content_type":"text","parts":["I’m checking"]},"status":"in_progress","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":10}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" the official Rust release index and the newest"}
+
+data: {"v":" stable + point release so the summary reflects what"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"’s current today."},{"p":"/message/status","o":"replace","v":"finished_successfully"},{"p":"/message/end_turn","o":"replace","v":false}]}
+
+data: {"o":"add","v":{"message":{"id":"fea2f8e0-8ec0-498b-9d49-832820c178cf","author":{"role":"assistant"},"recipient":"web.run","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":11}
+
+data: {"v":{"message":{"id":"f17fca23-9c8e-4605-9bb6-d8c49b11e7b3","author":{"role":"tool"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","search_result_groups":[{"type":"search_result_group","entries":[{"type":"search_result","url":"https://blog.rust-lang.org/releases/latest/","title":"Redirect","ref_id":{"turn_index":929519,"ref_type":"view","ref_index":0}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/","title":"Announcing Rust 1.100.1 | Rust Blog","ref_id":{"turn_index":929519,"ref_type":"view","ref_index":1}}]},{"type":"search_result_group","entries":[{"type":"search_result","url":"https://doc.rust-lang.org/releases.html","title":"Rust Release Notes","ref_id":{"turn_index":929519,"ref_type":"view","ref_index":2}}]}]}}},"c":12}
+
+data: {"v":{"message":{"id":"634a0bb3-f0c1-4c36-9703-54436cc6be24","author":{"role":"assistant"},"recipient":"web.run","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":13}
+
+data: {"v":{"message":{"id":"966e2dff-2c9e-4e2a-9765-83db255d64ec","author":{"role":"tool"},"recipient":"all","channel":null,"content":{"content_type":"text","parts":[""]},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","search_result_groups":[{"type":"search_result_group","entries":[{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/?trk=public_post_comment-text","title":"Announcing Rust 1.100.0 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":0}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/","title":"Announcing Rust 1.100.0 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":1}},{"type":"search_result","url":"https://blog.rust-lang.org/releases/","title":"The Rust Release Announcements","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":2}},{"type":"search_result","url":"https://blog.rust-lang.org/","title":"The Rust Programming Language Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":3}},{"type":"search_result","url":"https://blog.rust-lang.org/releases/latest/","title":"Announcing Rust 1.100.0 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":4}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/","title":"Announcing Rust 1.100.1 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":5}},{"type":"search_result","url":"https://blog.rust-lang.org/tags/release/","title":"Posts tagged \"release\" | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":6}},{"type":"search_result","url":"https://blog.rust-lang.org/?trk=public_profile__posts-text","title":"The Rust Programming Language Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":7}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/10/15/Rust-1.99.1/","title":"Announcing Rust 1.99.1 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":8}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/10/01/Rust-1.99.0/?trk=article-ssr-frontend-pulse_little-text-block","title":"Announcing Rust 1.99.0 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":9}},{"type":"search_result","url":"https://blog.rust-lang.org/inside-rust/2026/08/31/program-management-2026-jul-aug/","title":"Program management in July–August 2026 | Inside Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":10}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/08/20/Rust-1.98.0/?=0","title":"Announcing Rust 1.98.0 | Rust Blog","ref_id":{"turn_index":842540,"ref_type":"search","ref_index":11}}]}]}}},"c":14}
+
+data: {"v":{"message":{"id":"a90eba25-9e33-4c7c-adab-0fb881790ef2","author":{"role":"assistant"},"recipient":"all","channel":null,"content":{"content_type":"thoughts","thoughts":[{"summary":"已搜索 2 个网站","content":"","chunks":[],"finished":true}],"source_analysis_msg_id":"f0667fcf-cf3f-45b0-b266-83fcccd11ddf"},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":15}
+
+data: {"v":{"message":{"id":"c3ae8560-178c-40e8-8082-97a6ead138ed","author":{"role":"assistant"},"recipient":"all","channel":null,"content":{"content_type":"reasoning_recap","content":"思考了 8s"},"status":"finished_successfully","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":16}
+
+data: {"v":{"message":{"id":"cb0bbdfa-0c6d-4482-aca4-afb0474c6056","author":{"role":"assistant"},"recipient":"all","channel":"final","content":{"content_type":"text","parts":["#"]},"status":"in_progress","metadata":{"resolved_model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13","model_slug":"chatgpt_alpha_model_external_access_reserved_gate_13"}}},"c":17}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" Latest Rust"}
+
+data: {"v":" release notes: Rust 1.100.1\n\nAs"}
+
+data: {"v":" of **December 9, 2026**, the latest stable Rust release is **Rust 1.100."}
+
+data: {"v":"1**, published **November 27, 2026**. It is a small corrective release on top of the much"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" larger **Rust 1.100.0** release from November 12. "}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"citeturn842540search2turn842540search5\n\n## Rust 1.100.1\n\nRust "}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"1.100.1 fixes a regression introduced in 1.100.0 where some types with valid `Iterator` implementations were"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" no longer recognized by the compiler as implementing `Iterator`. The problem came from a change to the unstable `const` form of `Iterator"}
+
+data: {"v":"`; although that API itself isn't usable by stable code, the implementation change inadvertently affected stable type inference"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":". The fix reverts that change. citeturn929519view1turn842540search5\n\n"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"For most users, that is the entirety of 1.100.1: **"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"there are no new language features or APIs**, just the regression fix. Updating is"}
+
+data: {"v":" therefore particularly worthwhile if code that previously compiled"}
+
+data: {"v":" started producing unexpected iterator-related trait errors after moving to"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" 1.100.0. citeturn929519view1\n\nOfficial announcement: [Rust 1.100.1](https"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"://blog.rust-lang.org/2026/11/27/Rust-1.100.1/) citeturn929519view1\n\n##"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" Rust 1.100.0 highlights\n\nThe significant changes are"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" in **Rust 1.100.0**, a milestone release with several long-running stabilization efforts landing"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" at once. citeturn842540search0\n\n"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"### The never type is fully stable\n\nThe `!"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"` **never type** can now be written anywhere a type is accepted,"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" after years of partial support and multiple earlier stabilization"}
+
+data: {"v":" attempts. It represents computations that can never produce a value—for example, code paths that return, exit or otherwise"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" diverge. citeturn842540search0\n\nYou can therefore write types"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" such as:\n\n```rust\nResult<T, !>\n```\n\nRust 1.100 also makes `std::"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"convert::Infallible` an alias for `!`. As part of this change, the never-type fallback for Rust 201"}
+
+data: {"v":"5, 2018 and 2021 editions changes from `()` to `!`, matching Rust 2024. The Rust team notes that"}
+
+data: {"v":" this can expose compatibility problems in some unusual generic code, although future-compatibility warnings and ecosystem"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" fixes preceded the change. citeturn842540search0\n\n### Custom allocators reach stable"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" Rust\n\nCore pieces of the long-running `allocator_api` work are"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" now stable. The new stable `Allocator` trait allows libraries to"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" use custom memory allocators with standard-library types including **`"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"Vec` and `Box`**. citeturn842540search0turn842540search1\n\nAmong the"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" stabilized interfaces are:\n\n```rust\nstd::alloc::Allocator\nstd::alloc::Global\nstd::alloc::System\n\nBox::new_in\nBox"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"::from_raw_in\nBox::allocator\n\nVec::new_in\nVec::with_capacity_in\nVec::allocator\n``"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"`\n\nThis is the foundation of Rust's broader **"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"Allocators 1.0** effort; support across additional collections and APIs remains future work. citeturn842540search0\n\n### `Drop"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"Guard` makes scope cleanup easier\n\nRust 1.100 introduces stable `core::mem::DropGuard`, which"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" executes a closure when its guard is dropped. It provides a convenient RAII-style mechanism for cleanup or rollback without defining"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" a bespoke type and implementing `Drop`. cite"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"turn842540search0turn842540search1\n\nFor example, a function can temporarily modify state and have `"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"DropGuard` automatically undo those changes if a `?`, `return` or panic exits the scope"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":". Calling `DropGuard::dismiss` disables the cleanup after a successful"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" operation. This makes transaction-like \"commit or roll back\" patterns considerably easier to express. cite"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"turn842540search0\n\n### An explicit API for constructing zero-sized types\n\nA new unsafe function"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":", **`std::mem::conjure_zst`**, provides a standardized way to construct inhabited zero-sized types. Previously, unsafe"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" code sometimes used techniques involving `transmute` or `MaybeUninit` for this purpose. cite"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"turn842540search0\n\nThe operation remains `unsafe` because some zero"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"-sized marker types represent invariants that must not be fabricated—for example, a token indicating that some external synchronization or"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" runtime condition is active. citeturn842540search0\n\n##"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" Cargo improvements\n\nCargo receives several particularly practical changes in Rust "}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"1.100.\n\n**Unused dependencies are now diagnosed by Cargo itself.**"}
+
+data: {"v":" Cargo can warn about dependencies declared in `Cargo.toml` but not actually used. The new warning belongs to Cargo's new lint"}
+
+data: {"v":" infrastructure and is configurable through `[lints.cargo]`. There are some intentional limitations"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"—for example, Cargo cannot always conclude that a dependency is unused unless all relevant build targets are being considered. cite"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"turn842540search0turn842540search1\n\n**Build-cache collisions have been"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" reduced.** Cargo changes the organization of its build directory so the build-configuration hash is applied consistently. This"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" addresses cases where builds with differing features or configurations could collide, cause needless rebuilds or make shared build directories"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"—such as those used between Git worktrees—behave confusingly. cite"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"turn842540search0\n\n**Dependency cooldowns are now stable.** Cargo's `min-publish-age` support lets projects avoid"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" immediately resolving to a package version that has only"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" just appeared in a registry. For example:\n\n```toml\n# .cargo/config.toml\n\n[registry]\n"}
+
+data: {"v":"global-min-publish-age = \"3 days\"\n```\n\nWith that configuration, Cargo ordinarily ignores versions"}
+
+data: {"v":" younger than three days when resolving dependencies. The intention is to provide additional time for newly published malicious"}
+
+data: {"v":" or otherwise problematic packages to be detected. The Rust team stresses that this is a risk-re"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"duction mechanism, not a complete supply-chain defense. citeturn842540search0"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"\n\n## Other stabilized APIs\n\nRust 1.100 also stabilizes a fairly large collection of standard-library APIs. Notable examples include `bool::toggle`, `"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":"Box::take`, `Box::map`, `Rc::map`, `Arc::map`, `Vec::from_fn`, and prefix/s"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"uffix trimming methods for strings, slices and paths. citeturn842540search0\n\nExamples include"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":":\n\n```rust\nbool::toggle\n\nstr::trim_prefix\nstr::trim_suffix\n\n[T]::trim_prefix\n[T]::trim"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"_suffix\n\nPath::trim_prefix\n\nVec::from_fn\n\nBox::take\nBox::map\nRc::map\nArc::map\n\nUnsafeCell::replace\n```\n\nThe"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" complete compiler, library, platform and compatibility-level changelog is available in the official detailed release notes. cite"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"turn929519view2\n\n## Links and takeaway\n\nThe current stable line is therefore **Rust 1.100.1 = Rust"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" 1.100.0's feature set plus an important"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":" `Iterator` regression fix**. For everyday application developers, the most immediately noticeable"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":" additions in the 1.100 series are likely the fully stabilized `!` type"}
+
+data: {"v":", Cargo's unused-dependency diagnostics and dependency cooldowns. Library and systems developers"}
+
+data: {"v":" additionally get the first stable core of Rust"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"'s custom-allocator API and `DropGuard`. citeturn842540search0turn842540search5\n\nOfficial sources"}]}
+
+data: {"p":"/message/content/parts/0","o":"append","v":": [Rust 1.100.1 announcement](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1"}
+
+data: {"p":"","o":"patch","v":[{"p":"/message/content/parts/0","o":"append","v":"/), [Rust 1.100.0 announcement](https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/), [full Rust release"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":" notes](https://doc.rust-lang.org/releases.html), and the [Rust release archive](https://blog.rust-lang.org/releases/). citeturn929519view"}]}
+
+data: {"v":[{"p":"/message/content/parts/0","o":"append","v":"1turn842540search1turn929519view2turn842540search2"},{"p":"/message/status","o":"replace","v":"finished_successfully"},{"p":"/message/end_turn","o":"replace","v":true},{"p":"/message/metadata","o":"append","v":{"search_result_groups":[{"type":"search_result_group","entries":[{"type":"search_result","url":"https://doc.rust-lang.org/releases.html?utm_source=chatgpt.com","title":"Rust Release Notes","ref_id":{"turn_index":0,"ref_type":"search","ref_index":0}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/?utm_source=chatgpt.com","title":"Announcing Rust 1.100.1 | Rust Blog","ref_id":{"turn_index":0,"ref_type":"search","ref_index":2}},{"type":"search_result","url":"https://blog.rust-lang.org/?utm_source=chatgpt.com","title":"The Rust Programming Language Blog","ref_id":{"turn_index":0,"ref_type":"search","ref_index":3}},{"type":"search_result","url":"https://doc.rust-lang.org/stable/releases.html?utm_source=chatgpt.com","title":"Rust Release Notes","ref_id":{"turn_index":0,"ref_type":"search","ref_index":4}},{"type":"search_result","url":"https://blog.rust-lang.org/releases/latest/?utm_source=chatgpt.com","title":"Announcing Rust 1.100.0 | Rust Blog","ref_id":{"turn_index":0,"ref_type":"search","ref_index":5}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/?utm_source=chatgpt.com","title":"Announcing Rust 1.100.0 | Rust Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":1}},{"type":"search_result","url":"https://blog.rust-lang.org/tags/release/?utm_source=chatgpt.com","title":"Posts tagged \"release\" | Rust Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":6}},{"type":"search_result","url":"https://blog.rust-lang.org/?trk=public_profile__posts-text&utm_source=chatgpt.com","title":"The Rust Programming Language Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":7}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/10/15/Rust-1.99.1/?utm_source=chatgpt.com","title":"Announcing Rust 1.99.1 | Rust Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":8}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/10/01/Rust-1.99.0/?trk=article-ssr-frontend-pulse_little-text-block&utm_source=chatgpt.com","title":"Announcing Rust 1.99.0 | Rust Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":9}},{"type":"search_result","url":"https://blog.rust-lang.org/inside-rust/2026/08/31/program-management-2026-jul-aug/?utm_source=chatgpt.com","title":"Program management in July–August 2026 | Inside Rust Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":10}},{"type":"search_result","url":"https://blog.rust-lang.org/2026/08/20/Rust-1.98.0/?=0&utm_source=chatgpt.com","title":"Announcing Rust 1.98.0 | Rust Blog","ref_id":{"turn_index":2,"ref_type":"search","ref_index":11}}]}]}}]}
+
+data: {"type": "message_stream_complete"}
+
+data: [DONE]
+

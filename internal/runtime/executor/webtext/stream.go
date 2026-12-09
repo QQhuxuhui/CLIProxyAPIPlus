@@ -14,6 +14,12 @@ const (
 	OpText OpKind = iota + 1
 	// OpCall emits one tool call output item (it closes the current message item).
 	OpCall
+	// OpReasoning adds one reasoning summary entry (Title, Text) to the
+	// current reasoning item, opening one (and closing an open message) when
+	// needed. It is never visible text and never commits a reply.
+	OpReasoning
+	// OpReasoningSeen opens a reasoning item without summary text.
+	OpReasoningSeen
 )
 
 // Op is one ordered output operation.
@@ -21,6 +27,12 @@ type Op struct {
 	Kind OpKind
 	Text string
 	Call *ToolCall
+	// Title is the summary line of an OpReasoning entry.
+	Title string
+	// Phase is the Codex message phase ("commentary" or "final_answer") of
+	// the upstream message an OpText came from; it labels the message item
+	// the text opens.
+	Phase string
 }
 
 // EndReason says how a web stream ended.
@@ -173,17 +185,36 @@ type Processor struct {
 	// the same message updates visSlug/callSlug.
 	visMsg  string
 	callMsg string
+
+	// Reasoning and citations (timeline.go). refs are the search references
+	// of this attempt, shared with every output cleaner (display only).
+	refs map[string]citeRef
+	// curPhase is the Codex phase of the current upstream message and
+	// tailPhase the phase of the text that opened the held tail.
+	curPhase  string
+	tailPhase string
+	// timeline records reasoning and built-in call entries in arrival order
+	// with their position among the visible messages.
+	timeline []timelineEntry
+	// timelineNext is the first timeline entry not yet placed by the
+	// buffered <tool_call> replay.
+	timelineNext int
+	// reasoned is set when reasoning arrived after the last message text: the
+	// next message opens a new output item without the "\n\n" separator.
+	reasoned bool
 }
 
 type messageRef struct {
-	id   string
-	slug string
+	id    string
+	slug  string
+	phase string
 }
 
 type messageText struct {
-	id   string
-	slug string
-	text textBuf
+	id    string
+	slug  string
+	phase string
+	text  textBuf
 	// lost is set when upstream changed the message content in a way that
 	// left it unknown (perMessage mode only).
 	lost bool
@@ -195,7 +226,8 @@ const CodeUpstreamContentReplaced = "upstream_content_replaced"
 
 // NewProcessor creates a processor for one request.
 func NewProcessor(opts ProcessorOptions) *Processor {
-	p := &Processor{opts: opts}
+	p := &Processor{opts: opts, refs: map[string]citeRef{}}
+	p.ui = uiCleaner{refs: p.refs}
 	if opts.Request != nil {
 		p.tools = opts.Request.Tools
 		for _, s := range opts.Request.Stop {
@@ -263,6 +295,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		}
 		p.curID = ev.MsgID
 		p.curSlug = ev.Slug
+		p.curPhase = channelPhase(ev.Channel)
 		p.curStarted = false
 		p.curRaw.Reset()
 		p.curEchoHit = false
@@ -270,7 +303,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		if p.curEcho {
 			p.counters.EchoMessagesDropped++
 		} else if p.perMessage {
-			p.order = append(p.order, messageRef{id: ev.MsgID, slug: ev.Slug})
+			p.order = append(p.order, messageRef{id: ev.MsgID, slug: ev.Slug, phase: p.curPhase})
 		}
 	case EventTextDelta:
 		if p.perMessage && ev.MsgID != p.curID {
@@ -283,11 +316,11 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		text := ev.Text
 		if !p.curStarted {
 			p.curStarted = true
-			if p.anyText {
+			if p.anyText && !p.reasoned {
 				text = "\n\n" + text
 			}
-			p.anyText = true
-			p.texts = append(p.texts, messageText{id: p.curID, slug: p.curSlug})
+			p.anyText, p.reasoned = true, false
+			p.texts = append(p.texts, messageText{id: p.curID, slug: p.curSlug, phase: p.curPhase})
 		}
 		p.texts[len(p.texts)-1].text.WriteString(ev.Text)
 		p.observeEcho(ev.Text)
@@ -312,6 +345,13 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		}
 	case EventBuiltinToolCall:
 		p.counters.BuiltinToolCalls++
+		p.noteBuiltin(ev.MsgID)
+	case EventReasoning, EventReasoningSeen:
+		p.reasoningEvent(ev)
+	case EventSearchRefs:
+		for key, ref := range ev.Refs {
+			p.refs[key] = ref
+		}
 	case EventStreamError:
 		e := ev
 		p.streamErr = &e
@@ -340,35 +380,39 @@ func (p *Processor) replaceCurrent(text string) {
 	}
 	p.curStarted = text != ""
 	if p.curStarted {
-		p.texts = append(p.texts, messageText{id: p.curID, slug: p.curSlug})
+		p.texts = append(p.texts, messageText{id: p.curID, slug: p.curSlug, phase: p.curPhase})
 		p.texts[len(p.texts)-1].text.WriteString(text)
 	}
 	p.curRaw.Reset()
 	p.curRaw.WriteString(text)
 
-	// Reset the pipeline and replay every message from scratch.
-	curID, curSlug := p.curID, p.curSlug
+	// Reset the pipeline and replay every message from scratch, with the
+	// reasoning entries at their places.
+	curID, curSlug, curPhase := p.curID, p.curSlug, p.curPhase
 	p.resetPipeline()
 	p.anyText = len(p.texts) > 0
+	next := 0
 	for i := range p.texts {
 		if p.proxyEnd != EndNone {
 			break
 		}
-		p.curID, p.curSlug = p.texts[i].id, p.texts[i].slug
+		reasoned := p.emitTimelineBefore(&next, i)
+		p.curID, p.curSlug, p.curPhase = p.texts[i].id, p.texts[i].slug, p.texts[i].phase
 		replay := p.texts[i].text.String()
-		if i > 0 {
+		if i > 0 && !reasoned {
 			replay = "\n\n" + replay
 		}
 		p.feed(replay)
 	}
-	p.curID, p.curSlug = curID, curSlug
+	p.curID, p.curSlug, p.curPhase = curID, curSlug, curPhase
+	p.reasoned = p.proxyEnd == EndNone && p.emitTimelineBefore(&next, len(p.texts))
 }
 
 // resetPipeline clears the output pipeline state so the recorded message
 // texts can be replayed from scratch.
 func (p *Processor) resetPipeline() {
 	p.seg = toolSegmenter{}
-	p.ui = uiCleaner{}
+	p.ui = uiCleaner{refs: p.refs}
 	p.queue = nil
 	p.tail.Reset()
 	p.committed = false
@@ -405,8 +449,9 @@ func (p *Processor) replayFinalTexts() {
 		if text == "" {
 			continue
 		}
-		p.curID, p.curSlug = p.texts[i].id, p.texts[i].slug
-		if !first {
+		reasoned := p.emitTimelineBefore(&p.timelineNext, p.orderIndex(p.texts[i].id))
+		p.curID, p.curSlug, p.curPhase = p.texts[i].id, p.texts[i].slug, p.texts[i].phase
+		if !first && !reasoned {
 			text = "\n\n" + text
 		}
 		first = false
@@ -438,7 +483,7 @@ func (p *Processor) setFinalText(ev Event) {
 		p.texts[i].lost = ev.Lost
 		return
 	}
-	mt := messageText{id: ev.MsgID, lost: ev.Lost, slug: p.curSlug}
+	mt := messageText{id: ev.MsgID, lost: ev.Lost, slug: p.curSlug, phase: p.curPhase}
 	p.curStarted = true
 	p.anyText = true
 	mt.text.WriteString(ev.Text)
@@ -538,10 +583,10 @@ func (p *Processor) applyEarlierText(ev Event) {
 // placed by message creation order, and returns its index. The current
 // message is always the latest created, so its entry stays last.
 func (p *Processor) insertText(id string) int {
-	pos, slug := -1, ""
+	pos, slug, phase := -1, "", ""
 	for k, ref := range p.order {
 		if ref.id == id {
-			pos, slug = k, ref.slug
+			pos, slug, phase = k, ref.slug, ref.phase
 			break
 		}
 	}
@@ -559,7 +604,7 @@ func (p *Processor) insertText(id string) int {
 	}
 	p.texts = append(p.texts, messageText{})
 	copy(p.texts[at+1:], p.texts[at:])
-	p.texts[at] = messageText{id: id, slug: slug}
+	p.texts[at] = messageText{id: id, slug: slug, phase: phase}
 	return at
 }
 
@@ -942,6 +987,9 @@ func (p *Processor) out(s string) {
 		p.visSlug, p.visMsg = p.curSlug, p.curID
 		p.visSlugSet = true
 	}
+	if p.tail.Len() == 0 {
+		p.tailPhase = p.curPhase
+	}
 	p.tail.WriteString(s)
 	if !p.forced && !p.committed && p.visible {
 		p.committed = true
@@ -964,7 +1012,7 @@ func (p *Processor) flushTail() {
 	if p.tail.Len() == 0 {
 		return
 	}
-	p.queue = append(p.queue, Op{Kind: OpText, Text: p.tail.String()})
+	p.queue = append(p.queue, Op{Kind: OpText, Text: p.tail.String(), Phase: p.tailPhase})
 	p.tail.Reset()
 }
 
@@ -1027,6 +1075,10 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 		p.flushUI()
 		p.flushStop()
 		p.flushBudget()
+		if p.perMessage && p.proxyEnd == EndNone {
+			// Reasoning after the last replayed message follows its text.
+			p.emitTimelineBefore(&p.timelineNext, len(p.order))
+		}
 	}
 	outcome.Counters = p.counters
 	end := p.proxyEnd
@@ -1083,9 +1135,9 @@ func (p *Processor) finishBufferedToolCall() error {
 		p.committed = false
 		return &actionUnresolvedError{reason: "upstream changed a reply message in an unsupported way", noRewrite: true}
 	}
-	if req.GiveUpCheck() && IsGiveUp(p.heldText()) {
+	if req.givesUp(p.heldText()) {
 		p.committed = false
-		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable", noRewrite: true}
+		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable or only announced a step", noRewrite: true}
 	}
 	return nil
 }
@@ -1109,7 +1161,7 @@ func (p *Processor) heldText() string {
 func (p *Processor) cleanActionTexts() []messageText {
 	out := make([]messageText, len(p.texts))
 	for i := range p.texts {
-		out[i].id, out[i].slug, out[i].lost = p.texts[i].id, p.texts[i].slug, p.texts[i].lost
+		out[i].id, out[i].slug, out[i].lost, out[i].phase = p.texts[i].id, p.texts[i].slug, p.texts[i].lost, p.texts[i].phase
 		if p.texts[i].lost {
 			continue
 		}
@@ -1179,7 +1231,7 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		p.calls = 1
 		p.committed = true
 		p.delivered = true
-		return []Op{{Kind: OpCall, Call: d.call}}, outcome, nil
+		return p.placeAt(p.orderIndex(texts[d.callMsg].id), Op{Kind: OpCall, Call: d.call}), outcome, nil
 	}
 	outcome.ModelUnknown = outcome.ModelSlug == ""
 	if p.opts.ActionFinal {
@@ -1200,21 +1252,39 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 	}
 	// Protocol headers never reach the client as text (§4.5 (c)).
 	d.text = stripActionHeaders(d.text, p.opts.Request.Terminal)
-	if p.opts.Request.GiveUpCheck() && IsGiveUp(d.text) {
-		// A give-up is a reply without a valid action (§4.5 #6).
-		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable", noRewrite: true}
+	if p.opts.Request.givesUp(d.text) {
+		// A give-up or an announce-only reply is a reply without a valid
+		// action (§4.5 #6, D14).
+		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable or only announced a step", noRewrite: true}
 	}
+	src := -1
 	if d.textMsg >= 0 {
-		p.curID, p.curSlug = texts[d.textMsg].id, texts[d.textMsg].slug
+		src = d.textMsg
 	} else if n := len(texts); n > 0 {
-		p.curID, p.curSlug = texts[n-1].id, texts[n-1].slug
+		src = n - 1
 	}
+	if src >= 0 {
+		p.curID, p.curSlug, p.curPhase = texts[src].id, texts[src].slug, texts[src].phase
+	}
+	// Search references only change the delivered text (R2-4): the decision
+	// above saw the markers in their minimal form.
+	d.text = p.displayActionText(d, d.text)
 	// The final text is already UI-cleaned; it runs through the stop and
-	// budget stages.
+	// budget stages. Reasoning keeps its place around the source message.
 	p.committed = true
+	p.recordOnly = false
+	key := len(p.order)
+	if src >= 0 {
+		key = p.orderIndex(texts[src].id)
+	}
+	next := 0
+	p.emitTimelineBefore(&next, key)
 	p.emitText(d.text)
 	p.flushStop()
 	p.flushBudget()
+	if p.proxyEnd == EndNone {
+		p.emitTimelineBefore(&next, len(p.order))
+	}
 	outcome.Counters = p.counters
 	if !p.visible {
 		p.committed = false

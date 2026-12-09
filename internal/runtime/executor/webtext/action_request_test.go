@@ -27,7 +27,7 @@ func buildWith(t *testing.T, source, protocol, original, body string) *Request {
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	return req
+	return stripIdentity(t, req)
 }
 
 func buildAction(t *testing.T, body string) *Request {
@@ -74,7 +74,7 @@ func TestToolCallHeadForChatSource(t *testing.T) {
 	if req.Protocol != ProtocolToolCall || req.Messages[0].Text != toolCallHead+"\n\nBe brief." {
 		t.Fatalf("system = %q", req.Messages[0].Text)
 	}
-	if !strings.Contains(toolCallHead, "performs exactly the client function call you write in the format described in the user's message") ||
+	if !strings.Contains(toolCallHead, "Call the functions in the format described in the user's message") ||
 		strings.Contains(toolCallHead, "ONE action") {
 		t.Fatalf("tool call head = %q", toolCallHead)
 	}

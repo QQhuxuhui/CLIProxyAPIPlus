@@ -142,7 +142,7 @@ func TestActionForcedChoiceCases(t *testing.T) {
 	}
 	// allowed_tools without exec_command also blocks the container.exec rewrite.
 	allowed := actionReq(t, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"write_stdin"}]}`)
-	if call := rewriteContainerExec(allowed.Tools, []string{"ls -la"}, nil); call != nil {
+	if call, _ := rewriteContainerExec(allowed.Tools, execCmds("ls -la"), nil); call != nil {
 		t.Fatalf("rewrite must need an allowed exec_command")
 	}
 	// A valid call satisfies the forced choice.
@@ -225,6 +225,8 @@ func TestActionCaptureRepeatedAction(t *testing.T) {
 	req := codexActionRequest(t)
 	ops, outcome, err, _ := loadCapture(t, "action_t3_repeated_actions.sse", req,
 		"7a1813ac-6675-48b0-a0d3-1ee12ecfe081", "930a2d4e-dee6-493d-b094-94222abae6e4")
+	// The captured reasoning keeps its place after the call.
+	ops = withoutReasoning(ops)
 	if err != nil || len(ops) != 1 || ops[0].Kind != OpCall {
 		t.Fatalf("ops %+v err %v", ops, err)
 	}
@@ -243,6 +245,8 @@ func TestActionCaptureNextStepActions(t *testing.T) {
 	req := codexActionRequest(t)
 	ops, outcome, err, _ := loadCapture(t, "action_t4_next_step_actions.sse", req,
 		"77b0b6a5-5c6e-4d09-89c9-01d09a556362", "6bf22dd7-d997-4e72-848b-e627528fade1", "50cc32e9-b7d9-41e0-86f5-94e7ca7530c0")
+	// The captured reasoning keeps its place after the call.
+	ops = withoutReasoning(ops)
 	if err != nil || len(ops) != 1 || ops[0].Kind != OpCall {
 		t.Fatalf("ops %+v err %v", ops, err)
 	}
@@ -270,10 +274,10 @@ func TestActionCaptureAmbiguousContainerExec(t *testing.T) {
 		t.Fatalf("ops %+v err %v outcome %+v", ops, err, outcome)
 	}
 	cmds := dec.ContainerExecCommands()
-	if len(cmds) != 1 || !strings.HasPrefix(cmds[0], "bash -lc sed -n '1,240p' shop/cart.py && printf") {
+	if len(cmds) != 1 || !strings.HasPrefix(cmds[0].Command, "bash -lc sed -n '1,240p' shop/cart.py && printf") {
 		t.Fatalf("captured = %q", cmds)
 	}
-	if call := rewriteContainerExec(req.Tools, cmds, nil); call != nil {
+	if call, _ := rewriteContainerExec(req.Tools, cmds, nil); call != nil {
 		t.Fatalf("ambiguous command rewritten: %s", call.Arguments)
 	}
 }
@@ -314,7 +318,7 @@ func TestRewriteContainerExecKeepsWrapper(t *testing.T) {
 		{`sh -c "cd /tmp/cw/repo && pytest -q"`, `sh -c "cd /tmp/cw/repo && pytest -q"`},
 	}
 	for _, tc := range cases {
-		call := rewriteContainerExec(req.Tools, []string{tc.captured, "pwd"}, callIDs())
+		call, _ := rewriteContainerExec(req.Tools, execCmds(tc.captured, "pwd"), callIDs())
 		if call == nil || call.Decl.Name != "exec_command" {
 			t.Fatalf("%q not rewritten", tc.captured)
 		}
@@ -324,10 +328,13 @@ func TestRewriteContainerExecKeepsWrapper(t *testing.T) {
 	}
 	// exec_command without a string cmd property is not a rewrite target.
 	noCmd := buildAction(t, `{"input":"x","tools":[{"type":"function","name":"exec_command","parameters":{"type":"object","properties":{"command":{"type":"array"}}}}]}`)
-	if rewriteContainerExec(noCmd.Tools, []string{"ls"}, nil) != nil {
+	if call, _ := rewriteContainerExec(noCmd.Tools, execCmds("ls"), nil); call != nil {
 		t.Fatalf("rewrite without cmd property")
 	}
-	if rewriteContainerExec(req.Tools, []string{"   "}, nil) != nil || rewriteContainerExec(req.Tools, nil, nil) != nil {
+	if blank, _ := rewriteContainerExec(req.Tools, execCmds("   "), nil); blank != nil {
+		t.Fatalf("empty command rewritten")
+	}
+	if none, _ := rewriteContainerExec(req.Tools, nil, nil); none != nil {
 		t.Fatalf("empty command rewritten")
 	}
 }
@@ -365,7 +372,7 @@ func TestDecoderContainerExecCapture(t *testing.T) {
 		events = append(events, d.FeedLine(line)...)
 	}
 	got := d.ContainerExecCommands()
-	if len(got) != 2 || got[0] != "bash -lc 'pwd'" || got[1] != "ls" {
+	if len(got) != 2 || got[0].Command != "bash -lc 'pwd'" || got[1].Command != "ls" || got[0].MessageID != "e1" || got[1].MessageID != "e2" {
 		t.Fatalf("commands = %q", got)
 	}
 	builtin := 0
@@ -380,4 +387,13 @@ func TestDecoderContainerExecCapture(t *testing.T) {
 	if builtin != 3 {
 		t.Fatalf("builtin events = %d", builtin)
 	}
+}
+
+// execCmds builds container.exec commands without message ids.
+func execCmds(cmds ...string) []ExecCommand {
+	out := make([]ExecCommand, 0, len(cmds))
+	for _, c := range cmds {
+		out = append(out, ExecCommand{Command: c})
+	}
+	return out
 }

@@ -38,6 +38,16 @@ const (
 	// Text is the full content; Lost is set when the content is unknown. Only
 	// the ACTION protocol uses it; streaming output ignores it.
 	EventFinalText
+	// EventReasoning reports one upstream reasoning entry with text (a
+	// "thoughts" entry with content): Title is its summary line, Text its
+	// content. It never contributes visible text.
+	EventReasoning
+	// EventReasoningSeen reports that upstream reasoned without giving text
+	// (a status-only thoughts entry or a reasoning_recap message).
+	EventReasoningSeen
+	// EventSearchRefs reports search result references found in a message
+	// (Refs, keyed like the citation markers: turn<turn><type><index>).
+	EventSearchRefs
 )
 
 // Event is one decoded stream event.
@@ -64,6 +74,26 @@ type Event struct {
 	UsageLimit bool
 	// Lost marks an EventFinalText whose message content is unknown.
 	Lost bool
+	// Channel is the upstream channel of a new visible message
+	// ("commentary", "final" or empty).
+	Channel string
+	// Title is the summary line of an EventReasoning entry.
+	Title string
+	// Refs are the references of an EventSearchRefs event.
+	Refs map[string]citeRef
+}
+
+// citeRef is one search result a citation marker can point to.
+type citeRef struct {
+	URL   string
+	Title string
+}
+
+// ExecCommand is the command of one finished built-in container.exec call
+// with the upstream message that carried it.
+type ExecCommand struct {
+	MessageID string
+	Command   string
 }
 
 // LengthExceededCode is the upstream business code for oversized requests.
@@ -78,6 +108,7 @@ type messageState struct {
 	contentType string
 	status      string
 	slug        string
+	channel     string
 	// text accumulates the visible text as reported by the text events;
 	// appends grow it in place.
 	text []byte
@@ -140,8 +171,8 @@ func NewDecoder() *Decoder {
 // calls whose message finished successfully, in message order. A message
 // that is still in progress (or failed) is not returned; replacements are
 // applied, so each command is the final content of its message.
-func (d *Decoder) ContainerExecCommands() []string {
-	var out []string
+func (d *Decoder) ContainerExecCommands() []ExecCommand {
+	var out []ExecCommand
 	for _, id := range d.execOrder {
 		m := d.execs[id]
 		if m == nil || !strings.EqualFold(m.status, "finished_successfully") {
@@ -149,10 +180,10 @@ func (d *Decoder) ContainerExecCommands() []string {
 		}
 		if m.execLost {
 			// Keep the position so a later command is not taken first.
-			out = append(out, "")
+			out = append(out, ExecCommand{MessageID: m.id})
 			continue
 		}
-		out = append(out, string(m.execText))
+		out = append(out, ExecCommand{MessageID: m.id, Command: string(m.execText)})
 	}
 	return out
 }
@@ -341,6 +372,9 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 		if events, consumed := d.applyVisibleContent(path, operation, value); consumed {
 			return events
 		}
+	}
+	if events, consumed := d.applySideContent(path, operation, value); consumed {
+		return events
 	}
 
 	switch val := value.(type) {
@@ -647,6 +681,11 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 	}
 	m.contentType, _ = content["content_type"].(string)
 	m.status, _ = msg["status"].(string)
+	m.channel, _ = msg["channel"].(string)
+	var side []Event
+	if refs := collectRefs(metadata["search_result_groups"], nil); len(refs) > 0 {
+		side = append(side, Event{Kind: EventSearchRefs, MsgID: m.id, Refs: refs})
+	}
 	if metadata != nil {
 		m.fragment, _ = metadata["is_message_fragment"].(bool)
 		m.slug, _ = metadata["model_slug"].(string)
@@ -671,7 +710,10 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 		// content, not a new message. An empty part keeps the text seen.
 		m.text = prev.text
 		m.diverged, m.final, m.finalLost = prev.diverged, prev.final, prev.finalLost
-		var out []Event
+		if m.channel == "" {
+			m.channel = prev.channel
+		}
+		out := side
 		if m.slug == "" {
 			m.slug = prev.slug
 		} else if m.slug != prev.slug {
@@ -685,16 +727,157 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 	}
 	d.cur = m
 
-	var out []Event
+	out := side
 	switch {
 	case m.visible():
-		out = append(out, Event{Kind: EventNewAssistantMessage, MsgID: m.id, Slug: m.slug})
+		out = append(out, Event{Kind: EventNewAssistantMessage, MsgID: m.id, Slug: m.slug, Channel: m.channel})
 		if first != "" {
 			m.text = []byte(first)
 			out = append(out, Event{Kind: EventTextDelta, MsgID: m.id, Text: first})
 		}
+	case m.role == RoleAssistant && m.contentType == thoughtsContentType:
+		entries, _ := content["thoughts"].([]any)
+		out = append(out, thoughtEvents(m.id, entries)...)
+	case m.role == RoleAssistant && m.contentType == reasoningRecapContentType:
+		out = append(out, Event{Kind: EventReasoningSeen, MsgID: m.id})
 	case m.role == RoleAssistant && m.recipient != "all":
 		out = append(out, Event{Kind: EventBuiltinToolCall, MsgID: m.id, Slug: m.slug, Text: m.recipient})
 	}
 	return append(out, d.statusEvent()...)
+}
+
+// Content types of upstream reasoning messages.
+const (
+	thoughtsContentType       = "thoughts"
+	reasoningRecapContentType = "reasoning_recap"
+	thoughtsPath              = "/message/content/thoughts"
+	metadataPath              = "/message/metadata"
+	searchGroupsKey           = "search_result_groups"
+)
+
+// applySideContent handles operations that never change visible text: new
+// entries of a thoughts message (reasoning) and search results added to a
+// message's metadata (citation references). It reports whether the operation
+// was consumed.
+func (d *Decoder) applySideContent(path, operation string, value any) ([]Event, bool) {
+	switch {
+	case path == thoughtsPath && d.cur != nil && d.cur.role == RoleAssistant && d.cur.contentType == thoughtsContentType:
+		if operation != "append" && operation != "" {
+			return nil, true
+		}
+		id := d.cur.id
+		switch v := value.(type) {
+		case []any:
+			return thoughtEvents(id, v), true
+		case map[string]any:
+			return thoughtEvents(id, []any{v}), true
+		}
+		return nil, true
+	case path == metadataPath:
+		meta, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		return refsEvent(d.cur, collectRefs(meta[searchGroupsKey], nil)), true
+	case strings.HasPrefix(path, metadataPath+"/"+searchGroupsKey):
+		if operation == "remove" {
+			return nil, true
+		}
+		return refsEvent(d.cur, collectRefs(value, nil)), true
+	}
+	return nil, false
+}
+
+func refsEvent(m *messageState, refs map[string]citeRef) []Event {
+	if len(refs) == 0 {
+		return nil
+	}
+	ev := Event{Kind: EventSearchRefs, Refs: refs}
+	if m != nil {
+		ev.MsgID = m.id
+	}
+	return []Event{ev}
+}
+
+// thoughtEvents reports the entries of a thoughts message: an entry with
+// content is reasoning text (titled by its summary line); a status-only entry
+// ("Searched 6 sites", repeats in past tense) only marks that reasoning
+// happened.
+func thoughtEvents(id string, entries []any) []Event {
+	if len(entries) == 0 {
+		return []Event{{Kind: EventReasoningSeen, MsgID: id}}
+	}
+	out := make([]Event, 0, len(entries))
+	for _, raw := range entries {
+		entry, _ := raw.(map[string]any)
+		title, _ := entry["summary"].(string)
+		text, _ := entry["content"].(string)
+		if strings.TrimSpace(text) == "" {
+			out = append(out, Event{Kind: EventReasoningSeen, MsgID: id})
+			continue
+		}
+		out = append(out, Event{Kind: EventReasoning, MsgID: id, Title: strings.TrimSpace(title), Text: text})
+	}
+	return out
+}
+
+// maxRefDepth bounds the walk over search result metadata.
+const maxRefDepth = 8
+
+// collectRefs gathers the search_result entries (with their ref_id) found in
+// v into refs, keyed like the citation markers: turn<turn_index><ref_type>
+// <ref_index>, for example "turn649375news1".
+func collectRefs(v any, refs map[string]citeRef) map[string]citeRef {
+	return collectRefsDepth(v, refs, 0)
+}
+
+func collectRefsDepth(v any, refs map[string]citeRef, depth int) map[string]citeRef {
+	if depth > maxRefDepth {
+		return refs
+	}
+	switch x := v.(type) {
+	case []any:
+		for _, item := range x {
+			refs = collectRefsDepth(item, refs, depth+1)
+		}
+	case map[string]any:
+		if typ, _ := x["type"].(string); typ == "search_result" {
+			if key := refKey(x["ref_id"]); key != "" {
+				url, _ := x["url"].(string)
+				title, _ := x["title"].(string)
+				if url != "" {
+					if refs == nil {
+						refs = map[string]citeRef{}
+					}
+					refs[key] = citeRef{URL: url, Title: title}
+				}
+			}
+		}
+		for k, item := range x {
+			if k == "ref_id" {
+				continue
+			}
+			if _, nested := item.([]any); nested {
+				refs = collectRefsDepth(item, refs, depth+1)
+			} else if _, nestedObj := item.(map[string]any); nestedObj {
+				refs = collectRefsDepth(item, refs, depth+1)
+			}
+		}
+	}
+	return refs
+}
+
+// refKey renders a ref_id object as the marker reference string.
+func refKey(v any) string {
+	ref, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	turn, okTurn := ref["turn_index"].(float64)
+	typ, _ := ref["ref_type"].(string)
+	index, okIndex := ref["ref_index"].(float64)
+	if !okTurn || !okIndex || typ == "" || turn < 0 || index < 0 {
+		return ""
+	}
+	return fmt.Sprintf("turn%d%s%d", int64(turn), typ, int64(index))
 }

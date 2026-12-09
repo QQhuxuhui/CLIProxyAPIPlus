@@ -413,35 +413,37 @@ const containerExecTool = "exec_command"
 //     argument and nothing after it.
 //
 // The command is used verbatim (wrapper included) as cmd so the script runs
-// under the shell it names. The call is validated by ParseCall.
-func rewriteContainerExec(tools *ToolSet, cmds []string, newCallID func() string) *ToolCall {
+// under the shell it names. The call is validated by ParseCall. The upstream
+// message id of the command is returned with the call, so the call takes that
+// message's place among the reply's reasoning (R3-4).
+func rewriteContainerExec(tools *ToolSet, cmds []ExecCommand, newCallID func() string) (*ToolCall, string) {
 	if tools == nil || len(cmds) == 0 {
-		return nil
+		return nil, ""
 	}
 	d := tools.allowedNames[containerExecTool]
 	if d == nil || d.Type != ToolTypeFunction {
-		return nil
+		return nil, ""
 	}
 	schema := d.Schema
 	if len(schema) == 0 {
 		schema = d.Parameters
 	}
 	if gjson.GetBytes(schema, "properties.cmd.type").String() != "string" {
-		return nil
+		return nil, ""
 	}
-	cmd := strings.TrimSpace(cmds[0])
+	cmd := strings.TrimSpace(cmds[0].Command)
 	if cmd == "" || !losslessExecCommand(cmd) {
-		return nil
+		return nil, ""
 	}
 	payload, errMarshal := marshalNoEscape(map[string]any{"name": containerExecTool, "arguments": map[string]any{"cmd": cmd}})
 	if errMarshal != nil {
-		return nil
+		return nil, ""
 	}
 	call, errCall := tools.ParseCall(string(payload), newCallID)
 	if errCall != nil {
-		return nil
+		return nil, ""
 	}
-	return call
+	return call, cmds[0].MessageID
 }
 
 // shellWords are command names treated as shell wrappers.

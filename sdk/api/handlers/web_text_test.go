@@ -246,21 +246,26 @@ func TestWebTextClientBodySnapshotSurvivesBeforeAuthInterceptor(t *testing.T) {
 	}
 }
 
+// R3-7: web text responses carry no X-CPA-Usage-Estimated header, although
+// the executor result still reports estimated usage.
 func TestWebTextUsageEstimatedHeader(t *testing.T) {
 	fixture := newWebTextHandlerFixture(t, &sdkconfig.SDKConfig{})
+	if !fixture.codex.estimated {
+		t.Fatal("fixture executor must report estimated usage")
+	}
 	body := []byte(`{"model":"web-a","input":"hi"}`)
 
 	_, headers, errMsg := fixture.handler.ExecuteWithAuthManager(context.Background(), "openai-response", "web-a", body, "")
 	if errMsg != nil {
 		t.Fatalf("non-stream: %v", errMsg.Error)
 	}
-	if got := headers.Get("X-CPA-Usage-Estimated"); got != "true" {
-		t.Fatalf("non-stream X-CPA-Usage-Estimated = %q, want true", got)
+	if _, ok := headers["X-Cpa-Usage-Estimated"]; ok {
+		t.Fatalf("non-stream X-CPA-Usage-Estimated = %q, want none", headers.Get("X-CPA-Usage-Estimated"))
 	}
 	data, streamHeaders, errs := fixture.handler.ExecuteStreamWithAuthManager(context.Background(), "openai-response", "web-a", body, "")
 	drainStream(t, data, errs)
-	if got := streamHeaders.Get("X-CPA-Usage-Estimated"); got != "true" {
-		t.Fatalf("stream X-CPA-Usage-Estimated = %q, want true", got)
+	if _, ok := streamHeaders["X-Cpa-Usage-Estimated"]; ok {
+		t.Fatalf("stream X-CPA-Usage-Estimated = %q, want none", streamHeaders.Get("X-CPA-Usage-Estimated"))
 	}
 }
 
@@ -287,9 +292,9 @@ func TestUpstreamUsageEstimatedHeaderIsDropped(t *testing.T) {
 	}
 }
 
-// Count endpoints (Claude count_tokens, Gemini countTokens) mark web-text
-// estimates with X-CPA-Usage-Estimated like the generate path, and never pass
-// an upstream copy of the header through for a normal model.
+// Count endpoints (Claude count_tokens, Gemini countTokens) do not mark
+// web-text estimates either (R3-7), and never pass an upstream copy of the
+// header through for a normal model.
 func TestWebTextCountUsageEstimatedHeader(t *testing.T) {
 	for _, handlerType := range []string{"claude", "gemini"} {
 		t.Run(handlerType, func(t *testing.T) {
@@ -298,8 +303,8 @@ func TestWebTextCountUsageEstimatedHeader(t *testing.T) {
 			if errMsg != nil {
 				t.Fatalf("web count: %v", errMsg.Error)
 			}
-			if got := headers.Get("X-CPA-Usage-Estimated"); got != "true" {
-				t.Fatalf("web count X-CPA-Usage-Estimated = %q, want true", got)
+			if got := headers.Get("X-CPA-Usage-Estimated"); got != "" {
+				t.Fatalf("web count X-CPA-Usage-Estimated = %q, want none", got)
 			}
 
 			fixture.codex.estimated = false

@@ -98,10 +98,10 @@ func TestHistoryCallDetectionAcrossSources(t *testing.T) {
 	}
 }
 
-// Prompt heads (D4): ACTION keeps the measured wording plus the availability
-// sentence; <tool_call> no longer says "You have NO tools".
+// Prompt heads (D4, D1): both v3 heads keep the availability sentence;
+// <tool_call> does not say "You have NO tools".
 func TestDecisionHeadsAvailability(t *testing.T) {
-	if !strings.Contains(actionHead, "You have NO tools") || !strings.HasSuffix(actionHead, "The actions listed for you are always available in every reply; never say that tools or actions are unavailable — choose the next action.") {
+	if !strings.Contains(actionHead, "You have NO tools of your own") || !strings.Contains(actionHead, "The actions listed for you are always available in every reply; never say that tools or actions are unavailable — choose the next action.") {
 		t.Fatalf("action head %q", actionHead)
 	}
 	if strings.Contains(toolCallHead, "NO tools") ||
@@ -153,7 +153,8 @@ func runOnce(t *testing.T, h *harness, stream bool, source sdktranslator.Format,
 		if err != nil {
 			t.Fatalf("stream: %v", err)
 		}
-		return text
+		// Streamed text arrives in token pieces: the joined text follows.
+		return text + "\n" + joinedDeltas(text)
 	}
 	resp, err := h.execute(t, source, payload)
 	if err != nil {
@@ -171,6 +172,8 @@ func TestToolCallGiveUpEndToEnd(t *testing.T) {
 		"positive_opencode_py_cli_csvq.txt",
 		"positive_opencode_py_logdiag_jobqueue.txt",
 		"positive_opencode_py_edge_duration.txt",
+		"positive_opencode_v117_js_router.txt",
+		"positive_opencode_v117_py_logdiag_jobqueue.txt",
 	}
 	for _, stream := range []bool{false, true} {
 		for _, name := range samples {
