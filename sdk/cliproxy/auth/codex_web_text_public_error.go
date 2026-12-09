@@ -44,9 +44,15 @@ func (m *Manager) webTextErrorStatus() int {
 // webTextPublicError converts the final error of a codex web-text request to
 // the public, source-neutral error. It runs once per request at the outermost
 // exit of Execute/ExecuteStream/ExecuteCount, after every bookkeeping step, so
-// internal decisions keep seeing the original error (spec D15).
+// internal decisions keep seeing the original error (spec D15). An error that
+// classifies itself as a web text error is mapped even when model is not (or
+// no longer, or not yet) a web-text alias, e.g. web_text_config_changed raised
+// while a reload publishes the executor alias set before this table.
 func (m *Manager) webTextPublicError(ctx context.Context, providers []string, model string, err error) error {
-	if m == nil || err == nil || !hasCodexProvider(providers) || !IsCodexWebTextModel(model) || !WebTextPublicMappable(err) {
+	if m == nil || err == nil || !hasCodexProvider(providers) || !WebTextPublicMappable(err) {
+		return err
+	}
+	if !IsCodexWebTextModel(model) && !IsWebTextError(err) {
 		return err
 	}
 	mapped := PublicWebTextError(err, m.webTextErrorStatus())
@@ -54,6 +60,13 @@ func (m *Manager) webTextPublicError(ctx context.Context, providers []string, mo
 		logEntryWithRequestID(ctx).Warnf("web text request failed (model=%s): %v", model, err)
 	}
 	return mapped
+}
+
+// IsWebTextError reports whether err (or an error it wraps) identifies itself
+// as a web text line error by carrying a public web text class.
+func IsWebTextError(err error) bool {
+	var classifier webtextclient.Classifier
+	return err != nil && errors.As(err, &classifier) && classifier != nil
 }
 
 // WebTextPublicMappable reports whether err may be replaced by a public

@@ -72,6 +72,9 @@ type messageState struct {
 	fragment bool
 	// execText accumulates the command of a built-in container.exec call.
 	execText []byte
+	// execLost is true when an operation left the command content unknown;
+	// it is cleared by a full replacement.
+	execLost bool
 }
 
 // containerExecRecipient is the recipient of the built-in shell tool.
@@ -122,6 +125,11 @@ func (d *Decoder) ContainerExecCommands() []string {
 		if m == nil || !strings.EqualFold(m.status, "finished_successfully") {
 			continue
 		}
+		if m.execLost {
+			// Keep the position so a later command is not taken first.
+			out = append(out, "")
+			continue
+		}
 		out = append(out, string(m.execText))
 	}
 	return out
@@ -142,6 +150,7 @@ func (d *Decoder) trackExec(m *messageState) {
 		d.execOrder = append(d.execOrder, key)
 	} else if len(m.execText) == 0 && prev != nil {
 		m.execText = append([]byte(nil), prev.execText...)
+		m.execLost = prev.execLost
 	}
 	d.execs[key] = m
 }
@@ -275,6 +284,10 @@ func (d *Decoder) applyOp(op map[string]any, top bool) []Event {
 	operation, _ := op["o"].(string)
 	value := op["v"]
 
+	if d.cur.isContainerExec() && operation != "patch" && d.applyExecContent(path, operation, value) {
+		return nil
+	}
+
 	switch val := value.(type) {
 	case map[string]any:
 		if msg, ok := val["message"].(map[string]any); ok && (path == "" || operation == "add" || !hasPath) {
@@ -356,6 +369,62 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 	}
 }
 
+// execContentPath is the content object of a message.
+const execContentPath = "/message/content"
+
+// applyExecContent keeps the command of the current container.exec call
+// message equal to its content for operations other than string appends and
+// replacements of the command text (handled by applyString): a removal
+// empties the command, a replacement of the content object or parts list
+// sets it, and any other change of the command text makes it unknown. It
+// reports whether the operation was consumed.
+func (d *Decoder) applyExecContent(path, operation string, value any) bool {
+	textPath := path == codeTextPath || path == visiblePartPath
+	switch {
+	case operation == "remove":
+		switch path {
+		case codeTextPath, visiblePartPath, execContentPath + "/parts", execContentPath:
+			d.cur.execText = d.cur.execText[:0]
+			d.cur.execLost = false
+			return true
+		}
+		return strings.HasPrefix(path, execContentPath+"/")
+	case path == execContentPath:
+		content, ok := value.(map[string]any)
+		if !ok || (operation != "replace" && operation != "add") {
+			return false
+		}
+		code, _ := content["text"].(string)
+		if code == "" {
+			if parts, okParts := content["parts"].([]any); okParts && len(parts) > 0 {
+				code, _ = parts[0].(string)
+			}
+		}
+		d.cur.execText = append(d.cur.execText[:0], code...)
+		d.cur.execLost = false
+		return true
+	case path == execContentPath+"/parts":
+		parts, ok := value.([]any)
+		if !ok || isPatchList(parts) || (operation != "replace" && operation != "add") {
+			return false
+		}
+		var code string
+		if len(parts) > 0 {
+			code, _ = parts[0].(string)
+		}
+		d.cur.execText = append(d.cur.execText[:0], code...)
+		d.cur.execLost = false
+		return true
+	case textPath:
+		if _, isString := value.(string); isString && (operation == "" || operation == "append" || operation == "add" || operation == "replace") {
+			return false
+		}
+		d.cur.execLost = true
+		return true
+	}
+	return false
+}
+
 // applyExecText appends to or replaces the command of the current
 // container.exec call message.
 func (d *Decoder) applyExecText(operation, value string) {
@@ -364,6 +433,7 @@ func (d *Decoder) applyExecText(operation, value string) {
 	}
 	if operation == "replace" {
 		d.cur.execText = append(d.cur.execText[:0], value...)
+		d.cur.execLost = false
 		return
 	}
 	d.cur.execText = append(d.cur.execText, value...)

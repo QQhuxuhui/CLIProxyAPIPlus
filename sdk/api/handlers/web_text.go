@@ -149,18 +149,27 @@ func routedAsWebText(ctx context.Context) bool {
 	return decided && routed
 }
 
-// webTextPublicErrorForContext maps msg when ctx was routed to the web text line.
+// webTextSelfClassified reports whether the error of msg identifies itself as a
+// web text error, so it is mapped even when the request was routed as normal
+// (a reload published the alias after routing, e.g. web_text_config_changed).
+func webTextSelfClassified(msg *interfaces.ErrorMessage) bool {
+	return msg != nil && coreauth.IsWebTextError(msg.Error)
+}
+
+// webTextPublicErrorForContext maps msg when ctx was routed to the web text
+// line or the error is itself a web text error.
 func webTextPublicErrorForContext(ctx context.Context, msg *interfaces.ErrorMessage) *interfaces.ErrorMessage {
-	if !routedAsWebText(ctx) {
+	if !routedAsWebText(ctx) && !webTextSelfClassified(msg) {
 		return msg
 	}
 	return WebTextPublicErrorMessage(msg)
 }
 
 // webTextPublicErrorForGin maps msg when the request of c was routed to the web
-// text line. Stream forwarders use it for terminal errors written in-stream.
+// text line or the error is itself a web text error. Stream forwarders use it
+// for terminal errors written in-stream.
 func webTextPublicErrorForGin(c *gin.Context, msg *interfaces.ErrorMessage) *interfaces.ErrorMessage {
-	if c == nil || !c.GetBool(webTextRouteGinKey) {
+	if (c == nil || !c.GetBool(webTextRouteGinKey)) && !webTextSelfClassified(msg) {
 		return msg
 	}
 	return WebTextPublicErrorMessage(msg)

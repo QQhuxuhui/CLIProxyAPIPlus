@@ -807,10 +807,16 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 		return []Op{{Kind: OpCall, Call: d.call}}, outcome, nil
 	}
 	outcome.ModelUnknown = outcome.ModelSlug == ""
-	if d.unresolved {
-		if p.opts.ActionFinal {
-			return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, d.reason)
+	if p.opts.ActionFinal {
+		// The request already entered the fallback (D13): only a valid
+		// call succeeds; text, a final marker or nothing is a failure.
+		reason := d.reason
+		if reason == "" {
+			reason = "the retry reply did not contain a valid ACTION"
 		}
+		return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, reason)
+	}
+	if d.unresolved {
 		return nil, outcome, &actionUnresolvedError{reason: d.reason}
 	}
 	if d.textMsg >= 0 {
