@@ -1376,16 +1376,12 @@ type toolSegmenter struct {
 	jsonStart int
 	jsonEnd   int
 	// skipMarker is set while the rest of a marker longer than
-	// maxPendingMarker is discarded up to its end character; skipped counts
-	// the discarded bytes (bounded by maxSkippedMarker).
+	// maxPendingMarker is discarded up to its end character. Discarding has
+	// no byte cap: scanning resumes only after the end character or at the
+	// end of the stream. Discarded bytes are not stored, so memory stays
+	// bounded.
 	skipMarker bool
-	skipped    int
 }
-
-// maxSkippedMarker bounds how much of an oversized marker is discarded while
-// waiting for its end character. Past it the marker content is dropped and
-// scanning resumes after it; the content itself is never scanned for calls.
-const maxSkippedMarker = 64 << 10
 
 // Push feeds text and returns the complete segments.
 func (t *toolSegmenter) Push(s string) []segment { return t.run(s, false) }
@@ -1424,7 +1420,7 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 			if t.skipMarker {
 				if end := strings.Index(t.pending, markerEnd); end >= 0 {
 					t.pending = t.pending[end+len(markerEnd):]
-					t.skipMarker, t.skipped, t.pos = false, 0, 0
+					t.skipMarker, t.pos = false, 0
 					continue
 				}
 				// Keep a possible split end character.
@@ -1435,16 +1431,10 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 						break
 					}
 				}
-				t.skipped += len(t.pending) - keep
 				t.pending = t.pending[len(t.pending)-keep:]
 				t.pos = 0
 				if final {
-					t.pending, t.skipMarker, t.skipped = "", false, 0
-					return out
-				}
-				if t.skipped > maxSkippedMarker {
-					t.skipMarker, t.skipped = false, 0
-					continue
+					t.pending, t.skipMarker = "", false
 				}
 				return out
 			}
@@ -1479,7 +1469,7 @@ func (t *toolSegmenter) run(s string, final bool) []segment {
 							addText(buf[:i])
 							t.pending = buf[i+len(markerStart):]
 							t.pos = 0
-							t.skipMarker, t.skipped = true, 0
+							t.skipMarker = true
 							overflow = true
 							break
 						}

@@ -202,6 +202,10 @@ type Processor struct {
 	// reasoned is set when reasoning arrived after the last message text: the
 	// next message opens a new output item without the "\n\n" separator.
 	reasoned bool
+	// textOpen is set while the open output message item holds text that
+	// entered the stop stage since the last item boundary (a call or a
+	// reasoning item). The inter-message separator is only inserted then.
+	textOpen bool
 }
 
 type messageRef struct {
@@ -273,7 +277,9 @@ func (p *Processor) pendingVisible() bool {
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		c := uiCleaner{codeFence: fenceMarker(raw)}
+		// The attempt's search references render a resolvable navigation
+		// list as visible links, as the delivered text would show it.
+		c := uiCleaner{codeFence: fenceMarker(raw), refs: p.refs}
 		if strings.TrimSpace(c.Push(raw)+c.Flush()) != "" {
 			return true
 		}
@@ -316,7 +322,7 @@ func (p *Processor) Handle(ev Event) ([]Op, bool) {
 		text := ev.Text
 		if !p.curStarted {
 			p.curStarted = true
-			if p.anyText && !p.reasoned {
+			if p.anyText && !p.reasoned && p.separatorNeeded() {
 				text = "\n\n" + text
 			}
 			p.anyText, p.reasoned = true, false
@@ -399,7 +405,7 @@ func (p *Processor) replaceCurrent(text string) {
 		reasoned := p.emitTimelineBefore(&next, i)
 		p.curID, p.curSlug, p.curPhase = p.texts[i].id, p.texts[i].slug, p.texts[i].phase
 		replay := p.texts[i].text.String()
-		if i > 0 && !reasoned {
+		if i > 0 && !reasoned && p.separatorNeeded() {
 			replay = "\n\n" + replay
 		}
 		p.feed(replay)
@@ -420,6 +426,7 @@ func (p *Processor) resetPipeline() {
 	p.resetBudget()
 	p.budgetPrior = 0
 	p.visible, p.invalid = false, false
+	p.textOpen = false
 	p.calls = 0
 	p.visSlug, p.visSlugSet, p.callSlug = "", false, ""
 	p.visMsg, p.callMsg = "", ""
@@ -451,7 +458,7 @@ func (p *Processor) replayFinalTexts() {
 		}
 		reasoned := p.emitTimelineBefore(&p.timelineNext, p.orderIndex(p.texts[i].id))
 		p.curID, p.curSlug, p.curPhase = p.texts[i].id, p.texts[i].slug, p.texts[i].phase
-		if !first && !reasoned {
+		if !first && !reasoned && p.separatorNeeded() {
 			text = "\n\n" + text
 		}
 		first = false
@@ -724,7 +731,16 @@ func (p *Processor) handleSegment(seg segment) {
 		p.committed = true
 		p.flushTail()
 		p.queue = append(p.queue, Op{Kind: OpCall, Call: call})
+		p.textOpen = false
 	}
+}
+
+// separatorNeeded reports whether the previous upstream message left text in
+// the still open output message item (R2-2): delivered or still held by the
+// tool segmenter (outside a call) or the UI cleaner. After a message that
+// produced only calls, or after an item boundary, no separator is inserted.
+func (p *Processor) separatorNeeded() bool {
+	return p.textOpen || (p.seg.state == stText && !p.seg.skipMarker && p.seg.pending != "") || p.ui.pending != ""
 }
 
 func (p *Processor) flushUI() {
@@ -743,6 +759,7 @@ func (p *Processor) emitText(s string) {
 	if s == "" || p.proxyEnd != EndNone {
 		return
 	}
+	p.textOpen = true
 	if p.maxStop == 0 {
 		p.budget(s)
 		return

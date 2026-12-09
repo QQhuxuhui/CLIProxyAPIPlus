@@ -99,6 +99,7 @@ func (p *Processor) emitReasoning(op Op) {
 	}
 	p.flushTail()
 	p.queue = append(p.queue, op)
+	p.textOpen = false
 }
 
 // emitTimelineBefore emits the reasoning entries from *next on whose position

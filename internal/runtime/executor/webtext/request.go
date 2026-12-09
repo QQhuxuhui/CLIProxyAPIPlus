@@ -563,19 +563,54 @@ func requestFragments(root gjson.Result, gatewayStatus int) ([]fragment, error) 
 	return frags, nil
 }
 
-// ClientPublicTexts returns the public texts (R2-7) of the client's own
-// request translated to the Responses form before thinking and admin payload
-// rules, so neither changes the reported input tokens.
-func ClientPublicTexts(body []byte, gatewayStatus int) ([]string, error) {
+// ClientTexts returns the public texts (R2-7) and the real user texts (R3-3,
+// R2-8) of the client's own request. body is that request translated to the
+// Responses form before thinking, admin payload rules and request
+// interceptors, so none of them changes the reported input tokens or the
+// user's last words. The tool declarations are counted as the client
+// submitted them in source (the original body in the source protocol), not
+// as the translator rewrote them.
+func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus int) (public, user []string, err error) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return nil, NewUnsupportedHistory(gatewayStatus, "request body is not valid JSON")
+		return nil, nil, NewUnsupportedHistory(gatewayStatus, "request body is not valid JSON")
 	}
 	root := gjson.ParseBytes(body)
 	frags, errFrags := requestFragments(root, gatewayStatus)
 	if errFrags != nil {
-		return nil, errFrags
+		return nil, nil, errFrags
 	}
-	return publicTexts(frags, clientToolDeclarations(root)), nil
+	tools := clientToolDeclarations(root)
+	if len(source) > 0 && gjson.ValidBytes(source) {
+		tools = sourceToolDeclarations(sourceFormat, gjson.ParseBytes(source))
+	}
+	return publicTexts(frags, tools), userTexts(frags), nil
+}
+
+// sourceToolDeclarations returns the raw tool declarations of a client body
+// in its own protocol: Claude tools, Chat tools and functions, Gemini
+// functionDeclarations, Responses tools and additional_tools items.
+func sourceToolDeclarations(sourceFormat string, root gjson.Result) []string {
+	var out []string
+	addRaw := func(v gjson.Result) {
+		if v.IsArray() && len(v.Array()) > 0 {
+			out = append(out, v.Raw)
+		}
+	}
+	switch sourceFormat {
+	case formatClaude:
+		addRaw(root.Get("tools"))
+	case formatOpenAI:
+		addRaw(root.Get("tools"))
+		addRaw(root.Get("functions"))
+	case formatGemini:
+		for _, tool := range root.Get("tools").Array() {
+			addRaw(tool.Get("functionDeclarations"))
+			addRaw(tool.Get("function_declarations"))
+		}
+	default:
+		out = clientToolDeclarations(root)
+	}
+	return out
 }
 
 // clientToolDeclarations returns the raw tool declarations of a Responses-form
@@ -652,8 +687,44 @@ func userTexts(frags []fragment) []string {
 // words.
 var clientContextBlockRe = regexp.MustCompile(`(?is)<(?:environment_context|user_instructions|user_shell_command|turn_aborted|instructions|system-reminder|system_reminder|ide_context|skill)(?:\s[^>]*)?>.*?</(?:environment_context|user_instructions|user_shell_command|turn_aborted|instructions|system-reminder|system_reminder|ide_context|skill)>`)
 
-// singleTagRe matches a text wrapped as a whole in one XML-like tag.
-var singleTagRe = regexp.MustCompile(`(?s)^<([A-Za-z][\w.:-]*)(?:\s[^>]*)?>(.*)</([A-Za-z][\w.:-]*)>$`)
+// maxUnwrapTags bounds how many wrapping tags realUserText removes.
+const maxUnwrapTags = 8
+
+// unwrapSingleTag returns the inner text of s when s is wrapped as a whole in
+// one XML-like tag (<name attrs>inner</name>). Only the open tag and the
+// suffix are inspected, so the cost does not depend on the inner length.
+func unwrapSingleTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '<' || !isASCIILetter(s[1]) {
+		return "", false
+	}
+	i := 2
+	for i < len(s) && (isASCIILetter(s[i]) || (s[i] >= '0' && s[i] <= '9') || strings.IndexByte("_.:-", s[i]) >= 0) {
+		i++
+	}
+	name := s[1:i]
+	if i >= len(s) {
+		return "", false
+	}
+	switch s[i] {
+	case '>':
+	case ' ', '\t', '\n', '\r', '\f':
+		end := strings.IndexByte(s[i:], '>')
+		if end < 0 {
+			return "", false
+		}
+		i += end
+	default:
+		return "", false
+	}
+	openEnd := i + 1
+	closing := "</" + name + ">"
+	if !strings.HasSuffix(s, closing) || len(s)-len(closing) < openEnd {
+		return "", false
+	}
+	return s[openEnd : len(s)-len(closing)], true
+}
+
+func isASCIILetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 
 // realUserText returns the user's own text of a user message: "" for an
 // injected context block, the inner text of a message wrapped in one tag, the
@@ -673,17 +744,18 @@ func realUserText(text string) string {
 	if stripped != trimmed {
 		text = stripped
 	}
-	for {
-		m := singleTagRe.FindStringSubmatch(stripped)
-		if m == nil || m[1] != m[3] {
+	for range maxUnwrapTags {
+		inner, ok := unwrapSingleTag(stripped)
+		if !ok {
 			return text
 		}
-		stripped = strings.TrimSpace(m[2])
+		stripped = strings.TrimSpace(inner)
 		if stripped == "" {
 			return ""
 		}
 		text = stripped
 	}
+	return text
 }
 
 // setMessages assigns ids and create times to texts and records the history

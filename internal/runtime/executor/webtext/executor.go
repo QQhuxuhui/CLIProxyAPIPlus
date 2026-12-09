@@ -204,18 +204,21 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if errBuild != nil {
 		return nil, errBuild
 	}
-	web.Language = RequestLanguage(web.UserTexts, opts.Headers.Get("Accept-Language"))
-	// The public input count comes from the client's request before admin
-	// payload rules (R2-7); body may carry an admin instructions override.
-	// The client's own body snapshot is used when present: a request
-	// interceptor that rewrote the payload also replaced OriginalRequest.
-	publicSource := originalTranslated
+	// The public input count (R2-7) and the user's real texts (R3-3, R2-8)
+	// come from the client's request before admin payload rules; body may
+	// carry an admin instructions override or an interceptor's extra
+	// message. The client's own body snapshot is used when present: a
+	// request interceptor that rewrote the payload also replaced
+	// OriginalRequest.
+	clientSource, clientTranslated := originalPayload, originalTranslated
 	if len(opts.ClientRequestBody) > 0 {
-		publicSource = sdktranslator.TranslateRequest(from, to, alias, opts.ClientRequestBody, opts.Stream)
+		clientSource = opts.ClientRequestBody
+		clientTranslated = sdktranslator.TranslateRequest(from, to, alias, opts.ClientRequestBody, opts.Stream)
 	}
-	if public, errPublic := ClientPublicTexts(publicSource, status); errPublic == nil {
-		web.PublicTexts = public
+	if public, user, errClient := ClientTexts(clientTranslated, from.String(), clientSource, status); errClient == nil {
+		web.PublicTexts, web.UserTexts = public, user
 	}
+	web.Language = RequestLanguage(web.UserTexts, opts.Headers.Get("Accept-Language"))
 	inputTokens, _, errMeasure := Measure(web.PublicTexts)
 	if errMeasure != nil {
 		return nil, errMeasure
