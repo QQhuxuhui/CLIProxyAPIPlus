@@ -137,7 +137,7 @@ func readRequestErrorLogs(t *testing.T, dir string) [][]byte {
 // race: the request-log middleware classifies the request while no web-text alias is
 // published (so its body is captured or spooled for error logs), and a reload
 // publishes the alias before routing. The request must not run on the web line: it
-// fails locally with web_text_config_changed, and no body reaches disk afterwards nor
+// fails locally with the public model_unavailable error, and no body reaches disk afterwards nor
 // the error log (G33).
 func TestWebTextAliasPublishedAfterLoggingDecisionRejectsRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -262,9 +262,11 @@ func TestWebTextAliasPublishedAfterLoggingDecisionRejectsRequest(t *testing.T) {
 			if response.Code != gatewayStatus {
 				t.Fatalf("status = %d, want %d (body %s)", response.Code, gatewayStatus, response.Body.String())
 			}
-			if !strings.Contains(response.Body.String(), "web_text_config_changed") {
-				t.Fatalf("response body lacks web_text_config_changed: %s", response.Body.String())
+			// The config race leaves as the public model_unavailable error (spec §4.8).
+			if !strings.Contains(response.Body.String(), `"code":"model_unavailable"`) {
+				t.Fatalf("response body lacks model_unavailable: %s", response.Body.String())
 			}
+			assertNoWebTextSourceWords(t, response.Body.String())
 			if partsAfterSwitch != 0 {
 				t.Fatalf("temp part dirs after routing to the web line = %d, want 0", partsAfterSwitch)
 			}

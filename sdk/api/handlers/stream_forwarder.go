@@ -68,6 +68,13 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 	if writeChunk == nil {
 		writeChunk = func([]byte) {}
 	}
+	if writeTerminal := opts.WriteTerminalError; writeTerminal != nil {
+		// Terminal errors of a web-text request are written in their public
+		// form, whatever produced them (spec §4.8).
+		opts.WriteTerminalError = func(errMsg *interfaces.ErrorMessage) {
+			writeTerminal(webTextPublicErrorForGin(c, errMsg))
+		}
+	}
 
 	writeKeepAlive := opts.WriteKeepAlive
 	if writeKeepAlive == nil {

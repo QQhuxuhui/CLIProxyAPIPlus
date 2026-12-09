@@ -44,7 +44,7 @@ func (h *webTextBarrierInterceptorHost) InterceptRequestBeforeAuth(_ context.Con
 // reload that turns a normal model into a web-text alias after the handler
 // routed the request as normal (body capture active at entry) while the request
 // is paused in the before-auth interceptor. The Codex auto executor must not run
-// it on the web line: it fails with web_text_config_changed, no upstream is
+// it on the web line: it fails with the public model_unavailable error, no upstream is
 // contacted and the error log holds no body (G33).
 func TestWebTextAliasPublishedDuringBeforeAuthInterceptorRejectsDispatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -79,6 +79,7 @@ func TestWebTextAliasPublishedDuringBeforeAuthInterceptorRejectsDispatch(t *test
 			cfg := &internalconfig.Config{SDKConfig: internalconfig.SDKConfig{DisableImageGeneration: internalconfig.DisableImageGenerationAll}}
 			cfg.WebText = internalconfig.WebTextConfig{Enabled: true, ErrorStatus: gatewayStatus, Models: []internalconfig.WebTextModel{{Alias: alias, Candidates: []internalconfig.WebTextCandidate{{Model: "gpt-6-t-mini"}}}}}
 			manager := coreauth.NewManager(nil, nil, nil)
+			manager.SetConfig(cfg)
 			manager.RegisterExecutor(runtimeexecutor.NewCodexAutoExecutor(cfg))
 			auth := &coreauth.Auth{
 				ID:         "web-text-dispatch-race-" + tc.name,
@@ -158,9 +159,11 @@ func TestWebTextAliasPublishedDuringBeforeAuthInterceptorRejectsDispatch(t *test
 			if response.Code != gatewayStatus {
 				t.Fatalf("status = %d, want %d (body %s)", response.Code, gatewayStatus, response.Body.String())
 			}
-			if !strings.Contains(response.Body.String(), "web_text_config_changed") {
-				t.Fatalf("response body lacks web_text_config_changed: %s", response.Body.String())
+			// The config race leaves as the public model_unavailable error (spec §4.8).
+			if !strings.Contains(response.Body.String(), `"code":"model_unavailable"`) {
+				t.Fatalf("response body lacks model_unavailable: %s", response.Body.String())
 			}
+			assertNoWebTextSourceWords(t, response.Body.String())
 			if parts := countRequestLogTempParts(t, logsDir); parts != 0 {
 				t.Fatalf("temp part dirs after the request = %d, want 0", parts)
 			}

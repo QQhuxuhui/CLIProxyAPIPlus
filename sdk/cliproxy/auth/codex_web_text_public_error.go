@@ -1,0 +1,132 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+)
+
+// webTextSendBudgetMax is the per-logical-request budget of upstream
+// conversation sends of a codex web-text request (spec D14).
+const webTextSendBudgetMax = 2
+
+// withWebTextSendBudget attaches the send budget of one logical request when
+// it is routed to a codex web-text alias. It is created outside the account
+// retry loop so every per-account attempt shares it.
+func withWebTextSendBudget(ctx context.Context, providers []string, model string) context.Context {
+	if !hasCodexProvider(providers) || !IsCodexWebTextModel(model) {
+		return ctx
+	}
+	return cliproxyexecutor.WithWebTextSendBudget(ctx, webTextSendBudgetMax)
+}
+
+// webTextRateLimitedError classifies a conductor-level capacity error (pool
+// capacity, all accounts busy, all accounts capped) as rate limited.
+type webTextRateLimitedError struct{ cause error }
+
+func (e webTextRateLimitedError) Error() string             { return e.cause.Error() }
+func (e webTextRateLimitedError) Unwrap() error             { return e.cause }
+func (e webTextRateLimitedError) WebTextClientCode() string { return webtextclient.CodeRateLimited }
+
+// webTextErrorStatus returns the configured web-text error status.
+func (m *Manager) webTextErrorStatus() int {
+	if cfg := m.runtimeConfigSnapshot(); cfg != nil && cfg.WebText.ErrorStatus >= 400 && cfg.WebText.ErrorStatus <= 599 {
+		return cfg.WebText.ErrorStatus
+	}
+	return webtextclient.DefaultStatus
+}
+
+// webTextPublicError converts the final error of a codex web-text request to
+// the public, source-neutral error. It runs once per request at the outermost
+// exit of Execute/ExecuteStream/ExecuteCount, after every bookkeeping step, so
+// internal decisions keep seeing the original error (spec D15).
+func (m *Manager) webTextPublicError(ctx context.Context, providers []string, model string, err error) error {
+	if m == nil || err == nil || !hasCodexProvider(providers) || !IsCodexWebTextModel(model) || !WebTextPublicMappable(err) {
+		return err
+	}
+	mapped := PublicWebTextError(err, m.webTextErrorStatus())
+	if mapped != err {
+		logEntryWithRequestID(ctx).Warnf("web text request failed (model=%s): %v", model, err)
+	}
+	return mapped
+}
+
+// WebTextPublicMappable reports whether err may be replaced by a public
+// web-text error. Cancellation and plugin-terminated requests keep their form.
+func WebTextPublicMappable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var terminated *cliproxyexecutor.RequestTerminatedError
+	return !errors.As(err, &terminated) || terminated == nil
+}
+
+// PublicWebTextError maps err to the public web-text error with the given
+// status (the configured web-text error status). Conductor capacity errors map
+// to rate_limited with their Retry-After; other errors use their own class.
+// Mapping is idempotent.
+func PublicWebTextError(err error, status int) *webtextclient.Error {
+	if err == nil {
+		return nil
+	}
+	var mapped *webtextclient.Error
+	if errors.As(err, &mapped) && mapped != nil {
+		return mapped
+	}
+	classified := err
+	if webTextRateLimited(err) {
+		classified = webTextRateLimitedError{cause: err}
+	}
+	return webtextclient.Map(classified, status, webTextRetryAfter(err))
+}
+
+func webTextRateLimited(err error) bool {
+	if isPoolCapacityError(err) || isAccountBusyError(err) {
+		return true
+	}
+	var cooldown *modelCooldownError
+	if errors.As(err, &cooldown) && cooldown != nil {
+		return true
+	}
+	var homeBusy *HomeConcurrencyBusyError
+	if errors.As(err, &homeBusy) && homeBusy != nil {
+		return true
+	}
+	var signal WebTextCapSignal
+	if errors.As(err, &signal) && signal != nil {
+		return true
+	}
+	var final *codexRetryFinalError
+	return errors.As(err, &final) && final != nil && final.status == 429
+}
+
+// webTextRetryAfter returns the earliest known recovery delay carried by err.
+func webTextRetryAfter(err error) *time.Duration {
+	var timed interface{ RetryAfter() *time.Duration }
+	if errors.As(err, &timed) && timed != nil {
+		if d := timed.RetryAfter(); d != nil && *d > 0 {
+			value := *d
+			return &value
+		}
+	}
+	if value := strings.TrimSpace(SafeResponseHeaders(err).Get("Retry-After")); value != "" {
+		if seconds, errParse := strconv.Atoi(value); errParse == nil && seconds > 0 {
+			d := time.Duration(seconds) * time.Second
+			return &d
+		}
+	}
+	var signal WebTextCapSignal
+	if errors.As(err, &signal) && signal != nil {
+		if reset := signal.WebTextCapResetAt(); !reset.IsZero() {
+			if d := time.Until(reset); d > 0 {
+				return &d
+			}
+		}
+	}
+	return nil
+}

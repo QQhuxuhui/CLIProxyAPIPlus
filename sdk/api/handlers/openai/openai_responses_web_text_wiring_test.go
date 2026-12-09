@@ -178,8 +178,17 @@ func TestResponsesWebsocketRejectsWebTextAliasBeforeWarmup(t *testing.T) {
 	if got := gjson.GetBytes(frame, "status").Int(); got != 503 {
 		t.Fatalf("frame status = %d, want 503; frame=%s", got, frame)
 	}
-	if got := gjson.GetBytes(frame, "error.code").String(); got != "unsupported_transport" {
-		t.Fatalf("frame error.code = %q, want unsupported_transport; frame=%s", got, frame)
+	if got := gjson.GetBytes(frame, "error.code").String(); got != "unsupported_request" {
+		t.Fatalf("frame error.code = %q, want unsupported_request; frame=%s", got, frame)
+	}
+	if got := gjson.GetBytes(frame, "error.message").String(); got != "this request is not supported by the selected model" {
+		t.Fatalf("frame error.message = %q; frame=%s", got, frame)
+	}
+	lower := strings.ToLower(string(frame))
+	for _, word := range []string{"web", "网页", "chatgpt", "conversation", "browser"} {
+		if strings.Contains(lower, word) {
+			t.Fatalf("websocket error frame contains %q: %s", word, frame)
+		}
 	}
 
 	// No success events follow and the connection stays open for the next turn.

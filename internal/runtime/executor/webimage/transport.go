@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
 
 // maxUpstreamErrorBodyBytes caps how much of a non-2xx prepare/conversation body
@@ -26,7 +28,33 @@ type ConversationRequest struct {
 	Messages         []map[string]any // full web message objects (id, author, content, create_time, metadata)
 	Extra            map[string]any   // merged into both prepare and conversation bodies (e.g. thinking_effort)
 	PromptForPrepare string
+	// CountSend draws the final conversation POST from the logical request's
+	// web text send budget (cliproxyexecutor.TakeWebTextSend). The web text
+	// executor sets it for ACTION-protocol requests only; when the budget is
+	// exhausted nothing is sent and OpenConversation returns
+	// ErrSendBudgetExhausted.
+	CountSend bool
 }
+
+// SendBudgetError reports that the logical request may not send another
+// conversation. Bootstrap and prepare already ran; the conversation POST was
+// not sent.
+type SendBudgetError struct{}
+
+func (e *SendBudgetError) Error() string { return "conversation send budget exhausted" }
+
+// StatusCode returns 503 (the web text executor maps the error before it
+// reaches a client).
+func (e *SendBudgetError) StatusCode() int { return http.StatusServiceUnavailable }
+
+// WebTextClientCode classifies the error as unavailable.
+func (e *SendBudgetError) WebTextClientCode() string { return webtextclient.CodeModelUnavailable }
+
+// ErrSendBudgetExhausted is returned when CountSend is set and the send
+// budget of the logical request is exhausted.
+var ErrSendBudgetExhausted error = &SendBudgetError{}
+
+var _ webtextclient.Classifier = (*SendBudgetError)(nil)
 
 // UpstreamError wraps a non-2xx prepare/conversation response with the
 // upstream business code while keeping the classified StatusError reachable.
@@ -149,6 +177,11 @@ func (e *Executor) OpenConversation(ctx context.Context, creds Credentials, req 
 		for _, value := range values {
 			request.Header.Add(name, value)
 		}
+	}
+	// The send budget is drawn right before the POST is handed to the HTTP
+	// client, so prepare or bootstrap failures never consume it.
+	if req.CountSend && !cliproxyexecutor.TakeWebTextSend(ctx) {
+		return nil, ErrSendBudgetExhausted
 	}
 	response, errDo := session.Client.Do(request)
 	if errDo != nil {

@@ -75,7 +75,39 @@ type webTextConfigRequest struct {
 	DiscoveryInterval        string                 `json:"discovery-interval"`
 	MaxConcurrencyPerAccount int                    `json:"max-concurrency-per-account"`
 	MessagesPerHour          optionalInt            `json:"messages-per-hour"`
-	Models                   *[]config.WebTextModel `json:"models"`
+	Models                   *[]webTextModelRequest `json:"models"`
+}
+
+// webTextModelRequest is one models[] entry of the PUT body. It decodes as a
+// config.WebTextModel (unknown fields rejected) and records whether the
+// entry carried tool-protocol: an older client omits it, and the alias then
+// keeps the value on disk.
+type webTextModelRequest struct {
+	config.WebTextModel
+	hasToolProtocol bool
+}
+
+func (m *webTextModelRequest) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var model config.WebTextModel
+	if errDecode := dec.Decode(&model); errDecode != nil {
+		return errDecode
+	}
+	var fields map[string]json.RawMessage
+	if errDecode := json.Unmarshal(data, &fields); errDecode != nil {
+		return errDecode
+	}
+	m.WebTextModel = model
+	m.hasToolProtocol = false
+	for key := range fields {
+		// encoding/json matches field names case-insensitively.
+		if strings.EqualFold(key, "tool-protocol") {
+			m.hasToolProtocol = true
+			break
+		}
+	}
+	return nil
 }
 
 // optionalInt distinguishes an omitted JSON field (set=false), an explicit
@@ -101,10 +133,12 @@ func (o *optionalInt) UnmarshalJSON(data []byte) error {
 
 // webTextConfigSubmission is a decoded PUT body. keepMessagesPerHour is set
 // when the client omitted messages-per-hour (an older client): the value on
-// disk is kept instead of being reset to the default.
+// disk is kept instead of being reset to the default. keepToolProtocol[i] is
+// set when models[i] omitted tool-protocol: that alias keeps its value on disk.
 type webTextConfigSubmission struct {
 	config.WebTextConfig
 	keepMessagesPerHour bool
+	keepToolProtocol    []bool
 }
 
 func webTextBadRequest(c *gin.Context, message string, problems []string) {
@@ -131,6 +165,12 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 	if req.Models == nil {
 		return webTextConfigSubmission{}, errors.New("models is required (use [] to clear)")
 	}
+	models := make([]config.WebTextModel, 0, len(*req.Models))
+	keepToolProtocol := make([]bool, 0, len(*req.Models))
+	for _, model := range *req.Models {
+		models = append(models, model.WebTextModel)
+		keepToolProtocol = append(keepToolProtocol, !model.hasToolProtocol)
+	}
 	return webTextConfigSubmission{
 		WebTextConfig: config.WebTextConfig{
 			Enabled:                  *req.Enabled,
@@ -138,10 +178,30 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 			DiscoveryInterval:        req.DiscoveryInterval,
 			MaxConcurrencyPerAccount: req.MaxConcurrencyPerAccount,
 			MessagesPerHour:          req.MessagesPerHour.value,
-			Models:                   *req.Models,
+			Models:                   models,
 		},
 		keepMessagesPerHour: !req.MessagesPerHour.set,
+		keepToolProtocol:    keepToolProtocol,
 	}, nil
+}
+
+// keepDiskToolProtocols copies the on-disk tool-protocol of the same alias
+// (case-insensitive) into every model whose PUT entry omitted the field.
+// models must be the normalized submission; Normalize reported no warnings,
+// so it is index-aligned with keep.
+func keepDiskToolProtocols(models []config.WebTextModel, keep []bool, current []config.WebTextModel) {
+	for i := range models {
+		if i >= len(keep) || !keep[i] {
+			continue
+		}
+		models[i].ToolProtocol = ""
+		for _, disk := range current {
+			if strings.EqualFold(disk.Alias, models[i].Alias) {
+				models[i].ToolProtocol = disk.ToolProtocol
+				break
+			}
+		}
+	}
 }
 
 // parseIfMatch returns the etag of an If-Match header (quotes and weak prefix
@@ -195,6 +255,7 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	if submitted.keepMessagesPerHour {
 		normalized.MessagesPerHour = current.MessagesPerHour
 	}
+	keepDiskToolProtocols(normalized.Models, submitted.keepToolProtocol, current.Models)
 	candidate, errReplace := config.ReplaceWebTextSubtree(data, normalized)
 	if errReplace != nil {
 		webTextBadRequest(c, "config file is invalid", []string{errReplace.Error()})

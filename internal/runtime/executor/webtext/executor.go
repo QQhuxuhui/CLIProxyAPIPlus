@@ -151,6 +151,7 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 		Body:          body,
 		Parallel:      ParallelToolCalls(body),
 		GatewayStatus: status,
+		ToolProtocol:  aliasToolProtocol(alias),
 	})
 	if errBuild != nil {
 		return nil, errBuild
@@ -183,14 +184,15 @@ func (a *attempt) closeBody() {
 }
 
 // open selects the candidate, checks the limits and opens the upstream
-// conversation. The concurrency slot (release) must already be held; on error
-// open has finished the selection and the caller only releases the slot.
-func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepared) (*attempt, error) {
+// conversation for web (the prepared request or its ACTION retry). The
+// concurrency slot (release) must already be held; on error open has finished
+// the selection and the caller only releases the slot.
+func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepared, web *Request) (*attempt, error) {
 	sel, errResolve := resolve(p.alias)
 	if errResolve != nil {
 		return nil, errResolve
 	}
-	inputTokens, errLimits := CheckLimits(p.web.Texts(), sel.candidate, e.gatewayStatus())
+	inputTokens, errLimits := CheckLimits(web.Texts(), sel.candidate, e.gatewayStatus())
 	if errLimits != nil {
 		sel.finish(resultNotSent, "")
 		return nil, errLimits
@@ -214,11 +216,14 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 		}
 		return nil, &AccountBusyError{AuthID: authID(auth)}
 	}
+	// Only ACTION requests draw from the logical request's send budget
+	// (D14): they are the ones that may send a second conversation.
 	resp, errOpen := e.img.OpenConversation(ctx, CredentialsFor(e.cfg, auth), webimage.ConversationRequest{
 		Model:            sel.candidate.Model,
-		Messages:         p.web.WebMessages(),
-		Extra:            ThinkingEffortExtra(p.web.ReasoningEffort, sel.candidate),
-		PromptForPrepare: p.web.PromptForPrepare,
+		Messages:         web.WebMessages(),
+		Extra:            ThinkingEffortExtra(web.ReasoningEffort, sel.candidate),
+		PromptForPrepare: web.PromptForPrepare,
+		CountSend:        web.Protocol == ProtocolAction,
 	})
 	if errOpen != nil {
 		ticket.Release()
@@ -235,6 +240,17 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 // candidate_unavailable (local terminal), anything else as is (retryable
 // through the conductor: 429/401/403/Cloudflare/5xx).
 func (e *Executor) mapOpenError(ctx context.Context, sel *selection, accountKey string, err error) error {
+	var budget *webimage.SendBudgetError
+	if errors.As(err, &budget) {
+		// Nothing was sent: the logical request ends here without another
+		// account (local terminal).
+		if errCtx := ctx.Err(); errCtx != nil {
+			sel.finish(resultCancelled, "")
+			return errCtx
+		}
+		sel.finish(resultNotSent, "")
+		return NewSendBudgetExhausted(e.gatewayStatus())
+	}
 	var capped *webimage.UpstreamError
 	if errors.As(err, &capped) && capped != nil && capped.HourlyCap {
 		resetAt, applied := applyHourlyCap(accountKey, nowFunc())
@@ -341,6 +357,76 @@ func feed(dec *Decoder, proc *Processor, line string) ([]Op, bool) {
 	return ops, false
 }
 
+// readReply reads the whole upstream reply of at into proc and returns the
+// released operations and the read error (nil for EOF).
+func readReply(at *attempt, dec *Decoder, proc *Processor) ([]Op, error) {
+	reader := bufio.NewReader(at.resp.Body)
+	var ops []Op
+	for {
+		line, errRead := readLine(reader)
+		if line != "" {
+			released, stop := feed(dec, proc, line)
+			ops = append(ops, released...)
+			if stop {
+				return ops, nil
+			}
+		}
+		if errRead != nil {
+			if !errors.Is(errRead, io.EOF) {
+				return ops, errRead
+			}
+			return ops, nil
+		}
+	}
+}
+
+// resolveAction runs the ACTION fallback (§4.5) for a complete first reply
+// without a valid action, before anything reached the client:
+//  1. a lossless rewrite of the first finished built-in container.exec
+//     command into exec_command;
+//  2. otherwise one internal retry on the same account (quota reserved
+//     again, send budget drawn by the transport) with the reminder after the
+//     last user message; its reply is judged without another fallback.
+//
+// It returns the attempt whose selection the caller still has to finish, or
+// nil when the request already ended with the returned error.
+func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p *prepared, at *attempt, dec *Decoder, outcome *Outcome, errFinish error) (*attempt, []Op, *Outcome, error) {
+	if call := rewriteContainerExec(p.web.Tools, dec.ContainerExecCommands(), nil); call != nil {
+		counters.actionRewriteExec.Add(1)
+		outcome.ToolCalls = 1
+		return at, []Op{{Kind: OpCall, Call: call}}, outcome, nil
+	}
+	log.Debugf("web text: alias %s ACTION reply needs a retry: %v", p.alias, errFinish)
+	// The first reply was a complete model answer.
+	finishOutcome(at.sel, outcome, nil)
+	at.closeBody()
+	counters.actionRetry.Add(1)
+	retry := p.web.RetryRequest()
+	next, errOpen := e.open(ctx, auth, p, retry)
+	if errOpen != nil {
+		var busy *AccountBusyError
+		if errors.As(errOpen, &busy) {
+			// The quota reservation failed: the retry cannot run, so the
+			// reply stays without a valid action.
+			return nil, nil, nil, NewToolProtocolError(e.gatewayStatus(), "no valid ACTION and the retry could not be sent")
+		}
+		return nil, nil, nil, errOpen
+	}
+	retryDec := NewDecoder()
+	retryProc := NewProcessor(ProcessorOptions{Request: retry, GatewayStatus: e.gatewayStatus(), CandidateModel: next.sel.candidate.Model, Buffered: true, ActionFinal: true})
+	ops, readErr := readReply(next, retryDec, retryProc)
+	next.closeBody()
+	if errCtx := ctx.Err(); errCtx != nil {
+		next.sel.finish(resultCancelled, "")
+		return nil, nil, nil, errCtx
+	}
+	more, retryOutcome, errRetry := retryProc.Finish(readErr)
+	if errRetry == nil {
+		counters.actionRetryOK.Add(1)
+	}
+	return next, append(ops, more...), retryOutcome, errRetry
+}
+
 // Execute runs a non-streaming web text request.
 func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	counters.requests.Add(1)
@@ -357,39 +443,28 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 	reporter := newReporter(ctx, e, p.alias, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
-	at, err := e.open(ctx, auth, p)
+	at, err := e.open(ctx, auth, p, p.web)
 	if err != nil {
 		return resp, err
 	}
-	defer at.closeBody()
+	defer func() { at.closeBody() }()
 
 	dec := NewDecoder()
 	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true})
-	reader := bufio.NewReader(at.resp.Body)
-	var ops []Op
-	var readErr error
-	for {
-		line, errRead := readLine(reader)
-		if line != "" {
-			released, stop := feed(dec, proc, line)
-			ops = append(ops, released...)
-			if stop {
-				break
-			}
-		}
-		if errRead != nil {
-			if !errors.Is(errRead, io.EOF) {
-				readErr = errRead
-			}
-			break
-		}
-	}
+	ops, readErr := readReply(at, dec, proc)
 	at.closeBody()
 	if errCtx := ctx.Err(); errCtx != nil {
 		at.sel.finish(resultCancelled, "")
 		return resp, errCtx
 	}
 	more, outcome, errFinish := proc.Finish(readErr)
+	if isActionUnresolved(errFinish) {
+		final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, outcome, errFinish)
+		if final == nil {
+			return resp, errResolved
+		}
+		at, ops, more, outcome, errFinish = final, nil, resolved, resolvedOutcome, errResolved
+	}
 	finishOutcome(at.sel, outcome, errFinish)
 	if errFinish != nil {
 		return resp, errFinish
@@ -429,11 +504,14 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 	reporter := newReporter(ctx, e, p.alias, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
-	at, err := e.open(ctx, auth, p)
+	at, err := e.open(ctx, auth, p, p.web)
 	if err != nil {
 		return nil, err
 	}
 
+	// ACTION requests never commit before Finish (D2), so the synchronous
+	// loop below reads them to the end and nothing reaches the client before
+	// the result, including the fallback, is decided.
 	dec := NewDecoder()
 	proc := NewProcessor(ProcessorOptions{Request: p.web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model})
 	reader := bufio.NewReader(at.resp.Body)
@@ -468,6 +546,13 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 		}
 		committedBefore := proc.Committed()
 		more, outcome, errFinish := proc.Finish(readErr)
+		if isActionUnresolved(errFinish) {
+			final, resolved, resolvedOutcome, errResolved := e.resolveAction(ctx, auth, p, at, dec, outcome, errFinish)
+			if final == nil {
+				return nil, errResolved
+			}
+			at, pending, more, outcome, errFinish = final, nil, resolved, resolvedOutcome, errResolved
+		}
 		if errFinish != nil && !committedBefore {
 			finishOutcome(at.sel, outcome, errFinish)
 			return nil, errFinish

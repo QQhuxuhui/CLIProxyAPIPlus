@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executionregistry"
 )
 
@@ -281,6 +282,10 @@ func verifyAccountedHomeConcurrencyIdentity(tuple homeConcurrencyTuple, auth *Au
 // SafeResponseHeaders returns trusted response headers only for concrete
 // retry/cooldown errors.
 func SafeResponseHeaders(err error) http.Header {
+	var public *webtextclient.Error
+	if errors.As(err, &public) && public != nil {
+		return public.Headers()
+	}
 	var final *codexRetryFinalError
 	if errors.As(err, &final) {
 		return final.Headers()

@@ -225,7 +225,9 @@ func TestGatewayErrorShape(t *testing.T) {
 		err    *GatewayError
 		status int
 	}{
-		{NewToolProtocolError(""), http.StatusBadGateway},
+		{NewToolProtocolError(529, ""), 529},
+		{NewToolProtocolError(0, ""), 529},
+		{NewSendBudgetExhausted(503), 503},
 		{NewCandidateUnavailable("m"), http.StatusBadGateway},
 		{NewNoAvailableCandidate("a"), http.StatusServiceUnavailable},
 		{NewInvalidToolSchema("t", errors.New("bad")), http.StatusBadRequest},

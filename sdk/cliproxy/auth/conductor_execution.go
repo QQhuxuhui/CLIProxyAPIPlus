@@ -130,6 +130,12 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	ctx = m.codexRequestContext(ctx, providers)
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withCodexSpeedState(ctx, providers)
+	ctx = withWebTextSendBudget(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	// Registered first so it runs last: the public web-text mapping follows
+	// every bookkeeping step below (spec D15).
+	defer func() {
+		resultErr = m.webTextPublicError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
+	}()
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
 		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
@@ -203,10 +209,13 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (response cliproxyexecutor.Response, resultErr error) {
 	ctx = m.codexRequestContext(ctx, providers)
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	ctx = withWebTextSendBudget(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
 		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
 		m.recordConcurrencyRejection(resultErr)
+		// Public mapping runs last, after every bookkeeping step (spec D15).
+		resultErr = m.webTextPublicError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
 	}()
 	if ctx == nil {
 		ctx = context.Background()
@@ -273,6 +282,12 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	ctx = m.codexRequestContext(ctx, providers)
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withCodexSpeedState(ctx, providers)
+	ctx = withWebTextSendBudget(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	// Registered first so it runs last: the public web-text mapping follows
+	// every bookkeeping step below (spec D15).
+	defer func() {
+		resultErr = m.webTextPublicError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
+	}()
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
 		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
@@ -550,6 +565,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 	var upstreamErr error
 	var busyErr error
 	var concurrencyBusy error
+	// webTextBusyLast records that the latest failure was a local web-text
+	// account_busy rejection (spec §4.6).
+	webTextBusyLast := false
 	var lease *accountConcurrencyLease
 	defer func() { lease.release() }()
 	for {
@@ -574,6 +592,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		if errPick != nil {
 			if capacity := concurrencyPickError(errPick, concurrencyBusy); capacity != nil {
 				return cliproxyexecutor.Response{}, capacity
+			}
+			if webTextBusyLast && !homeMode && !errors.Is(errPick, context.Canceled) && !errors.Is(errPick, context.DeadlineExceeded) {
+				return cliproxyexecutor.Response{}, webTextBusyExhaustedError()
 			}
 			if isPoolCapacityError(busyErr) {
 				return cliproxyexecutor.Response{}, busyErr
@@ -618,6 +639,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			if !codexOnly(providers) {
 				continue
 			}
+			if webTextBusyLast {
+				return cliproxyexecutor.Response{}, webTextBusyExhaustedError()
+			}
 			return cliproxyexecutor.Response{}, errBudget
 		}
 		attempted[auth.ID] = struct{}{}
@@ -634,6 +658,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			result := Result{AuthID: auth.ID, Provider: provider, Model: stateModel, RouteModel: routeModel, Success: false, Error: m.executionResultError(execCtx, provider, errPrepare), Options: pickOpts}
 			m.markExecutionResult(execCtx, result, auth)
 			lastErr = errPrepare
+			webTextBusyLast = false
 			continue
 		}
 		var authErr error
@@ -705,9 +730,14 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					// MarkResult, so its health is untouched). The skip still counts
 					// toward the retry-credentials budget, which bounds how many
 					// accounts a single request probes before returning the capacity
-					// signal.
+					// signal. A local web-text busy rejection is the exception: it
+					// consumes neither this count nor the Codex RetryBudget.
 					busyErr = errExec
 					accountBusy = true
+					if !homeMode && m.releaseLocalWebTextBusy(ctx, provider, routeModel, auth.ID, errExec) {
+						delete(attempted, auth.ID)
+						webTextBusyLast = true
+					}
 					break
 				}
 				refreshCtx := newUpstreamAttemptContext(execCtx)
@@ -743,6 +773,10 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 							// without recording a result.
 							busyErr = errExec
 							accountBusy = true
+							if !homeMode && m.releaseLocalWebTextBusy(ctx, provider, routeModel, auth.ID, errExec) {
+								delete(attempted, auth.ID)
+								webTextBusyLast = true
+							}
 							break
 						}
 						warnLogUpstreamFailure(execCtx, entry, provider, upstreamModel, auth, durationRetry, errExec)
@@ -799,6 +833,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			continue
 		}
 		if authErr != nil {
+			webTextBusyLast = false
 			action, okAction := matchRequestScopedErrorAction(auth, authErr, m.runtimeConfigSnapshot())
 			if okAction {
 				if isRequestScopedStop(action, okAction) {
@@ -1108,6 +1143,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 	var upstreamErr error
 	var roundTiming homeRetryRoundTiming
 	var concurrencyBusy error
+	// webTextBusyLast records that the latest failure was a local web-text
+	// account_busy rejection (spec §4.6).
+	webTextBusyLast := false
 	var lease *accountConcurrencyLease
 	defer func() { lease.release() }()
 	for {
@@ -1149,6 +1187,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		if errPick != nil {
 			if capacity := concurrencyPickError(errPick, concurrencyBusy); capacity != nil {
 				return nil, capacity
+			}
+			if webTextBusyLast && !homeMode && !errors.Is(errPick, context.Canceled) && !errors.Is(errPick, context.DeadlineExceeded) {
+				return nil, webTextBusyExhaustedError()
 			}
 			preferredErr := preferredExecutionAttemptError(lastErr, upstreamErr)
 			var homeCooldown *homeDispatchRetryAfterError
@@ -1271,6 +1312,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			if !codexOnly(providers) {
 				continue
 			}
+			if webTextBusyLast {
+				return nil, webTextBusyExhaustedError()
+			}
 			return nil, errBudget
 		}
 		attempted[auth.ID] = struct{}{}
@@ -1309,6 +1353,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				m.markExecutionResult(execCtx, result, auth)
 			}
 			lastErr = errPrepare
+			webTextBusyLast = false
 			if homeMode {
 				roundTiming.Observe(lastErr)
 			}
@@ -1402,13 +1447,20 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 			if isAccountBusyError(errStream) {
 				// Busy credential: rotate to the next one without penalty and
-				// without applying request-scoped error rules.
+				// without applying request-scoped error rules. A local web-text
+				// busy rejection consumes neither maxRetryCredentials nor the
+				// Codex RetryBudget (spec §4.6).
+				webTextBusyLast = !homeMode && m.releaseLocalWebTextBusy(ctx, provider, routeModel, auth.ID, errStream)
+				if webTextBusyLast {
+					delete(attempted, auth.ID)
+				}
 				lastErr = errStream
 				if homeMode {
 					homeAuthCount++
 				}
 				continue
 			}
+			webTextBusyLast = false
 			action, okAction := matchRequestScopedErrorAction(auth, errStream, m.runtimeConfigSnapshot())
 			if okAction {
 				if isRequestScopedStop(action, okAction) {

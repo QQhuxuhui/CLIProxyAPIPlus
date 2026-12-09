@@ -376,7 +376,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		errMsg := executionErrorMessage(err)
 		lifecycle.completeError(ctx, errMsg)
 		errChan := make(chan *interfaces.ErrorMessage, 1)
-		errChan <- errMsg
+		errChan <- webTextPublicErrorForContext(ctx, errMsg)
 		close(errChan)
 		return nil, nil, errChan
 	}
@@ -637,6 +637,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		}
 
 		sendErr := func(msg *interfaces.ErrorMessage) bool {
+			// Web-text errors leave as public errors, before and after the
+			// first frame; completion bookkeeping keeps the original (spec §4.8).
+			msg = webTextPublicErrorForContext(ctx, msg)
 			if ctx == nil {
 				errChan <- msg
 				return true

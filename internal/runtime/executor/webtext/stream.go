@@ -86,15 +86,22 @@ type ProcessorOptions struct {
 	// Buffered holds every operation until Finish (non-stream requests), so
 	// upstream text replacements can still be applied.
 	Buffered bool
+	// ActionFinal marks the last ACTION attempt (the internal retry): a reply
+	// without a valid action fails with tool_protocol_error instead of
+	// asking for the fallback.
+	ActionFinal bool
 }
 
 // Processor turns decoded web events into ordered output operations,
 // implementing echo removal, tool segment cutting, UI cleaning, tool call
 // validation, stop and output budget, and the commit rules.
 type Processor struct {
-	opts     ProcessorOptions
-	tools    *ToolSet
-	forced   bool
+	opts   ProcessorOptions
+	tools  *ToolSet
+	forced bool
+	// action is set for ProtocolAction requests: nothing is released before
+	// Finish, which decides the result from the complete reply.
+	action   bool
 	maxStop  int
 	seg      toolSegmenter
 	ui       uiCleaner
@@ -175,6 +182,7 @@ func NewProcessor(opts ProcessorOptions) *Processor {
 	}
 	if p.tools.Active() {
 		p.forced = p.tools.Mode.Forced()
+		p.action = opts.Request.Protocol == ProtocolAction
 	}
 	return p
 }
@@ -340,6 +348,10 @@ func (p *Processor) observeEcho(delta string) {
 }
 
 func (p *Processor) feed(text string) {
+	if p.action {
+		// ACTION replies are only recorded (p.texts) until Finish.
+		return
+	}
 	if !p.tools.Active() {
 		p.emitClean(p.ui.Push(text))
 		return
@@ -728,6 +740,9 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 			outcome.End = EndAbnormalEOF
 			return nil, outcome, &UpstreamFailure{Code: CodeUpstreamStreamFailed, Message: "web upstream stream ended without a completion marker"}
 		}
+		if p.action {
+			return p.finishAction(outcome)
+		}
 		if p.tools.Active() {
 			for _, seg := range p.seg.Flush() {
 				if p.proxyEnd != EndNone {
@@ -751,7 +766,7 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 
 	if p.forced && !p.committed {
 		if p.visible || p.invalid {
-			return nil, outcome, NewToolProtocolError("the forced tool choice was not satisfied")
+			return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, "the forced tool choice was not satisfied")
 		}
 		return nil, outcome, NewEmptyResponse(p.opts.GatewayStatus, p.counters.BuiltinToolCalls > 0)
 	}
@@ -766,6 +781,61 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 	} else if p.calls > 0 {
 		outcome.ModelSlug = p.callSlug
 	}
+	outcome.ModelUnknown = outcome.ModelSlug == ""
+	return p.release(true), outcome, nil
+}
+
+// finishAction decides the result of a complete ACTION reply (D2): one call
+// for the first valid action, the final or plain text, or the fallback
+// request. UI cleaning and the output budget apply to the final text only.
+func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
+	outcome.End = EndUpstreamComplete
+	d := decideAction(p.texts, p.tools, p.opts.Request.Terminal, p.counters.BuiltinToolCalls, p.opts.NewCallID)
+	p.counters.MalformedToolCall += d.malformed
+	p.counters.ExtraToolCallDropped += d.extra
+	outcome.Counters = p.counters
+	if n := len(p.texts); n > 0 {
+		outcome.ModelSlug = p.texts[n-1].slug
+	}
+	if d.call != nil {
+		outcome.ModelSlug = p.texts[d.callMsg].slug
+		outcome.ModelUnknown = outcome.ModelSlug == ""
+		outcome.ToolCalls = 1
+		p.calls = 1
+		p.committed = true
+		p.delivered = true
+		return []Op{{Kind: OpCall, Call: d.call}}, outcome, nil
+	}
+	outcome.ModelUnknown = outcome.ModelSlug == ""
+	if d.unresolved {
+		if p.opts.ActionFinal {
+			return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, d.reason)
+		}
+		return nil, outcome, &actionUnresolvedError{reason: d.reason}
+	}
+	if d.textMsg >= 0 {
+		p.curID, p.curSlug = p.texts[d.textMsg].id, p.texts[d.textMsg].slug
+	} else if n := len(p.texts); n > 0 {
+		p.curID, p.curSlug = p.texts[n-1].id, p.texts[n-1].slug
+	}
+	// The final text runs through the same UI, stop and budget stages.
+	p.committed = true
+	p.emitClean(p.ui.Push(d.text))
+	p.flushUI()
+	p.flushStop()
+	p.flushBudget()
+	outcome.Counters = p.counters
+	if !p.visible {
+		p.committed = false
+		return nil, outcome, NewEmptyResponse(p.opts.GatewayStatus, p.counters.BuiltinToolCalls > 0)
+	}
+	end := p.proxyEnd
+	if end == EndNone {
+		end = EndUpstreamComplete
+	}
+	outcome.End = end
+	outcome.Incomplete = end == EndProxyBudget
+	outcome.ModelSlug = p.visSlug
 	outcome.ModelUnknown = outcome.ModelSlug == ""
 	return p.release(true), outcome, nil
 }

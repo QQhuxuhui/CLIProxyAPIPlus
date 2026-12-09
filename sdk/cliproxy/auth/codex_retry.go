@@ -68,6 +68,9 @@ type codexRetryBudget struct {
 	last               error
 	quotaError         error
 	lastProvider       string
+	// busy holds credentials that were locally busy (web text line): they do
+	// not count toward the account budget but stay excluded for the request.
+	busy map[string]struct{}
 }
 
 // codexEgressRetryKey carries a request-scoped flag recording that an earlier attempt failed
@@ -141,7 +144,25 @@ func (b *codexRetryBudget) exclusions() map[string]struct{} {
 	for id := range b.attempted {
 		out[id] = struct{}{}
 	}
+	for id := range b.busy {
+		out[id] = struct{}{}
+	}
 	return out
+}
+
+// releaseBusy returns the claim of a credential that turned out locally busy
+// (nothing was sent upstream) and keeps it excluded for the rest of the request.
+func (b *codexRetryBudget) releaseBusy(id string) {
+	if b == nil || id == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.attempted, id)
+	if b.busy == nil {
+		b.busy = make(map[string]struct{})
+	}
+	b.busy[id] = struct{}{}
 }
 func (b *codexRetryBudget) claim(id string) bool {
 	b.mu.Lock()
@@ -449,6 +470,32 @@ func CheckCodexRetryAdmission(ctx context.Context) error {
 		return errCodexRetryBudget
 	}
 	return nil
+}
+
+// isLocalWebTextBusy reports whether err is a web-text account_busy rejection
+// that never reached upstream (spec §4.6).
+func isLocalWebTextBusy(provider, model string, err error) bool {
+	return provider == "codex" && IsCodexWebTextModel(model) && isAccountBusyError(err) && !hasUpstreamExecutionAttempt(err)
+}
+
+// releaseLocalWebTextBusy undoes the retry accounting of a locally busy
+// web-text account: its Codex RetryBudget claim is released while the account
+// stays excluded for this request. It reports whether err was such a rejection;
+// callers then also drop the account from their maxRetryCredentials count.
+func (m *Manager) releaseLocalWebTextBusy(ctx context.Context, provider, model, authID string, err error) bool {
+	if !isLocalWebTextBusy(provider, model, err) {
+		return false
+	}
+	if !m.HomeEnabled() {
+		codexBudget(ctx).releaseBusy(authID)
+	}
+	return true
+}
+
+// webTextBusyExhaustedError is returned when a web-text request runs out of
+// candidates and its last failure was a local account_busy rejection.
+func webTextBusyExhaustedError() error {
+	return newPoolCapacityError(time.Second)
 }
 
 func (m *Manager) claimLocalCodexRetry(ctx context.Context, provider, id string) error {

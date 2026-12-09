@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 )
 
 // Gateway error codes returned to clients.
@@ -27,7 +28,51 @@ const (
 	CodeUnsupportedInput      = "unsupported_input"
 	CodeUnsupportedOperation  = "unsupported_operation"
 	CodeUpstreamStreamFailed  = "upstream_stream_failed"
+	// CodeSendBudgetExhausted: the logical request already sent the maximum
+	// number of ACTION conversations (D14).
+	CodeSendBudgetExhausted = "send_budget_exhausted"
 )
+
+// Compile-time checks: every internal error that can reach a client knows
+// its public class.
+var (
+	_ webtextclient.Classifier = (*GatewayError)(nil)
+	_ webtextclient.Classifier = (*UpstreamFailure)(nil)
+	_ webtextclient.Classifier = (*HourlyCapError)(nil)
+	_ webtextclient.Classifier = (*AccountBusyError)(nil)
+	_ webtextclient.Classifier = (*actionUnresolvedError)(nil)
+)
+
+// WebTextClientCode maps the gateway code to the public error class.
+func (e *GatewayError) WebTextClientCode() string {
+	if e == nil {
+		return webtextclient.CodeModelUnavailable
+	}
+	switch e.Code {
+	case CodeContextLengthExceeded:
+		return webtextclient.CodeContextLength
+	case CodeUnsupportedInput:
+		return webtextclient.CodeUnsupportedInput
+	case CodeUnsupportedHistory, CodeUnsupportedTransport, CodeUnsupportedOperation:
+		return webtextclient.CodeUnsupportedRequest
+	case CodeInvalidToolSchema, CodeInvalidToolChoice:
+		return webtextclient.CodeInvalidRequest
+	default:
+		// empty_response, tool_protocol_error, candidate_unavailable,
+		// no_available_candidate, upstream_stream_failed,
+		// send_budget_exhausted and anything unknown.
+		return webtextclient.CodeModelUnavailable
+	}
+}
+
+// WebTextClientCode classifies upstream stream failures as unavailable.
+func (e *UpstreamFailure) WebTextClientCode() string { return webtextclient.CodeModelUnavailable }
+
+// WebTextClientCode classifies the hourly message cap as rate limited.
+func (e *HourlyCapError) WebTextClientCode() string { return webtextclient.CodeRateLimited }
+
+// WebTextClientCode classifies a busy account as rate limited.
+func (e *AccountBusyError) WebTextClientCode() string { return webtextclient.CodeRateLimited }
 
 // GatewayError is a request-scoped, locally terminal error of the web text
 // line. The conductor must not record it as an account result, must not match
@@ -138,13 +183,22 @@ func NewUnsupportedTransport(status int) *GatewayError {
 	return &GatewayError{Status: gatewayStatus(status), Code: CodeUnsupportedTransport, Message: "web text models are not available over WebSocket"}
 }
 
-// NewToolProtocolError reports a reply that does not satisfy the forced tool choice.
-func NewToolProtocolError(detail string) *GatewayError {
+// NewToolProtocolError reports a reply that does not satisfy the forced tool
+// choice, or an ACTION reply still without a valid action after the
+// fallback. It uses the configured gateway status.
+func NewToolProtocolError(status int, detail string) *GatewayError {
 	msg := "the web model did not return a valid tool call"
 	if detail != "" {
 		msg += ": " + detail
 	}
-	return &GatewayError{Status: http.StatusBadGateway, Code: CodeToolProtocolError, Message: msg}
+	return &GatewayError{Status: gatewayStatus(status), Code: CodeToolProtocolError, Message: msg}
+}
+
+// NewSendBudgetExhausted reports that the logical request may not send
+// another conversation (D14). It is locally terminal, so the conductor does
+// not try another account.
+func NewSendBudgetExhausted(status int) *GatewayError {
+	return &GatewayError{Status: gatewayStatus(status), Code: CodeSendBudgetExhausted, Message: "the request reached its upstream send budget"}
 }
 
 // NewCandidateUnavailable reports an upstream model-not-found for one candidate.

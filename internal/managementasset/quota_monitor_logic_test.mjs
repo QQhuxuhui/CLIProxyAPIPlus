@@ -1343,3 +1343,63 @@ test('web text quota scan progress, settings validation and action results', () 
   assert.equal(wq.settingsResult(400, { error: 'scan_concurrency must be 1-20' }).text, '设置被拒绝：scan_concurrency must be 1-20');
   assert.equal(wq.settingsResult(503, {}).text, '额度服务未启动');
 });
+
+test('web text tool protocol is kept from the loaded config, sent back, and omitted when auto was never set', () => {
+  const base = wtl.normalizeConfig({
+    enabled: true,
+    models: [
+      { alias: 'plain', candidates: [{ model: 'm1' }] },
+      { alias: 'act', 'tool-protocol': 'action', candidates: [{ model: 'm2' }] },
+      { alias: 'auto-set', 'tool-protocol': 'auto', candidates: [{ model: 'm3' }] },
+    ],
+  });
+  const models = plain(wtl.toPayload(base)).models;
+  assert.equal('tool-protocol' in models[0], false);
+  assert.equal(models[1]['tool-protocol'], 'action');
+  assert.equal(models[2]['tool-protocol'], 'auto');
+  assert.deepEqual(base.models.map((m) => wtl.toolProtocolChoice(m)), ['auto', 'action', 'auto']);
+  assert.deepEqual(plain(wtl.TOOL_PROTOCOLS).map((o) => o.label), ['自动', 'tool_call', 'action']);
+
+  // An alias loaded without a value: picking a protocol sends it, going back to 自动 omits the key again.
+  const draft = wtl.cloneDraft(base);
+  wtl.setToolProtocol(draft.models[0], 'tool_call');
+  assert.equal(wtl.toPayload(draft).models[0]['tool-protocol'], 'tool_call');
+  assert.equal(wtl.isDirty(draft, base), true);
+  wtl.setToolProtocol(draft.models[0], 'auto');
+  assert.equal('tool-protocol' in plain(wtl.toPayload(draft)).models[0], false);
+  assert.equal(wtl.isDirty(draft, base), false);
+
+  // An alias loaded with a value: 自动 is sent explicitly so the server clears it.
+  wtl.setToolProtocol(draft.models[1], 'auto');
+  assert.equal(wtl.toPayload(draft).models[1]['tool-protocol'], 'auto');
+  assert.equal(wtl.toolProtocolChoice(draft.models[1]), 'auto');
+
+  // New aliases (catalog or 新增别名) start at 自动 and omit the key.
+  const added = wtl.newAliasFromSlug(base, 'gpt-6').draft;
+  assert.equal(wtl.toolProtocolChoice(added.models[3]), 'auto');
+  assert.equal('tool-protocol' in plain(wtl.toPayload(added)).models[3], false);
+  wtl.setToolProtocol(added.models[3], 'action');
+  assert.equal(wtl.toPayload(added).models[3]['tool-protocol'], 'action');
+});
+
+test('web text quota capacity card: used / total, cap 0 last-hour sends, empty pool, older server', () => {
+  const withCap = (total, used, cap = 75) => {
+    const body = quotaBody();
+    body.summary.cap = cap;
+    body.summary.capacity_total = total;
+    body.summary.capacity_used = used;
+    return wq.normalize(body).summary;
+  };
+  const full = plain(wq.capacityView(withCap(75, 75)));
+  assert.deepEqual([full.mode, full.text, full.percent, full.ratio, full.full], ['capped', '75 / 75', 100, 1, true]);
+  const pool = plain(wq.capacityView(withCap(9000, 4321)));
+  assert.deepEqual([pool.text, pool.percent, pool.full], ['4,321 / 9,000', 48, false]);
+  const empty = plain(wq.capacityView(withCap(0, 0)));
+  assert.deepEqual([empty.mode, empty.text, empty.percent, empty.ratio], ['capped', '0 / 0', null, 0]);
+  const unlimited = plain(wq.capacityView(withCap(null, 1234, 0)));
+  assert.deepEqual([unlimited.mode, unlimited.text, unlimited.percent], ['unlimited', '最近 1 小时发送 1,234 · 不限', null]);
+  const old = plain(wq.capacityView(wq.normalize(quotaBody()).summary));
+  assert.deepEqual([old.mode, old.text], ['unknown', '—']);
+  // Defensive: used above total never draws past 100%.
+  assert.equal(wq.capacityView(withCap(75, 90)).percent, 100);
+});

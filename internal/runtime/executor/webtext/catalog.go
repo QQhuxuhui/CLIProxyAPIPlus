@@ -61,7 +61,9 @@ func (c *candState) consecutiveFailures() int {
 type aliasState struct {
 	name       string
 	candidates []config.WebTextCandidate
-	states     map[string]*candState // keyed by lower-case candidate model
+	// toolProtocol is the alias tool-protocol setting (WebTextModel.ToolProtocol).
+	toolProtocol string
+	states       map[string]*candState // keyed by lower-case candidate model
 }
 
 func (a *aliasState) state(model string) *candState {
@@ -142,9 +144,10 @@ func SetEffectiveAliases(cfg config.WebTextConfig, aliases []string) {
 		if prev, okPrev := state.aliases[key]; okPrev && sameCandidates(prev.candidates, candidates) {
 			prev.name = name
 			prev.candidates = candidates
+			prev.toolProtocol = model.ToolProtocol
 			next[key] = prev
 		} else {
-			next[key] = &aliasState{name: name, candidates: candidates, states: map[string]*candState{}}
+			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, states: map[string]*candState{}}
 		}
 		order = append(order, name)
 	}
@@ -175,6 +178,18 @@ func IsEffectiveAlias(name string) bool {
 	defer state.mu.Unlock()
 	_, ok := state.aliases[key]
 	return ok
+}
+
+// aliasToolProtocol returns the tool-protocol setting of an effective alias
+// ("" = auto, also for unknown aliases).
+func aliasToolProtocol(alias string) string {
+	key := aliasKey(alias)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if a := state.aliases[key]; a != nil {
+		return a.toolProtocol
+	}
+	return ""
 }
 
 // EffectiveAliases returns the published effective alias names.
@@ -485,6 +500,9 @@ var counters struct {
 	modelMismatch         atomic.Int64
 	modelUnknown          atomic.Int64
 	hourlyCap             atomic.Int64
+	actionRewriteExec     atomic.Int64
+	actionRetry           atomic.Int64
+	actionRetryOK         atomic.Int64
 }
 
 // countError increments the counter matching a gateway error code.
@@ -625,6 +643,13 @@ type CountersSnapshot struct {
 	ModelUnknown          int64 `json:"model_unknown"`
 	// HourlyCap counts upstream "limit of messages per hour" 429 responses.
 	HourlyCap int64 `json:"hourly_cap"`
+	// ActionRewriteExec counts ACTION replies resolved by rewriting a
+	// built-in container.exec command into exec_command; ActionRetry counts
+	// internal ACTION retries and ActionRetryOK the retries that produced a
+	// valid result.
+	ActionRewriteExec int64 `json:"action_rewrite_exec"`
+	ActionRetry       int64 `json:"action_retry"`
+	ActionRetryOK     int64 `json:"action_retry_ok"`
 	// UITagsRemoved counts removed UI component tags (and <CodeBlock>
 	// components turned into fences) by name; UnknownTags counts kept tag
 	// names seen in answer prose, to spot UI components the cleaner misses.
@@ -700,6 +725,9 @@ func Snapshot() StatusSnapshot {
 		ModelMismatch:         counters.modelMismatch.Load(),
 		ModelUnknown:          counters.modelUnknown.Load(),
 		HourlyCap:             counters.hourlyCap.Load(),
+		ActionRewriteExec:     counters.actionRewriteExec.Load(),
+		ActionRetry:           counters.actionRetry.Load(),
+		ActionRetryOK:         counters.actionRetryOK.Load(),
 	}
 	snap.Counters.UITagsRemoved, snap.Counters.UnknownTags = tagStats.snapshot()
 	fillControlSnapshot(&snap)

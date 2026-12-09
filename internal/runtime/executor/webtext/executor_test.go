@@ -216,7 +216,8 @@ func webTextConfig(candidates ...config.WebTextCandidate) config.WebTextConfig {
 		ErrorStatus:              529,
 		DiscoveryInterval:        "30m",
 		MaxConcurrencyPerAccount: 2,
-		Models:                   []config.WebTextModel{{Alias: testAlias, Candidates: candidates}},
+		// The <tool_call> protocol tests pin tool_call; ACTION tests set it.
+		Models: []config.WebTextModel{{Alias: testAlias, Candidates: candidates, ToolProtocol: toolProtocolToolCall}},
 	}
 	return cfg
 }

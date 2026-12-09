@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
 
@@ -333,8 +334,16 @@ func TestLocalTerminalErrorIsNotRecorded(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/%s", status, tc.name), func(t *testing.T) {
 				m, ids, hook := newLocalTerminalManager(t, tc.exec, failErr)
 				err := tc.run(m)
+				// A synchronous error leaves Execute in its public form; an
+				// in-stream error is mapped later by the handler.
 				var got localTerminalTestError
-				if !errors.As(err, &got) || got.status != status {
+				var public *webtextclient.Error
+				switch {
+				case errors.As(err, &public):
+					if public.Code != webtextclient.CodeModelUnavailable || public.StatusCode() != webtextclient.DefaultStatus {
+						t.Fatalf("public error = %+v, want model_unavailable/%d", public, webtextclient.DefaultStatus)
+					}
+				case !errors.As(err, &got) || got.status != status:
 					t.Fatalf("error = %v, want the local-terminal error with status %d", err, status)
 				}
 				if calls := tc.exec.Calls(); len(calls) != 1 {

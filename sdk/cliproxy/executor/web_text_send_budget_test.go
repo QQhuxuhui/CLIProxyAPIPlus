@@ -1,0 +1,47 @@
+package executor
+
+import (
+	"context"
+	"sync"
+	"testing"
+)
+
+func TestWebTextSendBudget(t *testing.T) {
+	if !TakeWebTextSend(context.Background()) || WebTextSendsUsed(context.Background()) != 0 {
+		t.Fatal("a context without a budget must always allow sends")
+	}
+	ctx := WithWebTextSendBudget(context.Background(), 2)
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if !TakeWebTextSend(ctx) || !TakeWebTextSend(child) {
+		t.Fatal("the first two sends must be allowed, also through a derived context")
+	}
+	if TakeWebTextSend(child) {
+		t.Fatal("a third send must be refused")
+	}
+	if got := WebTextSendsUsed(ctx); got != 2 {
+		t.Fatalf("used = %d, want 2", got)
+	}
+}
+
+func TestWebTextSendBudgetConcurrent(t *testing.T) {
+	ctx := WithWebTextSendBudget(context.Background(), 5)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	allowed := 0
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if TakeWebTextSend(ctx) {
+				mu.Lock()
+				allowed++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if allowed != 5 {
+		t.Fatalf("allowed = %d, want 5", allowed)
+	}
+}

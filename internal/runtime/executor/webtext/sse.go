@@ -2,6 +2,7 @@ package webtext
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -69,7 +70,20 @@ type messageState struct {
 	// piece of the answer whose text is also streamed into the merged
 	// answer message (metadata.is_merged_message), so it is not visible.
 	fragment bool
+	// execText accumulates the command of a built-in container.exec call.
+	execText []byte
 }
+
+// containerExecRecipient is the recipient of the built-in shell tool.
+const containerExecRecipient = "container.exec"
+
+// isContainerExec reports whether m is an assistant call of container.exec.
+func (m *messageState) isContainerExec() bool {
+	return m != nil && m.role == RoleAssistant && m.recipient == containerExecRecipient
+}
+
+// codeTextPath is the content path of code messages (built-in tool calls).
+const codeTextPath = "/message/content/text"
 
 func (m *messageState) visible() bool {
 	return m != nil && m.role == RoleAssistant && m.recipient == "all" && m.contentType == "text" && !m.fragment
@@ -87,10 +101,50 @@ type Decoder struct {
 	cur      *messageState
 	lastPath string
 	byIndex  map[int64]*messageState
+	// execs are the container.exec call messages by id, in creation order.
+	execs     map[string]*messageState
+	execOrder []string
 }
 
 // NewDecoder returns a decoder for one conversation stream.
-func NewDecoder() *Decoder { return &Decoder{byIndex: map[int64]*messageState{}} }
+func NewDecoder() *Decoder {
+	return &Decoder{byIndex: map[int64]*messageState{}, execs: map[string]*messageState{}}
+}
+
+// ContainerExecCommands returns the commands of the built-in container.exec
+// calls whose message finished successfully, in message order. A message
+// that is still in progress (or failed) is not returned; replacements are
+// applied, so each command is the final content of its message.
+func (d *Decoder) ContainerExecCommands() []string {
+	var out []string
+	for _, id := range d.execOrder {
+		m := d.execs[id]
+		if m == nil || !strings.EqualFold(m.status, "finished_successfully") {
+			continue
+		}
+		out = append(out, string(m.execText))
+	}
+	return out
+}
+
+// trackExec records a container.exec call message. A resend of the same id
+// replaces the earlier state; an empty resend keeps the command seen so far.
+func (d *Decoder) trackExec(m *messageState) {
+	if !m.isContainerExec() {
+		return
+	}
+	key := m.id
+	if key == "" {
+		key = fmt.Sprintf("#%d", len(d.execOrder))
+	}
+	prev, seen := d.execs[key]
+	if !seen {
+		d.execOrder = append(d.execOrder, key)
+	} else if len(m.execText) == 0 && prev != nil {
+		m.execText = append([]byte(nil), prev.execText...)
+	}
+	d.execs[key] = m
+}
 
 // frameIndex returns the message index "c" of a frame.
 func frameIndex(obj map[string]any) (int64, bool) {
@@ -278,7 +332,14 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 	case "/message/status":
 		d.cur.status = value
 		return d.statusEvent()
+	case codeTextPath:
+		d.applyExecText(operation, value)
+		return nil
 	case visiblePartPath:
+		if d.cur.isContainerExec() {
+			d.applyExecText(operation, value)
+			return nil
+		}
 		if !d.cur.visible() {
 			return nil
 		}
@@ -293,6 +354,19 @@ func (d *Decoder) applyString(path, operation, value string) []Event {
 	default:
 		return nil
 	}
+}
+
+// applyExecText appends to or replaces the command of the current
+// container.exec call message.
+func (d *Decoder) applyExecText(operation, value string) {
+	if !d.cur.isContainerExec() {
+		return
+	}
+	if operation == "replace" {
+		d.cur.execText = append(d.cur.execText[:0], value...)
+		return
+	}
+	d.cur.execText = append(d.cur.execText, value...)
 }
 
 // setText sets the full text of the current visible message: content that
@@ -350,6 +424,14 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 	var first string
 	if parts, ok := content["parts"].([]any); ok && len(parts) > 0 {
 		first, _ = parts[0].(string)
+	}
+	if m.isContainerExec() {
+		code, _ := content["text"].(string)
+		if code == "" {
+			code = first
+		}
+		m.execText = []byte(code)
+		d.trackExec(m)
 	}
 	if prev := d.cur; m.visible() && prev.visible() && m.id != "" && prev.id == m.id {
 		// The same visible message sent again in full: an update of its

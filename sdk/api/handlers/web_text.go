@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -11,7 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webtext"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
@@ -87,6 +87,7 @@ func markWebTextRequestLog(ctx context.Context, model string) (context.Context, 
 	if !ok || ginCtx == nil {
 		return ctx, nil
 	}
+	ginCtx.Set(webTextRouteGinKey, true)
 	logging.SwitchRequestLogToMetadataOnly(ginCtx)
 	if !logging.RequestLogBodyCaptureActiveAtEntry(ginCtx) {
 		return ctx, nil
@@ -94,14 +95,75 @@ func markWebTextRequestLog(ctx context.Context, model string) (context.Context, 
 	return ctx, webTextConfigChangedError()
 }
 
-// webTextConfigChangedError is the web_text_config_changed gateway error.
+// webTextConfigChangedError is the public error of the web_text_config_changed
+// race: the request is rejected as model_unavailable with the configured status.
 func webTextConfigChangedError() *interfaces.ErrorMessage {
-	status := WebTextErrorStatus()
-	return &interfaces.ErrorMessage{StatusCode: status, Error: &webtext.GatewayError{
-		Status:  status,
-		Code:    "web_text_config_changed",
-		Message: "web text configuration changed while the request was in flight; retry the request",
-	}}
+	return webTextPublicCodeError(webtextclient.CodeModelUnavailable)
+}
+
+// webTextRouteGinKey marks a gin context whose request was routed to the web
+// text line, so terminal stream errors written later are mapped as well.
+const webTextRouteGinKey = "cpa_web_text_route"
+
+// webTextClientCode is a local error that only carries a public class.
+type webTextClientCode string
+
+func (c webTextClientCode) Error() string             { return string(c) }
+func (c webTextClientCode) WebTextClientCode() string { return string(c) }
+
+// webTextPublicCodeError builds the public web-text error of code with the
+// configured web-text error status.
+func webTextPublicCodeError(code string) *interfaces.ErrorMessage {
+	return webTextErrorMessage(webtextclient.Map(webTextClientCode(code), WebTextErrorStatus(), nil))
+}
+
+func webTextErrorMessage(mapped *webtextclient.Error) *interfaces.ErrorMessage {
+	return &interfaces.ErrorMessage{StatusCode: mapped.StatusCode(), Error: mapped, Addon: mapped.Headers()}
+}
+
+// WebTextPublicErrorMessage converts msg to the public, source-neutral error of
+// the web text line (spec §4.8). Direct plugin responses, cancellations and
+// already mapped errors are returned unchanged, so the call is idempotent.
+func WebTextPublicErrorMessage(msg *interfaces.ErrorMessage) *interfaces.ErrorMessage {
+	if msg == nil || msg.DirectResponse {
+		return msg
+	}
+	cause := msg.Error
+	if cause == nil {
+		cause = webTextClientCode(webtextclient.CodeModelUnavailable)
+	}
+	if !coreauth.WebTextPublicMappable(cause) {
+		return msg
+	}
+	var mapped *webtextclient.Error
+	if errors.As(cause, &mapped) && mapped != nil && msg.StatusCode == mapped.StatusCode() {
+		return msg
+	}
+	return webTextErrorMessage(coreauth.PublicWebTextError(cause, WebTextErrorStatus()))
+}
+
+// routedAsWebText reports whether the handler routed the request of ctx to the
+// web text line.
+func routedAsWebText(ctx context.Context) bool {
+	routed, decided := coreexecutor.WebTextRouting(ctx)
+	return decided && routed
+}
+
+// webTextPublicErrorForContext maps msg when ctx was routed to the web text line.
+func webTextPublicErrorForContext(ctx context.Context, msg *interfaces.ErrorMessage) *interfaces.ErrorMessage {
+	if !routedAsWebText(ctx) {
+		return msg
+	}
+	return WebTextPublicErrorMessage(msg)
+}
+
+// webTextPublicErrorForGin maps msg when the request of c was routed to the web
+// text line. Stream forwarders use it for terminal errors written in-stream.
+func webTextPublicErrorForGin(c *gin.Context, msg *interfaces.ErrorMessage) *interfaces.ErrorMessage {
+	if c == nil || !c.GetBool(webTextRouteGinKey) {
+		return msg
+	}
+	return WebTextPublicErrorMessage(msg)
 }
 
 // webTextClientRequestBody returns the client body snapshot for a web-text
@@ -139,34 +201,11 @@ func withUsageEstimatedHeader(headers http.Header, estimated bool) http.Header {
 	return headers
 }
 
-// webTextTransportError is the local-terminal gateway error returned when a
-// web-text alias is requested over a downstream WebSocket.
-type webTextTransportError struct {
-	status int
-}
-
-func (e webTextTransportError) Error() string {
-	payload := map[string]any{
-		"error": map[string]any{
-			"message": "web text models are not available over WebSocket",
-			"type":    "invalid_request_error",
-			"code":    "unsupported_transport",
-		},
-	}
-	out, _ := json.Marshal(payload)
-	return string(out)
-}
-
-func (e webTextTransportError) StatusCode() int       { return e.status }
-func (e webTextTransportError) IsRequestScoped() bool { return true }
-func (e webTextTransportError) IsLocalTerminal() bool { return true }
-
-// WebTextUnsupportedTransportError builds the unsupported_transport error for a
-// web-text alias requested over a downstream WebSocket, using the configured
-// web-text error status.
+// WebTextUnsupportedTransportError builds the public unsupported_request error
+// for a web-text alias requested over a downstream WebSocket, using the
+// configured web-text error status.
 func WebTextUnsupportedTransportError() *interfaces.ErrorMessage {
-	status := WebTextErrorStatus()
-	return &interfaces.ErrorMessage{StatusCode: status, Error: webTextTransportError{status: status}}
+	return webTextPublicCodeError(webtextclient.CodeUnsupportedRequest)
 }
 
 // IsTextEntryImageOnlyModel reports whether text entry points reject model as

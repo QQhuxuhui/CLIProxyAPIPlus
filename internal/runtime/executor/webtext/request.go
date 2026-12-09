@@ -45,6 +45,10 @@ type Request struct {
 	Messages         []Message
 	PromptForPrepare string
 	Tools            *ToolSet
+	// Protocol is the tool calling protocol of the request.
+	Protocol Protocol
+	// Terminal is the ACTION name that ends the task (ProtocolAction only).
+	Terminal string
 	// MaxOutputTokens is the proxy-side output budget (0 = unlimited).
 	MaxOutputTokens int
 	// Stop holds the Chat Completions stop sequences (Chat source only).
@@ -55,6 +59,9 @@ type Request struct {
 	HistoryIDs map[string]struct{}
 	// HistoryAssistantTexts are the assistant texts sent upstream (possible_echo counter).
 	HistoryAssistantTexts []string
+
+	// newID regenerates message ids for the ACTION retry request.
+	newID func() string
 }
 
 // WebMessages returns the message objects for webimage.ConversationRequest.
@@ -98,6 +105,9 @@ type BuildOptions struct {
 	Parallel bool
 	// GatewayStatus is the configured web-text error-status.
 	GatewayStatus int
+	// ToolProtocol is the alias tool-protocol setting ("", auto, tool_call
+	// or action). See selectProtocol.
+	ToolProtocol string
 	// Now and NewID are optional hooks for deterministic tests.
 	Now   func() time.Time
 	NewID func() string
@@ -293,6 +303,8 @@ type fragment struct {
 	isCustom  bool
 	// result fields.
 	output string
+	// summary marks a restored compaction summary (role system).
+	summary bool
 }
 
 // convertItem converts one Responses input item into fragments, enforcing the
@@ -343,7 +355,7 @@ func convertItem(item gjson.Result, gatewayStatus int) ([]fragment, error) {
 		if summary == "" {
 			return nil, NewUnsupportedHistory(gatewayStatus, typ+" without a readable summary")
 		}
-		return []fragment{{role: RoleSystem, text: compactionSummaryPrefix + summary, kind: fragPlain}}, nil
+		return []fragment{{role: RoleSystem, text: compactionSummaryPrefix + summary, kind: fragPlain, summary: true}}, nil
 	case "compaction_trigger":
 		return nil, NewUnsupportedHistory(gatewayStatus, "compaction_trigger input items are not supported")
 	default:
@@ -476,18 +488,30 @@ func Build(opts BuildOptions) (*Request, error) {
 		}
 	}
 
-	texts := renderFragments(frags)
-	if len(texts) == 0 || texts[len(texts)-1].role != RoleUser {
-		texts = append(texts, roleText{role: RoleUser, text: continuePrompt})
+	protocol := selectProtocol(tools.Active(), opts.SourceFormat, opts.ToolProtocol)
+	var texts []roleText
+	var promptForPrepare, terminal string
+	switch protocol {
+	case ProtocolAction:
+		terminal = terminalName(tools)
+		texts, promptForPrepare = buildActionTexts(frags, tools, terminal)
+	default:
+		texts = renderFragments(frags)
+		if len(texts) == 0 || texts[len(texts)-1].role != RoleUser {
+			texts = append(texts, roleText{role: RoleUser, text: continuePrompt})
+		}
+		// The prepare request carries the client's own last user text.
+		promptForPrepare = texts[len(texts)-1].text
+		texts = injectToolPrompt(texts, tools)
 	}
-	// The prepare request carries the client's own last user text.
-	promptForPrepare := texts[len(texts)-1].text
-	texts = injectToolPrompt(texts, tools)
 
 	req := &Request{
 		Tools:           tools,
+		Protocol:        protocol,
+		Terminal:        terminal,
 		ReasoningEffort: strings.ToLower(strings.TrimSpace(root.Get("reasoning.effort").String())),
 		HistoryIDs:      map[string]struct{}{},
+		newID:           newID,
 	}
 	if v := root.Get("max_output_tokens"); v.Exists() && v.Int() > 0 && float64(v.Int()) == v.Float() {
 		req.MaxOutputTokens = int(v.Int())
@@ -496,16 +520,29 @@ func Build(opts BuildOptions) (*Request, error) {
 		req.Stop = chatStopSequences(gjson.GetBytes(original, "stop"))
 	}
 	base := float64(now().UnixMilli()) / 1000
-	for i, t := range texts {
-		id := newID()
-		req.Messages = append(req.Messages, Message{ID: id, Role: t.role, Text: t.text, CreateTime: base - float64(len(texts)-i)})
-		req.HistoryIDs[id] = struct{}{}
-		if t.role == RoleAssistant && strings.TrimSpace(t.text) != "" {
-			req.HistoryAssistantTexts = append(req.HistoryAssistantTexts, t.text)
-		}
-	}
+	req.setMessages(texts, base)
 	req.PromptForPrepare = promptForPrepare
 	return req, nil
+}
+
+// setMessages assigns ids and create times to texts and records the history
+// ids and assistant texts used for echo detection.
+func (r *Request) setMessages(texts []roleText, base float64) {
+	newID := r.newID
+	if newID == nil {
+		newID = uuid.NewString
+	}
+	r.Messages = r.Messages[:0]
+	r.HistoryIDs = map[string]struct{}{}
+	r.HistoryAssistantTexts = nil
+	for i, t := range texts {
+		id := newID()
+		r.Messages = append(r.Messages, Message{ID: id, Role: t.role, Text: t.text, CreateTime: base - float64(len(texts)-i)})
+		r.HistoryIDs[id] = struct{}{}
+		if t.role == RoleAssistant && strings.TrimSpace(t.text) != "" {
+			r.HistoryAssistantTexts = append(r.HistoryAssistantTexts, t.text)
+		}
+	}
 }
 
 func chatStopSequences(stop gjson.Result) []string {
@@ -623,14 +660,13 @@ func escapeAttr(s string) string {
 	return strings.ReplaceAll(s, ">", "&gt;")
 }
 
-// toolSystemNote is the only tool-related text in the system message. The
-// web model treats tool lists in the system message (headings such as
+// The web model treats tool lists in the system message (headings such as
 // "# Tools") as its own native tools and calls them through its built-in
 // tool channel instead of writing <tool_call> text, so the declarations and
 // the call protocol go into the last user message (live A/B 2026-12-08:
 // valid text calls 11/12 there vs 0/12 with "# Tools" in system and 3-4/12
-// with neutral system headings).
-const toolSystemNote = "The client application may attach callable client-side functions and their call format to the user's message; follow those instructions."
+// with neutral system headings). The system message only carries the
+// decision-module head (toolCallHead) in front of the client's own text.
 
 // Delimiters of the tool block prepended to the last user message.
 const (
@@ -638,8 +674,8 @@ const (
 	toolBlockClose = "</client_functions>"
 )
 
-// injectToolPrompt adds the neutral note to the first system message
-// (creating one when missing) and prepends the tool block to the last
+// injectToolPrompt puts the decision-module head in front of the first
+// system message (creating one when missing) and prepends the tool block to the last
 // message, which the caller guarantees is a user message. A forced tool
 // choice also appends a reminder after the client text: without it the web
 // model answered a greeting under tool_choice=required in plain text (live
@@ -651,10 +687,10 @@ func injectToolPrompt(texts []roleText, tools *ToolSet) []roleText {
 	last := &texts[len(texts)-1]
 	last.text = ToolPrompt(tools) + "\n\n" + last.text + forcedToolReminder(tools)
 	if texts[0].role == RoleSystem {
-		texts[0].text = strings.TrimRight(texts[0].text, "\n") + "\n\n" + toolSystemNote
+		texts[0].text = toolCallHead + "\n\n" + texts[0].text
 		return texts
 	}
-	return append([]roleText{{role: RoleSystem, text: toolSystemNote}}, texts...)
+	return append([]roleText{{role: RoleSystem, text: toolCallHead}}, texts...)
 }
 
 // forcedToolReminder returns the reminder appended after the client text of

@@ -1,0 +1,146 @@
+{
+  "chat_system_user": {
+    "messages": [
+      {
+        "ID": "id-1",
+        "Role": "system",
+        "Text": "You are terse.",
+        "CreateTime": 1799999998
+      },
+      {
+        "ID": "id-2",
+        "Role": "user",
+        "Text": "hello",
+        "CreateTime": 1799999999
+      }
+    ],
+    "prompt_for_prepare": "hello",
+    "history_assistant_texts": null
+  },
+  "claude_history_tool_results_without_tools": {
+    "messages": [
+      {
+        "ID": "id-1",
+        "Role": "user",
+        "Text": "run",
+        "CreateTime": 1799999997
+      },
+      {
+        "ID": "id-2",
+        "Role": "assistant",
+        "Text": "\u003ctool_call\u003e{\"name\":\"get\",\"call_id\":\"c1\",\"arguments\":{\"k\":\"v\"}}\u003c/tool_call\u003e",
+        "CreateTime": 1799999998
+      },
+      {
+        "ID": "id-3",
+        "Role": "user",
+        "Text": "\u003ctool_result name=\"get\" call_id=\"c1\"\u003eok\u003c/tool_result\u003e",
+        "CreateTime": 1799999999
+      }
+    ],
+    "prompt_for_prepare": "\u003ctool_result name=\"get\" call_id=\"c1\"\u003eok\u003c/tool_result\u003e",
+    "history_assistant_texts": [
+      "\u003ctool_call\u003e{\"name\":\"get\",\"call_id\":\"c1\",\"arguments\":{\"k\":\"v\"}}\u003c/tool_call\u003e"
+    ]
+  },
+  "responses_compaction_trailing_assistant": {
+    "messages": [
+      {
+        "ID": "id-1",
+        "Role": "system",
+        "Text": "以下是此前对话的摘要：\nearlier we talked about cats",
+        "CreateTime": 1799999996
+      },
+      {
+        "ID": "id-2",
+        "Role": "user",
+        "Text": "and dogs?",
+        "CreateTime": 1799999997
+      },
+      {
+        "ID": "id-3",
+        "Role": "assistant",
+        "Text": "Dogs are loyal companions to humans.",
+        "CreateTime": 1799999998
+      },
+      {
+        "ID": "id-4",
+        "Role": "user",
+        "Text": "请继续。",
+        "CreateTime": 1799999999
+      }
+    ],
+    "prompt_for_prepare": "请继续。",
+    "history_assistant_texts": [
+      "Dogs are loyal companions to humans."
+    ]
+  },
+  "responses_instructions_developer_history": {
+    "messages": [
+      {
+        "ID": "id-1",
+        "Role": "system",
+        "Text": "You are a helpful assistant.",
+        "CreateTime": 1799999995
+      },
+      {
+        "ID": "id-2",
+        "Role": "system",
+        "Text": "Be terse.",
+        "CreateTime": 1799999996
+      },
+      {
+        "ID": "id-3",
+        "Role": "user",
+        "Text": "hi",
+        "CreateTime": 1799999997
+      },
+      {
+        "ID": "id-4",
+        "Role": "assistant",
+        "Text": "Hello! How can I help you today?",
+        "CreateTime": 1799999998
+      },
+      {
+        "ID": "id-5",
+        "Role": "user",
+        "Text": "tell me a joke",
+        "CreateTime": 1799999999
+      }
+    ],
+    "prompt_for_prepare": "tell me a joke",
+    "history_assistant_texts": [
+      "Hello! How can I help you today?"
+    ]
+  },
+  "responses_string_input": {
+    "messages": [
+      {
+        "ID": "id-1",
+        "Role": "system",
+        "Text": "sys",
+        "CreateTime": 1799999998
+      },
+      {
+        "ID": "id-2",
+        "Role": "user",
+        "Text": "Say hello",
+        "CreateTime": 1799999999
+      }
+    ],
+    "prompt_for_prepare": "Say hello",
+    "history_assistant_texts": null
+  },
+  "responses_tool_choice_none": {
+    "messages": [
+      {
+        "ID": "id-1",
+        "Role": "user",
+        "Text": "hi",
+        "CreateTime": 1799999999
+      }
+    ],
+    "prompt_for_prepare": "hi",
+    "history_assistant_texts": null
+  }
+}

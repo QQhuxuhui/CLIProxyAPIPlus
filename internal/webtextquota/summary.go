@@ -80,10 +80,18 @@ type Summary struct {
 	MessagesLeft      *int       `json:"messages_left"`
 	SentLastHour      int        `json:"sent_last_hour"`
 	Capped429LastHour int        `json:"capped429_last_hour"`
-	Trend             []Point    `json:"trend"`
-	Scan              ScanStatus `json:"scan"`
-	Settings          Settings   `json:"settings"`
-	GeneratedAt       time.Time  `json:"generated_at"`
+	// CapacityTotal is the hourly capacity of the accounts that have at least
+	// one eligible credential (ignoring the hourly cap) × cap; nil when the cap
+	// is 0 (unlimited).
+	CapacityTotal *int `json:"capacity_total"`
+	// CapacityUsed is the estimated consumption of the same accounts this
+	// hour: Σ min(count, cap), a capped account counting as cap. With cap 0 it
+	// is the pool's sends in the last hour.
+	CapacityUsed int        `json:"capacity_used"`
+	Trend        []Point    `json:"trend"`
+	Scan         ScanStatus `json:"scan"`
+	Settings     Settings   `json:"settings"`
+	GeneratedAt  time.Time  `json:"generated_at"`
 }
 
 // Row is one upstream account.
@@ -105,6 +113,9 @@ type Row struct {
 
 	cappedUntil time.Time
 	left        int
+	// anyEligible is set when at least one credential is eligible ignoring
+	// the hourly cap; such accounts form the capacity set (D16).
+	anyEligible bool
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -216,9 +227,18 @@ func (s *Service) report() (Summary, []Row) {
 	s.mu.Unlock()
 
 	left := 0
+	capacityAccounts, capacityUsed := 0, 0
 	var earliest time.Time
 	for _, row := range rows {
 		summary.Total++
+		if row.anyEligible {
+			capacityAccounts++
+			if row.Status == StatusCapped {
+				capacityUsed += limit
+			} else {
+				capacityUsed += min(row.Used, limit)
+			}
+		}
 		switch row.Status {
 		case StatusCapped:
 			summary.Capped++
@@ -239,6 +259,11 @@ func (s *Service) report() (Summary, []Row) {
 	summary.EarliestRecover = timePtr(earliest)
 	if limit > 0 {
 		summary.MessagesLeft = &left
+		total := capacityAccounts * limit
+		summary.CapacityTotal = &total
+		summary.CapacityUsed = capacityUsed
+	} else {
+		summary.CapacityUsed = summary.SentLastHour
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
@@ -299,6 +324,7 @@ func (s *Service) buildRowLocked(key string, members []*Credential, c coreauth.W
 	}
 	row.Used = used
 	row.left = max(0, limit-used-reserved)
+	row.anyEligible = anyEligible
 
 	switch {
 	case c.Until.After(now):

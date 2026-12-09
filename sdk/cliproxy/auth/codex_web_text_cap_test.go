@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
 
@@ -209,12 +210,14 @@ func streamWebText(m *Manager, model string, opts cliproxyexecutor.Options) erro
 // requireCapCooldown asserts a model cooldown error whose Retry-After matches want.
 func requireCapCooldown(t *testing.T, err error, want time.Time) {
 	t.Helper()
-	var cooldown *modelCooldownError
-	if !errors.As(err, &cooldown) {
-		t.Fatalf("error = %T %v, want model cooldown", err, err)
+	// The internal all-capped cooldown leaves Execute as the public
+	// rate_limited error with the configured status and its Retry-After.
+	var public *webtextclient.Error
+	if !errors.As(err, &public) || public.Code != webtextclient.CodeRateLimited {
+		t.Fatalf("error = %T %v, want the public rate_limited error", err, err)
 	}
-	if statusCodeFromError(err) != http.StatusTooManyRequests {
-		t.Fatalf("status = %d, want 429", statusCodeFromError(err))
+	if statusCodeFromError(err) != webtextclient.DefaultStatus {
+		t.Fatalf("status = %d, want %d", statusCodeFromError(err), webtextclient.DefaultStatus)
 	}
 	header := SafeResponseHeaders(err).Get("Retry-After")
 	got, errAtoi := strconv.Atoi(header)
@@ -652,11 +655,12 @@ func TestWebTextFinalErrorSingleCredentialRetry(t *testing.T) {
 				a := f.add(t, "a", "a", webTextTestAlias)
 				f.add(t, "b", "b", webTextTestAlias)
 				f.capOnSend("a", time.Now().Add(35*time.Minute))
+				// Internally the original cap error is kept (no all-capped
+				// cooldown); publicly it is rate limited until its own reset.
 				err := execWebText(f.m, webTextTestAlias, cliproxyexecutor.Options{})
-				var capErr *capTestError
-				var cooldown *modelCooldownError
-				if !errors.As(err, &capErr) || errors.As(err, &cooldown) {
-					t.Fatalf("error = %T %v, want the original cap error", err, err)
+				var public *webtextclient.Error
+				if !errors.As(err, &public) || public.Code != webtextclient.CodeRateLimited {
+					t.Fatalf("error = %T %v, want the public rate_limited error", err, err)
 				}
 				if calls := f.e.Calls(); len(calls) != 1 || calls[0] != a {
 					t.Fatalf("calls = %v", calls)

@@ -610,6 +610,8 @@
   .wt-alias-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .wt-alias-head label { display: flex; align-items: center; gap: 10px; flex: 1 1 260px; max-width: 420px; font-size: 12px; color: var(--text-3); white-space: nowrap; }
   .wt-alias-head .wt-input { font-family: var(--mono); font-size: 13px; }
+  .wt-alias-head label.wt-proto { flex: 0 0 auto; max-width: none; }
+  .wt-alias-head label.wt-proto select { width: 128px; padding: 0 8px; }
   .wt-alias-card .data-table td { padding: 6px 8px; }
   .wt-alias-card .data-table th { padding: 8px; }
   .wt-alias-card .wt-table-wrap { background: var(--surface); }
@@ -639,6 +641,17 @@
   .wt-q-cards .pool-metric strong.wt-q-bad { color: var(--danger); }
   .wt-q-cards .pool-metric strong.wt-q-muted { color: var(--text-3); }
   .wt-q-cards .pool-metric small { display: block; margin-top: 4px; font-size: 12px; color: var(--text-3); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  /* Hourly capacity: one full-width row between the state cards and the message cards. */
+  .wt-q-cards .wt-q-cap { grid-column: 1 / -1; }
+  .wt-q-cap-head { display: flex; align-items: center; gap: 8px; }
+  .wt-q-est { padding: 0 6px; font-size: 11px; line-height: 18px; color: var(--text-3); border: 1px solid var(--line-2); border-radius: 4px; letter-spacing: 0; }
+  .wt-q-cap-body { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-top: 8px; }
+  .wt-q-cards .wt-q-cap strong { margin-top: 0; }
+  .wt-q-cap-pct { font-size: 13px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .wt-q-cap-track { flex: 1 1 220px; align-self: center; height: 6px; overflow: hidden; background: var(--surface-3); border-radius: 6px; }
+  .wt-q-cap-track span { display: block; height: 100%; background: var(--accent); border-radius: 6px; }
+  .wt-q-cap.wt-q-full .wt-q-cap-track span { background: var(--warn); }
+  .wt-q-cap.wt-q-full .wt-q-cap-pct { color: var(--warn); }
   .wt-q-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
   .wt-q-head h4 { margin: 0; }
   .wt-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--field); border: 1px solid var(--line-2); border-radius: 8px; }
@@ -3862,8 +3875,12 @@
         'messages-per-hour': raw['messages-per-hour'] == null || raw['messages-per-hour'] === '' ? '' : raw['messages-per-hour'],
         mphLoaded: Object.prototype.hasOwnProperty.call(raw, 'messages-per-hour'),
         models: (raw.models || []).map(function (m) {
+          // tool-protocol keeps the loaded value ('' when absent); tpLoaded remembers it so 「自动」 can omit the key again.
+          var tp = m['tool-protocol'] == null ? '' : String(m['tool-protocol']);
           return {
             alias: String(m.alias || ''),
+            'tool-protocol': tp,
+            tpLoaded: tp,
             candidates: (m.candidates || []).map(function (c) {
               return { model: String(c.model || ''), 'thinking-effort': !!c['thinking-effort'], 'context-limit-tokens': num(c['context-limit-tokens'], 0), 'max-chars': num(c['max-chars'], 0) };
             })
@@ -3906,17 +3923,19 @@
       var mph = WebTextLogic.mphField(draft['messages-per-hour']);
       if (draft.mphLoaded || mph !== '') out['messages-per-hour'] = mph === '' ? null : mph;
       out.models = (draft.models || []).map(function (m) {
-        return {
-          alias: String(m.alias || '').trim(),
-          candidates: (m.candidates || []).map(function (c) {
+        var model = { alias: String(m.alias || '').trim() };
+        // An empty tool-protocol is omitted: the server then keeps the value on disk for that alias.
+        var tp = String(m['tool-protocol'] || '').trim();
+        if (tp !== '') model['tool-protocol'] = tp;
+        model.candidates = (m.candidates || []).map(function (c) {
             var item = { model: String(c.model || '').trim() };
             if (c['thinking-effort']) item['thinking-effort'] = true;
             var ctx = P(c['context-limit-tokens']), max = P(c['max-chars']);
             if (ctx !== 0) item['context-limit-tokens'] = ctx;
             if (max !== 0) item['max-chars'] = max;
             return item;
-          })
-        };
+        });
+        return model;
       });
       return out;
     },
@@ -3958,6 +3977,24 @@
         });
       });
       return out;
+    },
+    TOOL_PROTOCOLS: [{ value: 'auto', label: '自动' }, { value: 'tool_call', label: 'tool_call' }, { value: 'action', label: 'action' }],
+    // toolProtocolChoice is the select value for a draft alias: '' and 'auto' both read as 自动.
+    toolProtocolChoice: function (model) {
+      var tp = String((model && model['tool-protocol']) || '').trim().toLowerCase();
+      return tp === '' ? 'auto' : tp;
+    },
+    // setToolProtocol applies a select value to a draft alias (mutates it). Choosing 自动 on an alias that was
+    // loaded without a value (or new) goes back to '' so the key stays omitted; otherwise 自动 is sent as 'auto'.
+    setToolProtocol: function (model, value) {
+      if (!model) return;
+      var v = String(value || '').trim().toLowerCase();
+      if (v === '' || v === 'auto') {
+        var loaded = String(model.tpLoaded || '').trim().toLowerCase();
+        model['tool-protocol'] = loaded === '' ? '' : 'auto';
+        return;
+      }
+      model['tool-protocol'] = v;
     },
     findAlias: function (draft, name) {
       var key = String(name || '').trim().toLowerCase();
@@ -4089,6 +4126,10 @@
           earliestRecover: t(s.earliest_recover),
           messagesLeft: s.messages_left == null || !isFinite(Number(s.messages_left)) ? null : Number(s.messages_left),
           sentLastHour: C(s.sent_last_hour), capped429LastHour: C(s.capped429_last_hour),
+          // capacityTotal: null = unlimited (cap 0) or an older server without the field (capacityKnown false).
+          capacityKnown: Object.prototype.hasOwnProperty.call(s, 'capacity_total'),
+          capacityTotal: s.capacity_total == null || !isFinite(Number(s.capacity_total)) ? null : C(s.capacity_total),
+          capacityUsed: C(s.capacity_used),
           trend: (Array.isArray(s.trend) ? s.trend : []).map(function (p) {
             return { t: Date.parse((p && p.minute) || ''), sent: C(p && p.sent), capped429: C(p && p.capped429) };
           }).filter(function (p) { return !isNaN(p.t); }),
@@ -4199,6 +4240,19 @@
     usedRatio: function (row) { return row.cap > 0 ? Math.min(1, row.used / row.cap) : 0; },
     messagesLeftText: function (summary) {
       return summary.messagesLeft == null ? '未知' : summary.messagesLeft.toLocaleString('en-US');
+    },
+    // capacityView describes the 「本小时已用 / 总容量」 card: used / total with a percent bar, or the last-hour
+    // send count when the cap is 0 (unlimited). Empty pools read 0 / 0 without a percent.
+    capacityView: function (summary) {
+      var fmt = function (n) { return n.toLocaleString('en-US'); };
+      if (!summary || !summary.capacityKnown) return { mode: 'unknown', text: '—', percent: null, ratio: 0, full: false };
+      if (summary.capacityTotal == null) {
+        return { mode: 'unlimited', text: '最近 1 小时发送 ' + fmt(summary.capacityUsed) + ' · 不限', percent: null, ratio: 0, full: false };
+      }
+      var total = summary.capacityTotal, used = summary.capacityUsed;
+      var ratio = total > 0 ? Math.min(1, used / total) : 0;
+      var percent = total > 0 ? Math.min(100, Math.round(used / total * 100)) : null;
+      return { mode: 'capped', text: fmt(used) + ' / ' + fmt(total), percent: percent, ratio: ratio, full: total > 0 && used >= total };
     },
     capText: function (cap) { return cap > 0 ? String(cap) : '不限'; },
     // scanProgress summarizes summary.scan for display.
@@ -4497,6 +4551,8 @@
       '</div><h4 class="mt-5 mb-3">别名（' + d.models.length + '）</h4><div class="wt-aliases">';
     d.models.forEach(function (m, ai) {
       html += '<div class="wt-alias-card"><div class="wt-alias-head"><label>别名<input class="wt-input" type="text" spellcheck="false" data-wt-a="alias" data-ai="' + ai + '" value="' + escapeHtml(m.alias) + '" placeholder="客户端使用的模型名"' + dis + '></label>' +
+        '<label class="wt-proto">工具协议<select class="wt-input" data-wt-a="tool-protocol" data-ai="' + ai + '" title="有工具的请求使用的协议；自动由服务端决定"' + dis + '>' +
+        WebTextLogic.TOOL_PROTOCOLS.map(function (o) { return '<option value="' + o.value + '"' + (WebTextLogic.toolProtocolChoice(m) === o.value ? ' selected' : '') + '>' + o.label + '</option>'; }).join('') + '</select></label>' +
         '<span class="pv-note">' + m.candidates.length + ' 个候选，按顺序选用</span><span class="flex-1"></span>' +
         '<button type="button" class="wt-text-btn" data-wt-act="del-alias" data-ai="' + ai + '"' + dis + '>删除别名</button></div>' +
         '<div class="wt-table-wrap"><table class="data-table"><thead><tr><th>#</th><th>模型（支持 * 通配）</th><th>thinking-effort</th><th>上下文上限（token）</th><th>字数上限（-1 不限）</th><th>调整</th></tr></thead><tbody>';
@@ -4543,6 +4599,7 @@
     else if (g === 'messages-per-hour') d[g] = WebTextLogic.mphField(t.value);
     else if (g) d[g] = WebTextLogic.parseIntField(t.value);
     else if (a === 'alias' && d.models[ai]) { d.models[ai].alias = t.value; wtRenderCatalog(); }
+    else if (a === 'tool-protocol' && d.models[ai]) WebTextLogic.setToolProtocol(d.models[ai], t.value);
     else if (c && d.models[ai] && d.models[ai].candidates[ci]) {
       var cand = d.models[ai].candidates[ci];
       if (c === 'thinking-effort') cand[c] = t.checked;
@@ -4772,6 +4829,16 @@
     wtQEl('alert').hidden = true;
     wtQEl('body').hidden = true;
   }
+  // wtCapacityCard renders the full-width 「本小时已用 / 总容量」 card.
+  function wtCapacityCard(view) {
+    var pct = view.percent == null ? '' : '<span class="wt-q-cap-pct">' + view.percent + '%</span>';
+    var bar = view.mode === 'capped' ? '<span class="wt-q-cap-track" role="img" aria-label="已用 ' + (view.percent == null ? 0 : view.percent) + '%"><span style="width:' + Math.round(view.ratio * 100) + '%"></span></span>' : '';
+    var note = view.mode === 'capped' ? '可承接账号 × 每号上限；已用含上游 429 与校正计入的消耗，被限账号按上限计'
+      : (view.mode === 'unlimited' ? '每号上限为 0：只统计，不限额' : '服务端未提供容量数据');
+    return '<div class="pool-metric wt-q-cap' + (view.full ? ' wt-q-full' : '') + '"><span class="wt-q-cap-head">本小时已用 / 总容量<span class="wt-q-est">估算</span></span>' +
+      '<span class="wt-q-cap-body"><strong' + (view.mode === 'unknown' ? ' class="wt-q-muted"' : '') + '>' + escapeHtml(view.text) + '</strong>' + pct + bar + '</span>' +
+      '<small>' + note + '</small></div>';
+  }
   function wtRenderQuota() {
     var q = wt.quota, v = q.data, L = WebTextQuotaLogic;
     if (!v) return;
@@ -4792,6 +4859,7 @@
       metric('失效', fmt(s.invalid), s.invalid ? 'wt-q-bad' : ''),
       metric('禁用', fmt(s.disabled)),
       metric('不可承接', fmt(s.ineligible)),
+      wtCapacityCard(L.capacityView(s)),
       metric('本小时剩余估算', escapeHtml(L.messagesLeftText(s)), s.messagesLeft == null ? 'wt-q-muted' : '', s.messagesLeft == null ? '本地计数已关闭' : '可用账号剩余消息数', true),
       metric('每号上限', escapeHtml(L.capText(s.cap)), s.cap ? '' : 'wt-q-muted', s.cap ? '条消息 / 小时' : '只统计不限额', true),
       metric('近 1 小时发送', fmt(s.sentLastHour), '', '上游 429 <b style="color:' + (s.capped429LastHour ? 'var(--danger)' : 'inherit') + ';font-weight:600">' + fmt(s.capped429LastHour) + '</b> 次', true)

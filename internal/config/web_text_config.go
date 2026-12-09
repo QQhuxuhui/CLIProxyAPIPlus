@@ -37,6 +37,25 @@ const (
 	minWebTextDiscoveryInterval = time.Minute
 )
 
+// Web-text tool protocols (WebTextModel.ToolProtocol). An empty value means auto.
+const (
+	WebTextToolProtocolAuto     = "auto"
+	WebTextToolProtocolToolCall = "tool_call"
+	WebTextToolProtocolAction   = "action"
+)
+
+// normalizeWebTextToolProtocol trims and lowercases a tool protocol value and
+// reports whether it is valid ("" means auto).
+func normalizeWebTextToolProtocol(value string) (string, bool) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "", WebTextToolProtocolAuto, WebTextToolProtocolToolCall, WebTextToolProtocolAction:
+		return value, true
+	default:
+		return "", false
+	}
+}
+
 // WebTextCandidate is one upstream ChatGPT web model that can serve a web-text alias.
 type WebTextCandidate struct {
 	Model              string `yaml:"model" json:"model"`
@@ -49,6 +68,9 @@ type WebTextCandidate struct {
 type WebTextModel struct {
 	Alias      string             `yaml:"alias" json:"alias"`
 	Candidates []WebTextCandidate `yaml:"candidates" json:"candidates"`
+	// ToolProtocol selects the tool calling protocol for requests with active
+	// tools: "auto" (default when empty), "tool_call" or "action".
+	ToolProtocol string `yaml:"tool-protocol,omitempty" json:"tool-protocol,omitempty"`
 }
 
 // WebTextConfig configures the ChatGPT web text line (/backend-api/f/conversation).
@@ -168,8 +190,12 @@ func (c *WebTextConfig) Normalize() []string {
 			warnings = append(warnings, fmt.Sprintf("web-text alias %q has no candidates; dropped", alias))
 			continue
 		}
+		toolProtocol, validProtocol := normalizeWebTextToolProtocol(model.ToolProtocol)
+		if !validProtocol {
+			warnings = append(warnings, fmt.Sprintf("web-text alias %q tool-protocol %q is invalid (auto, tool_call or action); using auto", alias, model.ToolProtocol))
+		}
 		seen[key] = struct{}{}
-		models = append(models, WebTextModel{Alias: alias, Candidates: candidates})
+		models = append(models, WebTextModel{Alias: alias, Candidates: candidates, ToolProtocol: toolProtocol})
 	}
 	c.Models = models
 	return warnings

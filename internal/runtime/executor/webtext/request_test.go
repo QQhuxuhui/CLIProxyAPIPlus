@@ -34,8 +34,10 @@ func build(t *testing.T, source string, original, body string) (*Request, error)
 		Body:          []byte(body),
 		Parallel:      ParallelToolCalls([]byte(body)),
 		GatewayStatus: 529,
-		Now:           fixedNow,
-		NewID:         seqIDs(),
+		// The <tool_call> protocol tests pin tool_call; ACTION has its own tests.
+		ToolProtocol: toolProtocolToolCall,
+		Now:          fixedNow,
+		NewID:        seqIDs(),
 	})
 }
 
@@ -226,7 +228,7 @@ func TestBuildToolHistoryPairing(t *testing.T) {
 	if req.Messages[5].Text != ToolPrompt(req.Tools)+"\n\n"+lastResult {
 		t.Fatalf("custom result = %q", req.Messages[5].Text)
 	}
-	if req.Messages[0].Role != RoleSystem || req.Messages[0].Text != toolSystemNote {
+	if req.Messages[0].Role != RoleSystem || req.Messages[0].Text != toolCallHead {
 		t.Fatalf("system = %+v", req.Messages[0])
 	}
 	if req.PromptForPrepare != lastResult {
@@ -522,7 +524,7 @@ func TestBuildToolPromptPlacement(t *testing.T) {
 		t.Fatalf("messages = %+v", req.Messages)
 	}
 	sys, user := req.Messages[0], req.Messages[1]
-	if sys.Role != RoleSystem || sys.Text != "Be brief.\n\n"+toolSystemNote {
+	if sys.Role != RoleSystem || sys.Text != toolCallHead+"\n\nBe brief." {
 		t.Fatalf("system = %q", sys.Text)
 	}
 	for _, banned := range []string{"# Tools", "Tool call protocol", "<tools>", "get_weather"} {
@@ -545,7 +547,7 @@ func TestBuildToolPromptPlacement(t *testing.T) {
 	body = `{"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}],"tools":[{"type":"function","name":"f","strict":false}]}`
 	req = mustBuild(t, formatResponses, body, body)
 	last := req.Messages[len(req.Messages)-1]
-	if req.Messages[0].Text != toolSystemNote || last.Role != RoleUser || last.Text != ToolPrompt(req.Tools)+"\n\n"+continuePrompt || req.PromptForPrepare != continuePrompt {
+	if req.Messages[0].Text != toolCallHead || last.Role != RoleUser || last.Text != ToolPrompt(req.Tools)+"\n\n"+continuePrompt || req.PromptForPrepare != continuePrompt {
 		t.Fatalf("messages = %+v", req.Messages)
 	}
 }
