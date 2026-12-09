@@ -1485,17 +1485,21 @@ func (m *Manager) updateSessionAffinity(result Result) {
 
 func (m *Manager) recordExecutionResult(ctx context.Context, result Result, auth *Auth, ephemeral bool) {
 	if isLocalTerminalResult(result) {
+		noteWebTextAttempt(ctx, result, auth)
 		return
 	}
 	if !ephemeral {
 		// Successes only refresh counters and clear recovered state, so they may be applied
 		// a moment later in a batch; failures update cooldowns that the next pick must see.
 		if result.Success && m.enqueueSuccessResult(ctx, result, auth) {
+			noteWebTextAttempt(ctx, result, auth)
 			return
 		}
+		// markExecutionResult notes the web-text attempt.
 		m.markExecutionResult(ctx, result, auth)
 		return
 	}
+	noteWebTextAttempt(ctx, result, auth)
 	m.reportHomeResult(ctx, result, auth)
 }
 
@@ -2980,7 +2984,8 @@ func webTextCapResult(auth *Auth, modelKey string, result Result) bool {
 }
 
 // applyWebTextCapFallback applies the cap carried by a result when the quota
-// hook did not (service not started). Nothing is counted here.
+// hook did not (service not started), with the source of the signal. Nothing
+// is counted here.
 func (m *Manager) applyWebTextCapFallback(ctx context.Context, result Result, key string) {
 	hint := result.webTextCap
 	if hint == nil || hint.applied || result.Success || !strings.EqualFold(strings.TrimSpace(result.Provider), "codex") {
@@ -2999,7 +3004,13 @@ func (m *Manager) applyWebTextCapFallback(ctx context.Context, result Result, ke
 	if !until.After(webTextCapNow()) {
 		until = webTextCapNow().Add(time.Hour)
 	}
-	m.ApplyCodexWebTextCap(ctx, key, WebTextCapUpdate{Until: until, Source: WebTextCapSource429})
+	// The signal names its source: an in-stream usage limit keeps its stream
+	// hold even when the quota hook is not registered.
+	source := hint.source
+	if source == "" {
+		source = WebTextCapSource429
+	}
+	m.ApplyCodexWebTextCap(ctx, key, WebTextCapUpdate{Until: until, Source: source})
 }
 
 // isCanceledResultError reports whether a status-less failure was caused by

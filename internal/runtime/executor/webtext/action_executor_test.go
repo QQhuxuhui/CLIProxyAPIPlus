@@ -251,6 +251,7 @@ func (l *limitedHook) Reserve(*cliproxyauth.Auth, time.Time) (Ticket, error) {
 
 func (l *limitedHook) EstimateRecover(string, time.Time) time.Time { return time.Time{} }
 func (l *limitedHook) OnHourlyCap(string, time.Time) time.Time     { return time.Time{} }
+func (l *limitedHook) OnStreamLimit(string, time.Time) time.Time   { return time.Time{} }
 
 // A retry that cannot reserve quota ends like a failed fallback.
 func TestActionRetryReservationFailure(t *testing.T) {

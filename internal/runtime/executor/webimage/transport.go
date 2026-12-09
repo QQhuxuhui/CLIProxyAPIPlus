@@ -34,6 +34,10 @@ type ConversationRequest struct {
 	// exhausted nothing is sent and OpenConversation returns
 	// ErrSendBudgetExhausted.
 	CountSend bool
+	// OnSend, when set, receives the send ticket drawn for this POST (nil
+	// when no budget is attached), so the caller can refund a send that an
+	// account-level rejection made void.
+	OnSend func(*cliproxyexecutor.SendTicket)
 }
 
 // SendBudgetError reports that the logical request may not send another
@@ -180,9 +184,17 @@ func (e *Executor) OpenConversation(ctx context.Context, creds Credentials, req 
 	}
 	// The send budget is drawn right before the POST is handed to the HTTP
 	// client, so prepare or bootstrap failures never consume it.
-	if req.CountSend && !cliproxyexecutor.TakeWebTextSend(ctx) {
-		return nil, ErrSendBudgetExhausted
+	if req.CountSend {
+		ticket, ok := cliproxyexecutor.TakeWebTextSendTicket(ctx)
+		if !ok {
+			return nil, ErrSendBudgetExhausted
+		}
+		if req.OnSend != nil {
+			req.OnSend(ticket)
+		}
 	}
+	// Live metrics: every conversation POST counts as a send (§4.6).
+	cliproxyexecutor.NoteWebTextConversationSend(ctx)
 	response, errDo := session.Client.Do(request)
 	if errDo != nil {
 		if errContext := preserveContextError(errDo); errContext != nil {

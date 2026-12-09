@@ -1,0 +1,68 @@
+# 实现完成并验证通过
+
+## 修复内容
+
+`Bucket` 的令牌改为 `float64` 连续累积，并在补充时限制最大值为 `Burst`，修复了两个线上问题：
+
+- 空闲很久后不会积累超过 `burst` 的令牌。
+- `rate=0.5` 这类低于 1 的速率不会因为每次取整而丢失小数令牌；例如每 300ms 请求一次，也会持续累积，约 2 秒后获得完整令牌。
+
+所有 `Bucket` 方法均使用互斥锁保护内部状态。
+
+## 新增功能
+
+已实现：
+
+```go
+func (b *Bucket) AllowN(n int) bool
+func (b *Bucket) Wait() time.Duration
+```
+
+其中：
+
+- `Allow()` 等价于 `AllowN(1)`
+- `n <= 0` 返回 `true`，不消费
+- `n > Burst` 返回 `false`
+- 令牌不足时 `AllowN` 不扣令牌
+- `Wait()` 不消费令牌
+- `Tokens()` 仍返回向下取整后的整数令牌数
+
+还新增了并发安全的 keyed limiter：
+
+```go
+type Keyed struct { ... }
+
+func NewKeyed(rate float64, burst int, clock Clock) *Keyed
+func (k *Keyed) Allow(key string) bool
+func (k *Keyed) Len() int
+func (k *Keyed) Prune(idle time.Duration) int
+```
+
+每个 key 首次出现时都是独立的满桶，`Prune` 根据最近一次 `Allow` 的时间清理闲置 key。
+
+## 测试
+
+补充了以下覆盖：
+
+- 长时间空闲后仍受 `Burst` 上限约束
+- 小数速率连续累积
+- `AllowN`
+- `Wait`
+- keyed bucket 隔离
+- `Keyed.Prune`
+- 并发调用
+
+验证结果：
+
+```text
+go test ./...
+ok example.com/ratelimit
+
+go test -race ./...
+ok example.com/ratelimit
+
+go vet ./...
+无报错
+```
+
+修改文件为 `bucket.go` 和 `bucket_test.go`。

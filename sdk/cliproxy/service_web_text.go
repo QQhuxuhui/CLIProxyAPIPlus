@@ -23,7 +23,7 @@ import (
 
 // webTextThinkingLevels are the reasoning levels registered on web-text aliases,
 // so the thinking pipeline keeps the request effort and "(level)" suffixes.
-var webTextThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+var webTextThinkingLevels = webtext.ThinkingLevels
 
 // webTextDiscoveryRetryInterval is the retry period before the first
 // successful discovery and the base of the failure backoff.

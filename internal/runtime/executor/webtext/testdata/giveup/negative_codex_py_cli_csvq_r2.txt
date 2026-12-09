@@ -1,0 +1,8 @@
+已实现 `csvq`，仅使用 Python 标准库。
+
+- `csvq/__main__.py:29` 实现 where 解析、数字/字符串比较、`~` 不区分大小写包含。
+- `csvq/__main__.py:99` 实现稳定排序、自动数字排序、空值始终置后，并支持 `--sort -KEY`。
+- `csvq/__main__.py:114` 实现 `csv` / `json` / `table` 三种输出及 `--count`。
+- `csvq/__main__.py:170` 实现 select、多个 where、sort、limit、stdin 和完整错误处理。
+- `tests/test_csvq.py:23` 新增 12 个测试，覆盖查询、排序、格式、stdin 和错误场景。
+- 已运行 `python3 -m unittest discover -s tests -v`，12 个测试全部通过；另外验证了 table 输出及未知列退出码为 2。

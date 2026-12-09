@@ -14,6 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
 
 // UsageEstimatedHeader marks responses whose usage was estimated locally (web
@@ -93,6 +94,48 @@ func markWebTextRequestLog(ctx context.Context, model string) (context.Context, 
 		return ctx, nil
 	}
 	return ctx, webTextConfigChangedError()
+}
+
+// beginWebTextLogicalRequest creates the logical request state of a request
+// the handler routed to the web text line, once the route is decided and
+// before the first selection (spec D7). The state carries the send budget,
+// the ACTION fallback mark, the tool-protocol pin and the live metrics through
+// the handler's first-byte retries and the Manager's account switching.
+// owned reports whether this call created it; the handler then settles it.
+func beginWebTextLogicalRequest(ctx context.Context, model string) (_ context.Context, owned bool) {
+	if ctx == nil || !routedAsWebText(ctx) {
+		return ctx, false
+	}
+	return coreauth.WithWebTextLogicalRequest(ctx, model)
+}
+
+// settleWebTextLogicalRequest settles the logical request of ctx with the
+// final outcome of the handler.
+func settleWebTextLogicalRequest(ctx context.Context, outcome pluginapi.RequestCompletionOutcome, err error) {
+	switch outcome {
+	case pluginapi.RequestCompletionSucceeded:
+		err = nil
+	case pluginapi.RequestCompletionCanceled:
+		err = context.Canceled
+	default:
+		if err == nil {
+			err = errors.New("web text request failed")
+		}
+	}
+	coreexecutor.SettleWebTextLogicalRequest(ctx, err)
+}
+
+// settleWebTextHandlerError settles an owned logical request that ends with a
+// handler error before the lifecycle tracker exists (validation failures).
+func settleWebTextHandlerError(ctx context.Context, owned bool, msg *interfaces.ErrorMessage) {
+	if !owned {
+		return
+	}
+	var err error
+	if msg != nil {
+		err = msg.Error
+	}
+	settleWebTextLogicalRequest(ctx, pluginapi.RequestCompletionFailed, err)
 }
 
 // webTextConfigChangedError is the public error of the web_text_config_changed

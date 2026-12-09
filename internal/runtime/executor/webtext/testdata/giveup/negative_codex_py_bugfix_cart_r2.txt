@@ -1,0 +1,9 @@
+已修复 4 个结算问题并补齐回归测试：
+
+- `shop/cart.py:17`：同一 SKU 重复加入时累加数量，不再覆盖原数量。
+- `shop/promotions.py:19`：百分比折扣改为按整单小计计算一次，并通过 `ROUND_HALF_UP` 四舍五入到分。
+- `shop/promotions.py:47`：`BuyXGetY` 只对完整的 `x + y` 组生效；买 2 不送、买 3 送 1、买 4 仍只送 1。
+- `shop/pricing.py:10`：总折扣限制在 `0..subtotal`，保证实付不为负且展示折扣不超过小计。
+- `tests/test_cart_basic.py:30`：新增上述四类场景的回归测试，包括 0.25 元订单 9 折应优惠 0.03 元的财务口径。
+
+验证结果：`python3 -m pytest -q` 全部通过，`7 passed`；`git diff --check` 也通过。

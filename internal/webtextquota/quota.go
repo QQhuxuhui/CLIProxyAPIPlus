@@ -148,6 +148,37 @@ func (s *Service) OnHourlyCap(accountKey string, now time.Time) time.Time {
 	return until
 }
 
+// OnStreamLimit is the single counting entry of an in-stream usage limit
+// (spec §4.1): it counts it apart from the 429s, applies the cap with Source
+// stream_limit (which also sets the stream hold, so an empty init cannot lift
+// it) and starts the init correction. The estimate is the end of the current
+// window when known and in the future, otherwise now+60m.
+func (s *Service) OnStreamLimit(accountKey string, now time.Time) time.Time {
+	until := s.EstimateRecover(accountKey, now)
+	if accountKey == "" {
+		return until
+	}
+	s.mu.Lock()
+	account := s.accountLocked(accountKey)
+	account.CountStreamLimit++
+	account.LastStreamLimitAt = now.UTC()
+	s.history.addStreamLimit(now)
+	s.dirty = true
+	s.mu.Unlock()
+	manager := s.currentManager()
+	if manager == nil {
+		s.persistIfStopped(accountKey)
+		return until
+	}
+	applied, _ := manager.ApplyCodexWebTextCap(context.Background(), accountKey, coreauth.WebTextCapUpdate{Until: until, Source: coreauth.WebTextCapSourceStreamLimit})
+	s.requestCorrection(accountKey)
+	s.persistIfStopped(accountKey)
+	if effective := applied.EffectiveUntil(); effective.After(until) {
+		return effective
+	}
+	return until
+}
+
 // requestCorrection merges init corrections per account: one in flight, a
 // later request only raises the pending version, and a finished correction
 // is followed by one more for the latest version when it changed (D31).

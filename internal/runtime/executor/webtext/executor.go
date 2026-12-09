@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
@@ -122,6 +123,11 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if errValidate := ValidateOriginal(from.String(), original, status); errValidate != nil {
 		return nil, errValidate
 	}
+	// An explicit reasoning level outside the alias range is rejected before
+	// the generic conversion could lower it (U2).
+	if errReasoning := validateReasoning(req.Model, from.String(), original); errReasoning != nil {
+		return nil, errReasoning
+	}
 	alias := thinking.ParseSuffix(req.Model).ModelName
 	to := sdktranslator.FormatCodex
 	originalPayload := req.Payload
@@ -175,6 +181,42 @@ type attempt struct {
 	release     func()
 	resp        *http.Response
 	inputTokens int
+	// accountKey is the upstream account captured when the request was sent.
+	accountKey string
+	// send is the send ticket of this conversation POST (nil when the POST
+	// did not draw from a send budget).
+	send *cliproxyexecutor.SendTicket
+	// In-stream usage limit: seen once the limit frame was read, with the
+	// cooldown end and whether it was applied for good.
+	limitSeen    bool
+	limitReset   time.Time
+	limitApplied bool
+}
+
+// noteStreamLimit applies the cooldown of an in-stream usage limit as soon as
+// the limit frame was read, once per attempt and before any cancellation
+// check, so a client that goes away at the same moment cannot skip it.
+func (a *attempt) noteStreamLimit(ctx context.Context, proc *Processor) {
+	if a == nil || a.limitSeen || proc == nil || !proc.StreamLimited() {
+		return
+	}
+	a.limitSeen = true
+	a.limitReset, a.limitApplied = applyStreamLimit(ctx, a.accountKey, nowFunc())
+	counters.streamLimit.Add(1)
+}
+
+// streamLimitError converts the finish error of an attempt that ended with
+// the in-stream usage limit into the account hourly cap. A reply without any
+// content or call gives its send back to the logical request's budget.
+func (a *attempt) streamLimitError(ctx context.Context, proc *Processor, err error) error {
+	if a == nil || err == nil || proc == nil || !proc.StreamLimited() {
+		return err
+	}
+	a.noteStreamLimit(ctx, proc)
+	if !proc.Produced() {
+		a.send.Refund()
+	}
+	return &HourlyCapError{AccountKey: a.accountKey, ResetAt: a.limitReset, Applied: a.limitApplied, Source: cliproxyauth.WebTextCapSourceStreamLimit}
 }
 
 func (a *attempt) closeBody() {
@@ -219,21 +261,39 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 		}
 		return nil, &AccountBusyError{AuthID: authID(auth)}
 	}
-	// Only ACTION requests draw from the logical request's send budget
-	// (D14): they are the ones that may send a second conversation.
+	// Only buffered tool requests (ACTION, and <tool_call> with history
+	// calls) draw from the logical request's send budget (D14, D1): they are
+	// the ones that may send a second conversation.
+	var send *cliproxyexecutor.SendTicket
 	resp, errOpen := e.img.OpenConversation(ctx, CredentialsFor(e.cfg, auth), webimage.ConversationRequest{
 		Model:            sel.candidate.Model,
 		Messages:         web.WebMessages(),
 		Extra:            ThinkingEffortExtra(web.ReasoningEffort, sel.candidate),
 		PromptForPrepare: web.PromptForPrepare,
-		CountSend:        web.Protocol == ProtocolAction,
+		CountSend:        web.BufferedTools(),
+		OnSend:           func(t *cliproxyexecutor.SendTicket) { send = t },
 	})
 	if errOpen != nil {
 		ticket.Release()
+		if accountLevelOpenError(errOpen) {
+			// The account refused this POST before any content: the send
+			// does not count against the logical request (A2).
+			send.Refund()
+		}
 		return nil, e.mapOpenError(ctx, sel, accountKey, errOpen)
 	}
 	ticket.Commit(nowFunc())
-	return &attempt{sel: sel, resp: resp, inputTokens: inputTokens}, nil
+	return &attempt{sel: sel, resp: resp, inputTokens: inputTokens, accountKey: accountKey, send: send}, nil
+}
+
+// accountLevelOpenError reports a conversation POST refused for the account
+// rather than the request: the HTTP 429 hourly cap or a 401 revocation.
+func accountLevelOpenError(err error) bool {
+	var upstream *webimage.UpstreamError
+	if !errors.As(err, &upstream) || upstream == nil {
+		return false
+	}
+	return upstream.HourlyCap || upstream.StatusCode() == http.StatusUnauthorized
 }
 
 // mapOpenError finishes the selection and maps a transport error: upstream
@@ -314,7 +374,7 @@ func finishOutcome(sel *selection, outcome *Outcome, errFinish error) {
 	switch {
 	case outcome != nil && outcome.ModelNotFound:
 		sel.finish(resultNotFound, "")
-	case outcome != nil && outcome.LengthExceeded:
+	case outcome != nil && (outcome.LengthExceeded || outcome.StreamLimit):
 		sel.finish(resultNoEvidence, "")
 	default:
 		sel.finish(resultNeutral, "")
@@ -362,7 +422,7 @@ func feed(dec *Decoder, proc *Processor, line string) ([]Op, bool) {
 
 // readReply reads the whole upstream reply of at into proc and returns the
 // released operations and the read error (nil for EOF).
-func readReply(at *attempt, dec *Decoder, proc *Processor) ([]Op, error) {
+func readReply(ctx context.Context, at *attempt, dec *Decoder, proc *Processor) ([]Op, error) {
 	reader := bufio.NewReader(at.resp.Body)
 	var ops []Op
 	for {
@@ -371,6 +431,7 @@ func readReply(at *attempt, dec *Decoder, proc *Processor) ([]Op, error) {
 			released, stop := feed(dec, proc, line)
 			ops = append(ops, released...)
 			if stop {
+				at.noteStreamLimit(ctx, proc)
 				return ops, nil
 			}
 		}
@@ -383,8 +444,9 @@ func readReply(at *attempt, dec *Decoder, proc *Processor) ([]Op, error) {
 	}
 }
 
-// resolveAction runs the ACTION fallback (§4.5) for a complete first reply
-// without a valid action, before anything reached the client:
+// resolveAction runs the fallback of a buffered tool request (§4.5: ACTION,
+// and <tool_call> with history calls) for a complete first reply without a
+// valid call (a give-up included), before anything reached the client:
 //  1. a lossless rewrite of the first finished built-in container.exec
 //     command into exec_command;
 //  2. otherwise one internal retry on the same account (quota reserved
@@ -421,13 +483,14 @@ func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p
 	}
 	retryDec := NewDecoder()
 	retryProc := NewProcessor(ProcessorOptions{Request: retry, GatewayStatus: e.gatewayStatus(), CandidateModel: next.sel.candidate.Model, Buffered: true, ActionFinal: true})
-	ops, readErr := readReply(next, retryDec, retryProc)
+	ops, readErr := readReply(ctx, next, retryDec, retryProc)
 	next.closeBody()
 	if errCtx := ctx.Err(); errCtx != nil {
 		next.sel.finish(resultCancelled, "")
 		return nil, nil, nil, errCtx
 	}
 	more, retryOutcome, errRetry := retryProc.Finish(readErr)
+	errRetry = next.streamLimitError(ctx, retryProc, errRetry)
 	if errRetry == nil {
 		counters.actionRetryOK.Add(1)
 	}
@@ -435,12 +498,13 @@ func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p
 }
 
 // attemptRequest returns the request to send for this account attempt and
-// whether it is the final ACTION attempt. When the logical request already
-// entered the ACTION fallback on an earlier account (the reminder retry
-// failed before it was sent, and the conductor moved on), the attempt sends
-// the reminder form and only a valid call succeeds (D13, D14).
+// whether it is the final attempt of a buffered tool request. When the
+// logical request already entered the fallback on an earlier account (the
+// reminder retry failed before it was sent, and the conductor moved on), the
+// attempt sends the reminder form and only a valid call succeeds (D13, D14,
+// D1).
 func (e *Executor) attemptRequest(ctx context.Context, p *prepared) (*Request, bool) {
-	if p.web.Protocol == ProtocolAction && cliproxyexecutor.WebTextActionFallback(ctx) {
+	if p.web.BufferedTools() && cliproxyexecutor.WebTextActionFallback(ctx) {
 		if retry := p.web.RetryRequest(); retry != nil {
 			return retry, true
 		}
@@ -456,7 +520,7 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 	if err != nil {
 		return resp, err
 	}
-	release := acquireSlot(authID(auth), e.maxConcurrency())
+	release := acquireAccountSlot(auth, e.maxConcurrency())
 	if release == nil {
 		return resp, &AccountBusyError{AuthID: authID(auth)}
 	}
@@ -473,13 +537,14 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 
 	dec := NewDecoder()
 	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true, ActionFinal: actionFinal})
-	ops, readErr := readReply(at, dec, proc)
+	ops, readErr := readReply(ctx, at, dec, proc)
 	at.closeBody()
 	if errCtx := ctx.Err(); errCtx != nil {
 		at.sel.finish(resultCancelled, "")
 		return resp, errCtx
 	}
 	more, outcome, errFinish := proc.Finish(readErr)
+	errFinish = at.streamLimitError(ctx, proc, errFinish)
 	if actionFinal && errFinish == nil {
 		counters.actionRetryOK.Add(1)
 	}
@@ -516,7 +581,7 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 	if err != nil {
 		return nil, err
 	}
-	release := acquireSlot(authID(auth), e.maxConcurrency())
+	release := acquireAccountSlot(auth, e.maxConcurrency())
 	if release == nil {
 		return nil, &AccountBusyError{AuthID: authID(auth)}
 	}
@@ -535,21 +600,25 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 		return nil, err
 	}
 
-	// ACTION requests never commit before Finish (D2), so the synchronous
-	// loop below reads them to the end and nothing reaches the client before
-	// the result, including the fallback, is decided.
+	// Buffered tool requests (ACTION, and <tool_call> with history calls)
+	// hold every output until Finish (D2, D1): the synchronous loop below
+	// reads them to the end, so nothing reaches the client before the
+	// result, including the fallback, is decided. Recognized output (a
+	// commit inside the processor) is not a client event in this mode.
+	hold := web.BufferedTools()
 	dec := NewDecoder()
-	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, ActionFinal: actionFinal})
+	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: hold, ActionFinal: actionFinal})
 	reader := bufio.NewReader(at.resp.Body)
 	var pending []Op
 	var readErr error
 	ended := false
-	for !proc.Committed() {
+	for hold || !proc.Committed() {
 		line, errRead := readLine(reader)
 		if line != "" {
 			released, stop := feed(dec, proc, line)
 			pending = append(pending, released...)
 			if stop {
+				at.noteStreamLimit(ctx, proc)
 				ended = true
 				break
 			}
@@ -570,8 +639,9 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 			at.sel.finish(resultCancelled, "")
 			return nil, errCtx
 		}
-		committedBefore := proc.Committed()
+		committedBefore := !hold && proc.Committed()
 		more, outcome, errFinish := proc.Finish(readErr)
+		errFinish = at.streamLimitError(ctx, proc, errFinish)
 		if actionFinal && errFinish == nil {
 			counters.actionRetryOK.Add(1)
 		}
@@ -681,6 +751,9 @@ func (s *streamRun) run(pending []Op, final *finalState) {
 			line, errRead := readLine(s.reader)
 			if line != "" {
 				released, stop := feed(s.dec, s.proc, line)
+				if stop {
+					s.at.noteStreamLimit(s.ctx, s.proc)
+				}
 				if !s.emit(s.builder.Apply(released), false) {
 					cancelled()
 					return
@@ -702,6 +775,7 @@ func (s *streamRun) run(pending []Op, final *finalState) {
 			return
 		}
 		ops, outcome, errFinish := s.proc.Finish(readErr)
+		errFinish = s.at.streamLimitError(s.ctx, s.proc, errFinish)
 		final = &finalState{ops: ops, outcome: outcome, err: errFinish}
 	}
 	finishOutcome(s.at.sel, final.outcome, final.err)

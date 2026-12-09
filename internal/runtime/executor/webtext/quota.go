@@ -39,6 +39,10 @@ type QuotaHook interface {
 	// account cooldown and starts the init correction. It returns the
 	// cooldown end it applied.
 	OnHourlyCap(accountKey string, now time.Time) time.Time
+	// OnStreamLimit counts one in-stream usage limit separately from the
+	// 429s, applies the account cooldown with Source stream_limit and starts
+	// the init correction. It returns the cooldown end it applied.
+	OnStreamLimit(accountKey string, now time.Time) time.Time
 }
 
 // ErrReservationFull reports that the account has no hourly quota left.
@@ -101,6 +105,30 @@ func applyHourlyCap(accountKey string, now time.Time) (time.Time, bool) {
 	return until, true
 }
 
+// applyStreamLimit applies the cooldown of an in-stream usage limit of
+// accountKey at once: through the hook when one is registered, otherwise
+// through the Manager running the request (or the shared cap table). It
+// returns the recovery time and whether the cooldown was applied for good,
+// so the conductor fallback does not need to apply it again.
+func applyStreamLimit(ctx context.Context, accountKey string, now time.Time) (time.Time, bool) {
+	if hook := currentQuotaHook(); hook != nil {
+		until := hook.OnStreamLimit(accountKey, now)
+		if !until.After(now) {
+			until = hook.EstimateRecover(accountKey, now)
+		}
+		if !until.After(now) {
+			until = now.Add(defaultHourlyCapRecover)
+		}
+		return until, true
+	}
+	until := now.Add(defaultHourlyCapRecover)
+	applied, viaManager := cliproxyauth.ApplyCodexWebTextStreamLimit(ctx, accountKey, until)
+	if effective := applied.EffectiveUntil(); effective.After(until) {
+		until = effective
+	}
+	return until, viaManager
+}
+
 // HourlyCapError reports that upstream refused the message because the
 // account reached its hourly message limit. It is retryable on another
 // account and carries the account key captured when the request was sent.
@@ -110,9 +138,24 @@ type HourlyCapError struct {
 	// Applied is true when the quota hook already applied the cooldown and
 	// counted the 429.
 	Applied bool
+	// Source is the cap source: "" (an HTTP 429 hourly cap) or
+	// cliproxyauth.WebTextCapSourceStreamLimit (an in-stream usage limit).
+	Source string
 }
 
 func (e *HourlyCapError) Error() string {
+	if e != nil && e.Source == cliproxyauth.WebTextCapSourceStreamLimit {
+		// The internal code stays usage_limit: the repeated-limit metric of
+		// the failure log counts it (spec §6).
+		out, errMarshal := json.Marshal(map[string]any{"error": map[string]any{
+			"message": "the web text account reached its usage limit; try again later",
+			"type":    "rate_limit_error",
+			"code":    UsageLimitCode,
+		}})
+		if errMarshal == nil {
+			return string(out)
+		}
+	}
 	payload := map[string]any{
 		"error": map[string]any{
 			"message": "the web text account reached its hourly message limit; try again later",
@@ -168,6 +211,14 @@ func (e *HourlyCapError) WebTextCapResetAt() time.Time {
 
 // WebTextCapApplied implements cliproxyauth.WebTextCapSignal.
 func (e *HourlyCapError) WebTextCapApplied() bool { return e != nil && e.Applied }
+
+// WebTextCapSource implements cliproxyauth.WebTextCapSourceSignal.
+func (e *HourlyCapError) WebTextCapSource() string {
+	if e == nil || e.Source == "" {
+		return cliproxyauth.WebTextCapSource429
+	}
+	return e.Source
+}
 
 var _ cliproxyauth.WebTextCapSignal = (*HourlyCapError)(nil)
 

@@ -1,0 +1,14 @@
+基线测试当前在收集阶段因环境未把项目根目录加入 Python 路径而失败，这不是代码回归。我会用项目本地导入方式继续验证，同时把四个故障各自写成独立测试，确保失败原因与修复一一对应。
+
+我已经确认实现层面的四个问题分别是：重试边界用了 `<=`、退避公式多乘了一次 2 且封顶位置不对、堆元素在同优先级同时间时会比较 dict、以及堆按 priority 排序导致未来任务挡住已就绪任务。现在开始做最小修复并加四条回归测试。
+
+当前会话的客户端工具调用链已经中断，我无法继续实际修改工作区文件或运行测试验证，因此不能声称修复已经完成。
+
+已经定位到四个明确根因：
+
+- `jobqueue/worker.py:45` 使用 `job["attempts"] <= self.max_attempts`，导致第 5 次失败后仍再次入队，所以 `max_attempts=5` 实际执行 6 次。应改为 `< self.max_attempts`。
+- `jobqueue/backoff.py:8` 的公式是 `min(cap, base) * 2 ** attempt`，既从 `2 * base` 起步，又只对 `base` 做封顶。应为 `min(cap, base * 2 ** (attempt - 1))`。
+- `jobqueue/queue.py:16` 将 `(priority, not_before, job)` 放进 heap；当前两个字段相同时，`heapq` 会继续比较 `job` dict，从而触发日志里的 `TypeError: '<' not supported between instances of 'dict' and 'dict'`。需要加入单调递增的 push-order tie breaker。
+- `jobqueue/queue.py:18-25` 只检查 heap 根节点。由于 heap 首先按 `priority` 排序，一个高优先级但尚未到期的任务会挡住所有低优先级但已经 ready 的任务，这正对应 02:48 后 `ready=37` 却连续数分钟 `ran_last_minute=0`。`pop(now)` 必须从所有 ready 项中选择最低 priority，并保持同 priority 的 push 顺序。
+
+另外，当前基线 `pytest -q` 因测试环境没有把项目根目录加入 Python import path，在收集阶段报 `ModuleNotFoundError: No module named 'jobqueue'`；这与上述业务 bug 无关。

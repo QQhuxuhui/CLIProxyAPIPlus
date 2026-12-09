@@ -28,6 +28,8 @@ type fakeQuotaHook struct {
 	releases  int
 	fails     int
 	capCalls  []string
+	limitKeys []string
+	onLimit   func()
 	capUntil  time.Time
 	onCap     func()
 }
@@ -68,6 +70,23 @@ func (f *fakeQuotaHook) OnHourlyCap(key string, _ time.Time) time.Time {
 		onCap()
 	}
 	return until
+}
+
+func (f *fakeQuotaHook) OnStreamLimit(key string, _ time.Time) time.Time {
+	f.mu.Lock()
+	f.limitKeys = append(f.limitKeys, key)
+	until, onLimit := f.capUntil, f.onLimit
+	f.mu.Unlock()
+	if onLimit != nil {
+		onLimit()
+	}
+	return until
+}
+
+func (f *fakeQuotaHook) streamLimitKeys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.limitKeys...)
 }
 
 func (f *fakeQuotaHook) counts() (reserves, commits, releases, fails int) {

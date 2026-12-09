@@ -16,13 +16,35 @@ import (
 const webTextSendBudgetMax = 2
 
 // withWebTextSendBudget attaches the send budget of one logical request when
-// it is routed to a codex web-text alias. It is created outside the account
-// retry loop so every per-account attempt shares it.
+// it is routed to a codex web-text alias and ctx carries none yet. It is
+// created outside the account retry loop so every per-account attempt shares
+// it; a budget created by the handler (or an earlier Manager call of the same
+// logical request) is reused.
 func withWebTextSendBudget(ctx context.Context, providers []string, model string) context.Context {
-	if !hasCodexProvider(providers) || !IsCodexWebTextModel(model) {
+	if !hasCodexProvider(providers) || !IsCodexWebTextModel(model) || cliproxyexecutor.HasWebTextSendBudget(ctx) {
 		return ctx
 	}
 	return cliproxyexecutor.WithWebTextSendBudget(ctx, webTextSendBudgetMax)
+}
+
+// withWebTextLogicalRequest attaches the logical request state (send budget,
+// fallback mark, protocol pin, live metrics) of a codex web-text request
+// unless the handler already created it (spec D7). owned reports whether
+// this call created it: the Manager then settles it once at its outermost
+// exit (SDK direct entry).
+func withWebTextLogicalRequest(ctx context.Context, providers []string, model string) (_ context.Context, owned bool) {
+	if !hasCodexProvider(providers) || !IsCodexWebTextModel(model) {
+		return ctx, false
+	}
+	return cliproxyexecutor.EnsureWebTextLogicalRequest(ctx, model, webTextSendBudgetMax)
+}
+
+// WithWebTextLogicalRequest creates the logical request state of a web-text
+// request in the handler once the web route is decided, before the first
+// selection (spec D7). The caller owns it when created is true and settles it
+// with cliproxyexecutor.SettleWebTextLogicalRequest.
+func WithWebTextLogicalRequest(ctx context.Context, model string) (_ context.Context, created bool) {
+	return cliproxyexecutor.EnsureWebTextLogicalRequest(ctx, model, webTextSendBudgetMax)
 }
 
 // webTextRateLimitedError classifies a conductor-level capacity error (pool
@@ -99,6 +121,10 @@ func PublicWebTextError(err error, status int) *webtextclient.Error {
 }
 
 func webTextRateLimited(err error) bool {
+	var unavailable *webTextCapUnavailableError
+	if errors.As(err, &unavailable) && unavailable != nil {
+		return false
+	}
 	if isPoolCapacityError(err) || isAccountBusyError(err) {
 		return true
 	}

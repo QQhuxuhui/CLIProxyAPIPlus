@@ -79,3 +79,25 @@ func TestInputTooLongAvoidsContextWindowWording(t *testing.T) {
 		}
 	}
 }
+
+type fixedStatus struct {
+	classified
+	status int
+}
+
+func (f fixedStatus) WebTextClientStatus() int { return f.status }
+
+// An error that reports its own public status keeps it whatever web text
+// error status is configured; an out-of-range value is ignored.
+func TestMapPrefersErrorOwnStatus(t *testing.T) {
+	got := Map(fmt.Errorf("outer: %w", fixedStatus{classified{CodeInvalidRequest}, 529}), 503, nil)
+	if got.StatusCode() != 529 || got.Code != CodeInvalidRequest {
+		t.Fatalf("mapped to %+v", got)
+	}
+	if bad := Map(fixedStatus{classified{CodeInvalidRequest}, 200}, 503, nil); bad.StatusCode() != 503 {
+		t.Fatalf("an out-of-range own status must be ignored: %+v", bad)
+	}
+	if none := Map(fixedStatus{classified{CodeInvalidRequest}, 0}, 503, nil); none.StatusCode() != 503 {
+		t.Fatalf("zero own status keeps the configured one: %+v", none)
+	}
+}

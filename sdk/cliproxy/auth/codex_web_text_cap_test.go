@@ -52,6 +52,9 @@ type capExecutor struct {
 	hook       bool
 	resetByKey map[string]time.Time
 	calls      []string
+	// source, when set, is the cap source of the returned signal and of the
+	// cap the executor applies with hook (default 429).
+	source string
 }
 
 func (e *capExecutor) Identifier() string { return "codex" }
@@ -61,15 +64,28 @@ func (e *capExecutor) run(ctx context.Context, auth *Auth) error {
 	e.mu.Lock()
 	e.calls = append(e.calls, auth.ID)
 	resetAt, capped := e.resetByKey[key]
+	source := e.source
 	e.mu.Unlock()
 	if !capped {
 		return nil
 	}
+	if source == "" {
+		source = WebTextCapSource429
+	}
 	if e.hook {
-		e.m.ApplyCodexWebTextCap(ctx, key, WebTextCapUpdate{Until: resetAt, Source: WebTextCapSource429})
+		e.m.ApplyCodexWebTextCap(ctx, key, WebTextCapUpdate{Until: resetAt, Source: source})
+	}
+	if source == WebTextCapSourceStreamLimit {
+		return &streamLimitTestError{capTestError{key: key, resetAt: resetAt, applied: e.hook}}
 	}
 	return &capTestError{key: key, resetAt: resetAt, applied: e.hook}
 }
+
+// streamLimitTestError mimics webtext.HourlyCapError of an in-stream usage
+// limit (Source stream_limit).
+type streamLimitTestError struct{ capTestError }
+
+func (e *streamLimitTestError) WebTextCapSource() string { return WebTextCapSourceStreamLimit }
 
 func (e *capExecutor) Calls() []string {
 	e.mu.Lock()
@@ -656,11 +672,12 @@ func TestWebTextFinalErrorSingleCredentialRetry(t *testing.T) {
 				f.add(t, "b", "b", webTextTestAlias)
 				f.capOnSend("a", time.Now().Add(35*time.Minute))
 				// Internally the original cap error is kept (no all-capped
-				// cooldown); publicly it is rate limited until its own reset.
+				// cooldown); publicly the retries ran out while a healthy
+				// candidate remains, so it is model_unavailable (spec D6).
 				err := execWebText(f.m, webTextTestAlias, cliproxyexecutor.Options{})
 				var public *webtextclient.Error
-				if !errors.As(err, &public) || public.Code != webtextclient.CodeRateLimited {
-					t.Fatalf("error = %T %v, want the public rate_limited error", err, err)
+				if !errors.As(err, &public) || public.Code != webtextclient.CodeModelUnavailable || public.RetryAfter != nil {
+					t.Fatalf("error = %T %v, want the public model_unavailable error", err, err)
 				}
 				if calls := f.e.Calls(); len(calls) != 1 || calls[0] != a {
 					t.Fatalf("calls = %v", calls)

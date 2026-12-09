@@ -1304,7 +1304,39 @@ test('web text quota trend becomes 60 one-minute bars or 144 ten-minute bars', (
   assert.deepEqual(plain(wq.trendBars([], '1h')), []);
   // An expanded 10-minute bar re-renders as its 10 minute points.
   assert.equal(wq.trendBars(day[3].points, '1h').length, 10);
-  assert.match(wq.barTip(day[0]), /\n发送 9 · 上游 429 1$/);
+  assert.match(wq.barTip(day[0]), /\n发送 9 · 上游 429 1 · 流内限额 0$/);
+});
+
+test('web text quota keeps in-stream usage limits apart from the 429s', () => {
+  const body = quotaBody();
+  body.summary.stream_limit_last_hour = 7;
+  body.summary.trend = body.summary.trend.map((p, i) => ({ ...p, stream_limit: i % 5 === 0 ? 2 : 0 }));
+  body.accounts[0].cap_source = 'stream_limit';
+  body.accounts[0].last_stream_limit_at = '2026-12-09T09:55:00Z';
+  body.accounts[0].count_stream_limit = 4;
+  const v = wq.normalize(body);
+  assert.equal(v.summary.streamLimitLastHour, 7);
+  assert.equal(v.summary.capped429LastHour, 12);
+  const a = v.accounts[0];
+  assert.deepEqual([a.countStreamLimit, a.lastStreamLimitAt, a.count429], [4, '2026-12-09T09:55:00Z', 3]);
+  assert.equal(wq.sourceLabel(a.source), '流内限额');
+  const hour = wq.trendBars(v.summary.trend, '1h');
+  assert.equal(hour[0].streamLimit, v.summary.trend[1380].streamLimit);
+  const day = wq.trendBars(v.summary.trend, '24h');
+  // stream_limit = 2 at i = 0 and 5 of the first ten minutes; 429 only at i = 0.
+  assert.deepEqual([day[0].streamLimit, day[0].capped429], [4, 1]);
+  assert.match(wq.barTip(day[0]), /· 上游 429 1 · 流内限额 4$/);
+  // Older servers without the fields read as zero.
+  const old = wq.normalize(quotaBody());
+  assert.equal(old.summary.streamLimitLastHour, 0);
+  assert.equal(old.summary.trend[0].streamLimit, 0);
+  assert.equal(old.accounts[0].countStreamLimit, 0);
+  const d = new Date('2026-12-09T09:55:00Z');
+  const p = (n) => String(n).padStart(2, '0');
+  const when = p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  assert.deepEqual(plain(wq.lastLimitText('2026-12-09T09:55:00Z', 4)), { when, total: '共 4 次', text: when + ' 共 4 次' });
+  assert.deepEqual(plain(wq.lastLimitText('', 2)), { when: '', total: '共 2 次', text: '共 2 次' });
+  assert.deepEqual(plain(wq.lastLimitText('', 0)), { when: '', total: '', text: '—' });
 });
 
 test('web text quota chart scale and pager math', () => {
@@ -1402,4 +1434,38 @@ test('web text quota capacity card: used / total, cap 0 last-hour sends, empty p
   assert.deepEqual([old.mode, old.text], ['unknown', '—']);
   // Defensive: used above total never draws past 100%.
   assert.equal(wq.capacityView(withCap(75, 90)).percent, 100);
+});
+
+test('web text live state normalizes snapshot.live, builds cards and tips', () => {
+  assert.equal(wtl.normalizeLive(undefined), null);
+  assert.equal(wtl.normalizeSnapshot({}).live, null);
+  const live = wtl.normalizeSnapshot({ live: {
+    inflight_requests: 3, inflight_accounts: 2, inflight_credentials: 3, max_concurrency_per_account: 2,
+    rpm_requests: 12, rpm_sends: 15, rpm_errors: 1,
+    series: [
+      { minute: 1800000060, requests: 2, sends: 3, errors: 0 },
+      { minute: 1800000000, requests: 1, sends: 1, errors: 1 },
+      { minute: 0, requests: 9 },
+      { minute: 1800000120, requests: -4, sends: 'x' },
+    ],
+  } }).live;
+  assert.equal(live.inflightRequests, 3);
+  assert.equal(live.inflightAccounts, 2);
+  assert.equal(live.inflightCredentials, 3);
+  assert.equal(live.maxPerAccount, 2);
+  assert.deepEqual(plain(live.series.map((p) => p.minute)), [1800000000000, 1800000060000, 1800000120000]);
+  assert.deepEqual(plain(live.series[2]), { minute: 1800000120000, requests: 0, sends: 0, errors: 0 });
+  assert.deepEqual(plain(wtl.liveTotals(live)), { requests: 3, sends: 4, errors: 1 });
+
+  const cards = plain(wtl.liveCards(live));
+  assert.deepEqual(cards.map((c) => c.key), ['inflight_requests', 'inflight_accounts', 'rpm_requests', 'rpm_sends', 'rpm_errors']);
+  assert.equal(cards[1].sub, '凭据 3 · 每号上限 2');
+  assert.equal(cards[4].tone, 'bad');
+  const idle = plain(wtl.liveCards(wtl.normalizeLive({ max_concurrency_per_account: 1, series: [] })));
+  assert.equal(idle[0].tone, 'muted');
+  assert.equal(idle[4].tone, '');
+  assert.deepEqual(plain(wtl.liveCards(null)), []);
+
+  const tip = wtl.liveTip({ minute: new Date(2026, 11, 9, 8, 5).getTime(), requests: 1200, sends: 3, errors: 0 });
+  assert.equal(tip, '08:05\n请求 1,200 · 上游发送 3 · 失败 0');
 });

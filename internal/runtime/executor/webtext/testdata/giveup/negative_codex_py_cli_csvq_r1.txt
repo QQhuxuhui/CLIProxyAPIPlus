@@ -1,0 +1,8 @@
+已实现并验证 `csvq`。
+
+- 完整实现 `python3 -m csvq`，支持 `--select`、多重 `--where`、数字/字符串比较、`~` 忽略大小写包含、稳定排序、降序、空值置后、`--limit`、`--count`。
+- 支持 `csv` / `json` / `table` 三种输出格式，并支持从 stdin 读取。
+- 错误统一以退出码 2 和 `csvq: error: ...` 输出，未知列包含指定列名。
+- 新增 `tests/test_csvq.py`，覆盖筛选、数值等值、排序稳定性、空值排序、stdin、表格输出、count、非法参数和未知列等场景。
+- 已运行 `python3 -m unittest discover -s tests -v`：11 个测试全部通过。
+- 已运行 `git diff --check`，无格式问题。

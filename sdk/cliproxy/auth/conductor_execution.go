@@ -130,7 +130,13 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	ctx = m.codexRequestContext(ctx, providers)
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withCodexSpeedState(ctx, providers)
-	ctx = withWebTextSendBudget(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	// The logical request state is reused when the handler created it; the
+	// Manager owns (and settles) it only on the SDK direct entry (spec D7).
+	ctx, ownsWebText := withWebTextLogicalRequest(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	if ownsWebText {
+		// Registered before the public mapping so it settles the final error.
+		defer func() { cliproxyexecutor.SettleWebTextLogicalRequest(ctx, resultErr) }()
+	}
 	// Registered first so it runs last: the public web-text mapping follows
 	// every bookkeeping step below (spec D15).
 	defer func() {
@@ -282,7 +288,14 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	ctx = m.codexRequestContext(ctx, providers)
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withCodexSpeedState(ctx, providers)
-	ctx = withWebTextSendBudget(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	// The logical request state is reused when the handler created it; the
+	// Manager owns (and settles) it only on the SDK direct entry (spec D7).
+	ctx, ownsWebText := withWebTextLogicalRequest(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	if ownsWebText {
+		// Registered before the public mapping so it sees the final result;
+		// a returned stream settles when it ends.
+		defer func() { response = settleWebTextStream(ctx, response, resultErr) }()
+	}
 	// Registered first so it runs last: the public web-text mapping follows
 	// every bookkeeping step below (spec D15).
 	defer func() {

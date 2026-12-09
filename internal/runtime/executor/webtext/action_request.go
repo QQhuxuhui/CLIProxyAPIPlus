@@ -61,13 +61,21 @@ func selectProtocol(active bool, source, toolProtocol string) Protocol {
 
 // decisionHead is the decision-module head shared by both tool protocols
 // (research script DEC_HEAD, measured 2026-12-09). actionHead and
-// toolCallHead differ only in how the single step is described.
+// toolCallHead differ only in how the single step is described. The ACTION
+// head keeps the measured wording and only appends that the actions are
+// always available; the <tool_call> head drops the contradictory "You have
+// NO tools" and says that the client executes the functions (D4), so the
+// model does not claim the tools are unavailable in the middle of a task.
 const (
-	decisionHeadFirst = "You are the decision module of an automated software-engineering pipeline. You have NO tools and you never execute anything yourself.\n"
-	decisionHeadLast  = ", and sends you its result in the next message. Keep going step by step until the user's task is fully done and verified."
+	decisionHeadModule = "You are the decision module of an automated software-engineering pipeline."
+	decisionHeadFirst  = decisionHeadModule + " You have NO tools and you never execute anything yourself.\n"
+	decisionHeadLast   = ", and sends you its result in the next message. Keep going step by step until the user's task is fully done and verified."
 
-	actionHead   = decisionHeadFirst + "A separate program reads your reply, performs exactly ONE action you choose from the list below" + decisionHeadLast
-	toolCallHead = decisionHeadFirst + "A separate program reads your reply, performs exactly the client function call you write in the format described in the user's message" + decisionHeadLast
+	actionAvailable = " The actions listed for you are always available in every reply; never say that tools or actions are unavailable — choose the next action."
+	toolCallClient  = " You never execute anything yourself; the client application executes the functions you call and returns their results. The client functions are always available — never say they are unavailable.\n"
+
+	actionHead   = decisionHeadFirst + "A separate program reads your reply, performs exactly ONE action you choose from the list below" + decisionHeadLast + actionAvailable
+	toolCallHead = decisionHeadModule + toolCallClient + "A separate program reads your reply, performs exactly the client function call you write in the format described in the user's message" + decisionHeadLast
 )
 
 // terminalPlaceholder is replaced by the terminal action name.
@@ -98,6 +106,8 @@ const (
 	actionRequiredReminder   = "(This reply must be an ACTION calling one of the listed actions; ACTION: " + terminalPlaceholder + " is not allowed.)"
 	actionSpecificReminder   = "(This reply must be ACTION: %s.)"
 	actionRetryReminder      = "(Your previous reply did not contain a valid ACTION. Reply with exactly one ACTION block in the required format.)"
+	// toolCallRetryReminder is the reminder of the <tool_call> retry.
+	toolCallRetryReminder    = "(Your previous reply did not call a function. Call the function you need with a <tool_call> block; the client functions are available.)"
 	actionDescriptionMaxRune = 300
 )
 
@@ -354,12 +364,17 @@ func buildActionTexts(frags []fragment, tools *ToolSet, terminal string) ([]role
 	return texts, prompt
 }
 
-// RetryRequest returns the ACTION request of the internal retry: the same
-// conversation with the retry reminder after the last user message and new
-// message ids. It returns nil for other protocols.
+// RetryRequest returns the request of the internal retry of a buffered tool
+// request (BufferedTools): the same conversation with the retry reminder of
+// its protocol after the last user message and new message ids. It returns
+// nil for other requests.
 func (r *Request) RetryRequest() *Request {
-	if r == nil || r.Protocol != ProtocolAction || len(r.Messages) == 0 {
+	if r == nil || !r.BufferedTools() || len(r.Messages) == 0 {
 		return nil
+	}
+	reminder := actionRetryReminder
+	if r.Protocol == ProtocolToolCall {
+		reminder = toolCallRetryReminder
 	}
 	out := *r
 	texts := make([]roleText, len(r.Messages))
@@ -371,10 +386,38 @@ func (r *Request) RetryRequest() *Request {
 		}
 	}
 	if lastUser >= 0 {
-		texts[lastUser].text += "\n\n" + actionRetryReminder
+		texts[lastUser].text += "\n\n" + reminder
 	}
 	base := r.Messages[len(r.Messages)-1].CreateTime + 1
 	out.Messages = nil
 	out.setMessages(texts, base)
 	return &out
+}
+
+// BufferedTools reports whether the request uses the buffered tool mode:
+// nothing reaches the client before the complete reply is decided, every
+// conversation draws from the send budget, and a reply without a valid call
+// can enter the fallback (one reminder retry). ACTION requests always use
+// it; <tool_call> requests once the history holds a client tool call (D1).
+// First-turn <tool_call> and tool-less requests keep streaming.
+func (r *Request) BufferedTools() bool {
+	if r == nil {
+		return false
+	}
+	switch r.Protocol {
+	case ProtocolAction:
+		return true
+	case ProtocolToolCall:
+		return r.HistoryCalls
+	default:
+		return false
+	}
+}
+
+// GiveUpCheck reports whether give-up detection applies: the request has
+// active tools and its normalized history already holds a client tool call
+// (Chat tool_calls, Responses function_call/custom_tool_call, Claude
+// tool_use all become one). Tool declarations alone do not count.
+func (r *Request) GiveUpCheck() bool {
+	return r != nil && r.Protocol != ProtocolNone && r.HistoryCalls
 }

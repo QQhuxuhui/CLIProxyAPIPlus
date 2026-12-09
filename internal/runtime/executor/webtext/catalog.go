@@ -500,6 +500,7 @@ var counters struct {
 	modelMismatch         atomic.Int64
 	modelUnknown          atomic.Int64
 	hourlyCap             atomic.Int64
+	streamLimit           atomic.Int64
 	actionRewriteExec     atomic.Int64
 	actionRetry           atomic.Int64
 	actionRetryOK         atomic.Int64
@@ -594,6 +595,8 @@ type StatusSnapshot struct {
 	Catalog        []CatalogStatus  `json:"catalog"`
 	Aliases        []AliasStatus    `json:"aliases"`
 	Counters       CountersSnapshot `json:"counters"`
+	// Live is the current concurrency and per-minute request rate (§4.6).
+	Live LiveSnapshot `json:"live"`
 	// BootID is random per process; a change means the service restarted.
 	BootID string `json:"boot_id"`
 	// AppliedConfigETag is the etag of the web-text config whose application
@@ -643,6 +646,8 @@ type CountersSnapshot struct {
 	ModelUnknown          int64 `json:"model_unknown"`
 	// HourlyCap counts upstream "limit of messages per hour" 429 responses.
 	HourlyCap int64 `json:"hourly_cap"`
+	// StreamLimit counts in-stream account usage limits ("你已达到限额").
+	StreamLimit int64 `json:"stream_limit"`
 	// ActionRewriteExec counts ACTION replies resolved by rewriting a
 	// built-in container.exec command into exec_command; ActionRetry counts
 	// internal ACTION retries and ActionRetryOK the retries that produced a
@@ -725,11 +730,13 @@ func Snapshot() StatusSnapshot {
 		ModelMismatch:         counters.modelMismatch.Load(),
 		ModelUnknown:          counters.modelUnknown.Load(),
 		HourlyCap:             counters.hourlyCap.Load(),
+		StreamLimit:           counters.streamLimit.Load(),
 		ActionRewriteExec:     counters.actionRewriteExec.Load(),
 		ActionRetry:           counters.actionRetry.Load(),
 		ActionRetryOK:         counters.actionRetryOK.Load(),
 	}
 	snap.Counters.UITagsRemoved, snap.Counters.UnknownTags = tagStats.snapshot()
+	snap.Live = liveSnapshot(state.cfg.MaxConcurrencyPerAccount)
 	fillControlSnapshot(&snap)
 	return snap
 }

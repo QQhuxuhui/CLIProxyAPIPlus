@@ -73,7 +73,9 @@ type Outcome struct {
 	StreamErrorCode string
 	ModelNotFound   bool
 	LengthExceeded  bool
-	Counters        Counters
+	// StreamLimit marks an in-stream account usage limit.
+	StreamLimit bool
+	Counters    Counters
 }
 
 // ProcessorOptions configure one stream processor.
@@ -86,9 +88,9 @@ type ProcessorOptions struct {
 	// Buffered holds every operation until Finish (non-stream requests), so
 	// upstream text replacements can still be applied.
 	Buffered bool
-	// ActionFinal marks the last ACTION attempt (the internal retry): a reply
-	// without a valid action fails with tool_protocol_error instead of
-	// asking for the fallback.
+	// ActionFinal marks the last attempt of a buffered tool request (the
+	// internal retry, ACTION or <tool_call>): a reply without a valid call
+	// fails with tool_protocol_error instead of asking for the fallback.
 	ActionFinal bool
 }
 
@@ -201,6 +203,16 @@ func NewProcessor(opts ProcessorOptions) *Processor {
 // Committed reports whether the first output was released. Before that every
 // failure is returned as a function error; afterwards as an in-stream error.
 func (p *Processor) Committed() bool { return p.committed }
+
+// StreamLimited reports whether the stream ended with the in-stream account
+// usage limit.
+func (p *Processor) StreamLimited() bool { return p.streamErr != nil && p.streamErr.UsageLimit }
+
+// Produced reports whether the reply produced any visible content or call
+// (released or still buffered).
+func (p *Processor) Produced() bool {
+	return p.committed || p.delivered || p.anyText || p.visible || p.calls > 0
+}
 
 // Handle processes one decoded event. It returns the operations released for
 // delivery and whether reading should stop (upstream done, stream error, stop
@@ -901,6 +913,7 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 		outcome.StreamErrorCode = p.streamErr.Code
 		outcome.ModelNotFound = p.streamErr.ModelNotFound
 		outcome.LengthExceeded = p.streamErr.LengthExceeded
+		outcome.StreamLimit = p.streamErr.UsageLimit
 		switch {
 		case p.streamErr.LengthExceeded:
 			return nil, outcome, NewContextLengthExceeded(p.opts.GatewayStatus, "upstream rejected the message length")
@@ -939,6 +952,9 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 	outcome.Incomplete = end == EndProxyBudget
 	outcome.ToolCalls = p.calls
 
+	if errBuffered := p.finishBufferedToolCall(); errBuffered != nil {
+		return nil, outcome, errBuffered
+	}
 	if p.forced && !p.committed {
 		if p.visible || p.invalid {
 			return nil, outcome, NewToolProtocolError(p.opts.GatewayStatus, "the forced tool choice was not satisfied")
@@ -958,6 +974,39 @@ func (p *Processor) Finish(readErr error) ([]Op, *Outcome, error) {
 	}
 	outcome.ModelUnknown = outcome.ModelSlug == ""
 	return p.release(true), outcome, nil
+}
+
+// finishBufferedToolCall decides a complete <tool_call> reply of the
+// buffered tool mode without a valid call: on the retry (ActionFinal) it
+// fails, otherwise a give-up reply (the model claims the client functions
+// are unavailable while work is pending) asks for the fallback. Forced
+// choices keep their own errors.
+func (p *Processor) finishBufferedToolCall() error {
+	req := p.opts.Request
+	if req == nil || req.Protocol != ProtocolToolCall || !req.BufferedTools() || p.calls > 0 || p.forced {
+		return nil
+	}
+	if p.opts.ActionFinal {
+		p.committed = false
+		return NewToolProtocolError(p.opts.GatewayStatus, "the retry reply did not call a function")
+	}
+	if req.GiveUpCheck() && IsGiveUp(p.heldText()) {
+		p.committed = false
+		return &actionUnresolvedError{reason: "the reply claimed the client functions are unavailable"}
+	}
+	return nil
+}
+
+// heldText returns the text of the operations not yet released.
+func (p *Processor) heldText() string {
+	var b strings.Builder
+	for _, op := range p.queue {
+		if op.Kind == OpText {
+			b.WriteString(op.Text)
+		}
+	}
+	b.WriteString(p.tail.String())
+	return b.String()
 }
 
 // cleanActionTexts returns the message texts after UI cleaning (a fresh
@@ -1036,6 +1085,12 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 	}
 	if d.unresolved {
 		return nil, outcome, &actionUnresolvedError{reason: d.reason}
+	}
+	// Protocol headers never reach the client as text (§4.5 (c)).
+	d.text = stripActionHeaders(d.text, p.opts.Request.Terminal)
+	if p.opts.Request.GiveUpCheck() && IsGiveUp(d.text) {
+		// A give-up is a reply without a valid action (§4.5 #6).
+		return nil, outcome, &actionUnresolvedError{reason: "the reply claimed the actions are unavailable"}
 	}
 	if d.textMsg >= 0 {
 		p.curID, p.curSlug = texts[d.textMsg].id, texts[d.textMsg].slug

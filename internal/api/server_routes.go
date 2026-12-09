@@ -23,6 +23,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/claude"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/gemini"
@@ -330,6 +331,29 @@ func homeSelectionAttemptContext(ctx context.Context, selection *auth.HomeDispat
 	return selection.AttemptContext(ctx)
 }
 
+// isCodexAlphaSearchWebTextModel reports whether model (thinking suffix
+// stripped) is an effective web-text alias.
+func isCodexAlphaSearchWebTextModel(model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	return handlers.IsWebTextModel(thinking.ParseSuffix(model).ModelName)
+}
+
+// writeCodexAlphaSearchWebTextRejection answers a search request for a
+// web-text alias locally with the public unsupported_request error, without
+// selecting an account or calling upstream.
+func writeCodexAlphaSearchWebTextRejection(c *gin.Context) {
+	msg := handlers.WebTextUnsupportedTransportError()
+	for name, values := range msg.Addon {
+		for _, value := range values {
+			c.Writer.Header().Add(name, value)
+		}
+	}
+	c.Data(msg.StatusCode, "application/json", []byte(msg.Error.Error()))
+}
+
 // codexAlphaSearch forwards the standalone search endpoint used by current
 // Codex clients. Unlike /responses, this payload is already in Codex search
 // format and must not pass through a protocol translator.
@@ -350,6 +374,12 @@ func (s *Server) codexAlphaSearch(c *gin.Context) {
 		Model string `json:"model"`
 	}
 	_ = json.Unmarshal(body, &routing)
+	// Web-text aliases have no search endpoint: the client's model is checked
+	// before the model router runs, the routed model after it (spec §4.4).
+	if isCodexAlphaSearchWebTextModel(routing.Model) {
+		writeCodexAlphaSearchWebTextRejection(c)
+		return
+	}
 	upstreamRequestBody := sanitizeCodexAlphaSearchBody(body)
 
 	selectionHeaders := c.Request.Header.Clone()
@@ -362,6 +392,10 @@ func (s *Server) codexAlphaSearch(c *gin.Context) {
 	if errRoute != nil {
 		log.WithError(errRoute).Warn("codex alpha search: model router returned an unsupported target")
 		c.JSON(clienterror.HTTPStatusFromErrorOr(errRoute, http.StatusServiceUnavailable), gin.H{"error": errRoute.Error()})
+		return
+	}
+	if isCodexAlphaSearchWebTextModel(selectionModel) {
+		writeCodexAlphaSearchWebTextRejection(c)
 		return
 	}
 	selectionOpts := coreexecutor.Options{Headers: selectionHeaders, OriginalRequest: body}

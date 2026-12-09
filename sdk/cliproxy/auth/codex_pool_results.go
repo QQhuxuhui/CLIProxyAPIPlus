@@ -197,6 +197,7 @@ func (m *Manager) flushPoolResults() {
 type poolResultEpochKey struct{}
 
 func (m *Manager) markExecutionResult(ctx context.Context, result Result, auth *Auth) {
+	noteWebTextAttempt(ctx, result, auth)
 	if isLocalTerminalResult(result) {
 		return
 	}
@@ -208,6 +209,7 @@ func (m *Manager) markExecutionResult(ctx context.Context, result Result, auth *
 }
 
 func (m *Manager) recordNeutralExecutionResult(ctx context.Context, result Result, auth *Auth) {
+	noteWebTextAttempt(ctx, result, auth)
 	if isLocalTerminalResult(result) {
 		return
 	}

@@ -95,10 +95,12 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
 	ctx, errWebText := markWebTextRequestLog(ctx, normalizedModel)
+	ctx, ownsWebText := beginWebTextLogicalRequest(ctx, normalizedModel)
 	if errMsg == nil {
 		errMsg = errWebText
 	}
 	if errMsg != nil {
+		settleWebTextHandlerError(ctx, ownsWebText, errMsg)
 		return nil, nil, errMsg
 	}
 	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
@@ -123,6 +125,7 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	}
 	afterAuthCapture := &requestAfterAuthCapture{}
 	lifecycle := h.newRequestLifecycleTracker(ctx, pluginProtocol, normalizedModel, originalRequestedModel, false, reqMeta, execOptions.SkipInterceptorPluginID)
+	lifecycle.webTextOwned = ownsWebText
 	opts := coreexecutor.Options{
 		Stream:                              false,
 		Alt:                                 alt,

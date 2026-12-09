@@ -109,7 +109,7 @@ func (s *Service) scanCandidatesLocked(caps map[string]coreauth.WebTextCap, sett
 		if len(item.creds) == 0 {
 			continue
 		}
-		if c, ok := caps[key]; ok && c.Until.After(now) {
+		if c, ok := caps[key]; ok && c.EffectiveUntil().After(now) {
 			continue
 		}
 		if !manual && !item.lastScan.IsZero() && now.Sub(item.lastScan) < interval {

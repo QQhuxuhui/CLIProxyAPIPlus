@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/webtextclient"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 )
 
@@ -23,19 +24,36 @@ const (
 	WebTextCapSourceLocal = "local"
 	WebTextCapSourceInit  = "init"
 	WebTextCapSourceScan  = "scan"
+	// WebTextCapSourceStreamLimit is the in-stream account usage limit
+	// ("你已达到限额") reported inside a conversation stream.
+	WebTextCapSourceStreamLimit = "stream_limit"
 )
 
 // WebTextCap is the hourly web-text cap state of one upstream codex account.
 type WebTextCap struct {
 	// Until is the end of the cap; zero means cleared.
 	Until time.Time
-	// Source is "429", "local", "init" or "scan".
+	// StreamHoldUntil is the protection period of an in-stream usage limit.
+	// It is set or extended by stream_limit updates, only shortened by a valid
+	// init/scan resets_after, kept across updates of other sources, and an
+	// empty init (not blocked) is ignored while it lasts.
+	StreamHoldUntil time.Time
+	// Source is "429", "local", "init", "scan" or "stream_limit".
 	Source string
 	// At is when the state last changed.
 	At time.Time
 	// Version is globally monotonic and starts at 1. A cleared entry is kept
 	// with a new version so "changed since" checks stay comparable.
 	Version uint64
+}
+
+// EffectiveUntil is the end of the cap as seen by selection:
+// max(Until, StreamHoldUntil).
+func (c WebTextCap) EffectiveUntil() time.Time {
+	if c.StreamHoldUntil.After(c.Until) {
+		return c.StreamHoldUntil
+	}
+	return c.Until
 }
 
 // WebTextCapUpdate is one request to change the cap of an account.
@@ -58,11 +76,18 @@ type WebTextCapSignal interface {
 	WebTextCapApplied() bool
 }
 
+// WebTextCapSourceSignal is optionally implemented by a WebTextCapSignal to
+// name the cap source the conductor fallback writes (default "429").
+type WebTextCapSourceSignal interface {
+	WebTextCapSource() string
+}
+
 // webTextCapHint carries a WebTextCapSignal from an executor error into a Result.
 type webTextCapHint struct {
 	key     string
 	resetAt time.Time
 	applied bool
+	source  string
 }
 
 func webTextCapHintFromError(err error) *webTextCapHint {
@@ -73,7 +98,36 @@ func webTextCapHintFromError(err error) *webTextCapHint {
 	if !errors.As(err, &signal) || signal == nil {
 		return nil
 	}
-	return &webTextCapHint{key: strings.TrimSpace(signal.WebTextCapAccountKey()), resetAt: signal.WebTextCapResetAt(), applied: signal.WebTextCapApplied()}
+	hint := &webTextCapHint{key: strings.TrimSpace(signal.WebTextCapAccountKey()), resetAt: signal.WebTextCapResetAt(), applied: signal.WebTextCapApplied(), source: WebTextCapSource429}
+	var sourced WebTextCapSourceSignal
+	if errors.As(err, &sourced) && sourced != nil && sourced.WebTextCapSource() == WebTextCapSourceStreamLimit {
+		hint.source = WebTextCapSourceStreamLimit
+	}
+	return hint
+}
+
+// webTextCapManagerKey carries the Manager running a codex request, so an
+// executor without a quota hook can apply a stream limit at once.
+type webTextCapManagerKey struct{}
+
+func withWebTextCapManager(ctx context.Context, m *Manager) context.Context {
+	if m == nil {
+		return ctx
+	}
+	return context.WithValue(nonNilContext(ctx), webTextCapManagerKey{}, m)
+}
+
+// ApplyCodexWebTextStreamLimit applies an in-stream usage limit of the
+// account key until the given time through the Manager running the request
+// of ctx. Without one the shared cap table is updated directly (pooled
+// credentials see it at pick time). It reports whether a Manager applied it.
+func ApplyCodexWebTextStreamLimit(ctx context.Context, key string, until time.Time) (WebTextCap, bool) {
+	var m *Manager
+	if ctx != nil {
+		m, _ = ctx.Value(webTextCapManagerKey{}).(*Manager)
+	}
+	c, _ := m.ApplyCodexWebTextCap(ctx, key, WebTextCapUpdate{Until: until, Source: WebTextCapSourceStreamLimit})
+	return c, m != nil
 }
 
 // webTextCapTable is the authoritative cap state keyed by upstream account.
@@ -150,7 +204,7 @@ func webTextCapUntil(auth *Auth) time.Time {
 		return time.Time{}
 	}
 	c, _ := WebTextCapFor(CodexWebTextAccountKey(auth))
-	return c.Until
+	return c.EffectiveUntil()
 }
 
 // webTextCapBlocks reports the active hourly cap of auth for model: only codex
@@ -178,14 +232,19 @@ func (t *webTextCapTable) storeLocked(key string, c WebTextCap) {
 
 // ApplyCodexWebTextCap is the single update entry of the cap table. It returns
 // the resulting entry and whether the update was accepted (not discarded by a
-// version mismatch, a missing version check or a non-future Until):
+// version mismatch, a missing version check, a non-future Until or an active
+// stream hold):
 //   - init (requires CheckVersion): overwrites Until, shorter or longer, keeping
-//     the version; an Until not in the future clears the cap with a new version;
+//     the version; an Until not in the future clears the cap with a new version,
+//     except while a stream hold lasts: then it is ignored and not accepted;
 //   - scan (requires CheckVersion): writes on a version match with a new version;
-//   - 429 / local: extend only (a later existing Until is kept), new version.
+//   - 429 / local: extend only (a later existing Until is kept), new version;
+//   - stream_limit: extends Until like 429 and sets or extends the stream hold.
 //
-// Non-future 429/local/scan updates are ignored. On a change the scheduler is
-// refreshed for every credential of the account and the observer is called.
+// A valid init/scan Until shortens the stream hold to it; other updates keep
+// the hold. Non-future 429/local/scan/stream_limit updates are ignored. On a
+// change the scheduler is refreshed for every credential of the account and
+// the observer is called. A nil Manager updates the table without refresh.
 func (m *Manager) ApplyCodexWebTextCap(ctx context.Context, key string, u WebTextCapUpdate) (WebTextCap, bool) {
 	_ = ctx
 	key = strings.TrimSpace(key)
@@ -200,6 +259,14 @@ func (m *Manager) ApplyCodexWebTextCap(ctx context.Context, key string, u WebTex
 		t.mu.Unlock()
 		return cur, false
 	}
+	holdActive := cur.StreamHoldUntil.After(now)
+	// shortenedHold is the hold after a valid upstream reset time.
+	shortenedHold := func(until time.Time) time.Time {
+		if cur.StreamHoldUntil.After(until) {
+			return until
+		}
+		return cur.StreamHoldUntil
+	}
 	next := cur
 	changed := false
 	switch u.Source {
@@ -209,14 +276,19 @@ func (m *Manager) ApplyCodexWebTextCap(ctx context.Context, key string, u WebTex
 			return cur, false
 		}
 		if u.Until.After(now) {
-			if !exists || !cur.Until.Equal(u.Until) || cur.Source != WebTextCapSourceInit {
-				next = WebTextCap{Until: u.Until, Source: WebTextCapSourceInit, At: now, Version: cur.Version}
+			hold := shortenedHold(u.Until)
+			if !exists || !cur.Until.Equal(u.Until) || cur.Source != WebTextCapSourceInit || !hold.Equal(cur.StreamHoldUntil) {
+				next = WebTextCap{Until: u.Until, StreamHoldUntil: hold, Source: WebTextCapSourceInit, At: now, Version: cur.Version}
 				if !exists {
 					next.Version = t.nextVersionLocked()
 				}
 				changed = true
 			}
-		} else if exists && !cur.Until.IsZero() {
+		} else if holdActive {
+			// An empty init cannot lift an in-stream usage limit.
+			t.mu.Unlock()
+			return cur, false
+		} else if exists && !cur.EffectiveUntil().IsZero() {
 			next = WebTextCap{Source: WebTextCapSourceInit, At: now, Version: t.nextVersionLocked()}
 			changed = true
 		}
@@ -225,16 +297,25 @@ func (m *Manager) ApplyCodexWebTextCap(ctx context.Context, key string, u WebTex
 			t.mu.Unlock()
 			return cur, false
 		}
-		next = WebTextCap{Until: u.Until, Source: WebTextCapSourceScan, At: now, Version: t.nextVersionLocked()}
+		next = WebTextCap{Until: u.Until, StreamHoldUntil: shortenedHold(u.Until), Source: WebTextCapSourceScan, At: now, Version: t.nextVersionLocked()}
 		changed = true
-	case WebTextCapSource429, WebTextCapSourceLocal:
+	case WebTextCapSource429, WebTextCapSourceLocal, WebTextCapSourceStreamLimit:
 		if !u.Until.After(now) {
 			t.mu.Unlock()
 			return cur, false
 		}
 		if !exists || !cur.Until.After(u.Until) {
-			next = WebTextCap{Until: u.Until, Source: u.Source, At: now, Version: t.nextVersionLocked()}
+			next.Until = u.Until
+			next.Source = u.Source
 			changed = true
+		}
+		if u.Source == WebTextCapSourceStreamLimit && u.Until.After(cur.StreamHoldUntil) {
+			next.StreamHoldUntil = u.Until
+			changed = true
+		}
+		if changed {
+			next.At = now
+			next.Version = t.nextVersionLocked()
 		}
 	default:
 		t.mu.Unlock()
@@ -260,7 +341,7 @@ func (m *Manager) ClearCodexWebTextCap(key string) (WebTextCap, bool) {
 	t := webTextCaps
 	t.mu.Lock()
 	cur, exists := t.entries[key]
-	if !exists || cur.Until.IsZero() {
+	if !exists || cur.EffectiveUntil().IsZero() {
 		t.mu.Unlock()
 		return cur, false
 	}
@@ -281,8 +362,8 @@ func (m *Manager) PruneCodexWebTextCaps(cutoff time.Time) int {
 	removed := 0
 	for key, c := range t.entries {
 		end := c.At
-		if c.Until.After(end) {
-			end = c.Until
+		if until := c.EffectiveUntil(); until.After(end) {
+			end = until
 		}
 		if end.Before(cutoff) {
 			delete(t.entries, key)
@@ -303,13 +384,17 @@ func (m *Manager) RestoreCodexWebTextCaps(caps map[string]WebTextCap) {
 	t.mu.Lock()
 	for key, c := range caps {
 		key = strings.TrimSpace(key)
-		if key == "" || !c.Until.After(now) {
+		if key == "" || !c.EffectiveUntil().After(now) {
 			continue
 		}
-		if cur, ok := t.entries[key]; ok && !cur.Until.Before(c.Until) {
+		if cur, ok := t.entries[key]; ok && !cur.EffectiveUntil().Before(c.EffectiveUntil()) {
 			continue
 		}
-		t.storeLocked(key, WebTextCap{Until: c.Until, Source: c.Source, At: c.At, Version: t.nextVersionLocked()})
+		hold := c.StreamHoldUntil
+		if !hold.After(now) {
+			hold = time.Time{}
+		}
+		t.storeLocked(key, WebTextCap{Until: c.Until, StreamHoldUntil: hold, Source: c.Source, At: c.At, Version: t.nextVersionLocked()})
 		keys = append(keys, key)
 	}
 	t.mu.Unlock()
@@ -496,9 +581,28 @@ func (m *Manager) webTextFinalError(ctx context.Context, providers []string, mod
 	now := time.Now()
 	earliest, ok := m.webTextCandidatesAllCapped(ctx, providers, model, opts, now)
 	if !ok {
+		// D6: the request ended on an account limit before anything was
+		// committed (the retry budget ran out) while a healthy candidate is
+		// left: the line is not rate limited, the model was unavailable.
+		var signal WebTextCapSignal
+		var unavailable *webTextCapUnavailableError
+		if errors.As(err, &signal) && signal != nil && !errors.As(err, &unavailable) {
+			return &webTextCapUnavailableError{cause: err}
+		}
 		return err
 	}
 	return newModelCooldownError(model, "codex", earliest.Sub(now))
+}
+
+// webTextCapUnavailableError marks a final account-limit error of a codex
+// web-text request that still had a healthy candidate (spec D6): it is
+// public model_unavailable instead of rate_limited.
+type webTextCapUnavailableError struct{ cause error }
+
+func (e *webTextCapUnavailableError) Error() string { return e.cause.Error() }
+func (e *webTextCapUnavailableError) Unwrap() error { return e.cause }
+func (e *webTextCapUnavailableError) WebTextClientCode() string {
+	return webtextclient.CodeModelUnavailable
 }
 
 // webTextCandidatesAllCapped builds the request's candidate set with the

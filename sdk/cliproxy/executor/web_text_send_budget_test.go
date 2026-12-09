@@ -77,3 +77,43 @@ func TestPinWebTextToolProtocol(t *testing.T) {
 		t.Fatalf("later attempt: %q", got)
 	}
 }
+
+// TestWebTextSendTicket covers the refund API (spec §4.1 A2).
+func TestWebTextSendTicket(t *testing.T) {
+	if ticket, ok := TakeWebTextSendTicket(context.Background()); ticket != nil || !ok {
+		t.Fatalf("no budget = (%v, %v), want (nil, true)", ticket, ok)
+	}
+	var nilTicket *SendTicket
+	if nilTicket.Refund() {
+		t.Fatal("a nil ticket refunded")
+	}
+	ctx := WithWebTextSendBudget(context.Background(), 2)
+	first, ok := TakeWebTextSendTicket(ctx)
+	if first == nil || !ok {
+		t.Fatal("first send refused")
+	}
+	if _, ok = TakeWebTextSendTicket(ctx); !ok {
+		t.Fatal("second send refused")
+	}
+	if ticket, ok := TakeWebTextSendTicket(ctx); ticket != nil || ok {
+		t.Fatalf("exhausted = (%v, %v), want (nil, false)", ticket, ok)
+	}
+	if !first.Refund() || first.Refund() {
+		t.Fatal("Refund must take effect exactly once")
+	}
+	if got := WebTextSendsUsed(ctx); got != 1 {
+		t.Fatalf("used = %d, want 1 after one refund", got)
+	}
+	if !TakeWebTextSend(ctx) || TakeWebTextSend(ctx) {
+		t.Fatal("the refunded send must be available exactly once")
+	}
+
+	// The budget never drops below zero.
+	empty := WithWebTextSendBudget(context.Background(), 1)
+	ticket, _ := TakeWebTextSendTicket(empty)
+	budget := webTextSendBudgetFrom(empty)
+	budget.used.Store(0)
+	if ticket.Refund() || WebTextSendsUsed(empty) != 0 {
+		t.Fatalf("refund below zero: used = %d", WebTextSendsUsed(empty))
+	}
+}

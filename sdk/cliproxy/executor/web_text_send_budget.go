@@ -36,17 +36,50 @@ func WithWebTextSendBudget(ctx context.Context, max int) context.Context {
 // TakeWebTextSend consumes one send and reports whether it was allowed. A
 // context without a budget always allows the send.
 func TakeWebTextSend(ctx context.Context) bool {
+	_, ok := TakeWebTextSendTicket(ctx)
+	return ok
+}
+
+// SendTicket is the one-shot receipt of one send drawn from a logical
+// request's budget. Refund gives the send back at most once.
+type SendTicket struct {
+	budget   *webTextSendBudget
+	refunded atomic.Bool
+}
+
+// Refund returns the send to the budget. Only the first call has an effect
+// and the budget never drops below zero; it reports whether the send was
+// returned.
+func (t *SendTicket) Refund() bool {
+	if t == nil || t.budget == nil || !t.refunded.CompareAndSwap(false, true) {
+		return false
+	}
+	for {
+		used := t.budget.used.Load()
+		if used <= 0 {
+			return false
+		}
+		if t.budget.used.CompareAndSwap(used, used-1) {
+			return true
+		}
+	}
+}
+
+// TakeWebTextSendTicket consumes one send like TakeWebTextSend and returns
+// its ticket: (nil, true) without a budget, (ticket, true) when the send was
+// drawn and (nil, false) when the budget is exhausted.
+func TakeWebTextSendTicket(ctx context.Context) (*SendTicket, bool) {
 	budget := webTextSendBudgetFrom(ctx)
 	if budget == nil {
-		return true
+		return nil, true
 	}
 	for {
 		used := budget.used.Load()
 		if used >= budget.max {
-			return false
+			return nil, false
 		}
 		if budget.used.CompareAndSwap(used, used+1) {
-			return true
+			return &SendTicket{budget: budget}, true
 		}
 	}
 }

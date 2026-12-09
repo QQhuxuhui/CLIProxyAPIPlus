@@ -50,6 +50,13 @@ type Classifier interface {
 	WebTextClientCode() string
 }
 
+// StatusClassifier is optionally implemented by classified errors whose
+// public status is fixed and must not follow the configured web text error
+// status (for example an unsupported reasoning level, always 529).
+type StatusClassifier interface {
+	WebTextClientStatus() int
+}
+
 // Error is a public, already-mapped web text error.
 type Error struct {
 	Status     int
@@ -107,8 +114,9 @@ func (e *Error) WebTextClientCode() string {
 }
 
 // Map converts any error to the public form. A mapped *Error is returned as
-// is. status is the configured web text error status (0 means DefaultStatus).
-// retryAfter is attached only to rate-limited errors.
+// is. status is the configured web text error status (0 means DefaultStatus);
+// an error that reports its own status (StatusClassifier, 400-599) overrides
+// it. retryAfter is attached only to rate-limited errors.
 func Map(err error, status int, retryAfter *time.Duration) *Error {
 	if err == nil {
 		return nil
@@ -125,6 +133,12 @@ func Map(err error, status int, retryAfter *time.Duration) *Error {
 	if errors.As(err, &classifier) && classifier != nil {
 		if candidate := classifier.WebTextClientCode(); publicMessages[candidate] != "" {
 			code = candidate
+		}
+	}
+	var fixed StatusClassifier
+	if errors.As(err, &fixed) && fixed != nil {
+		if own := fixed.WebTextClientStatus(); own >= 400 && own <= 599 {
+			status = own
 		}
 	}
 	out := &Error{Status: status, Code: code, Message: publicMessages[code], Type: publicTypes[code]}

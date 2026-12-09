@@ -56,6 +56,12 @@ type Event struct {
 	Message        string
 	ModelNotFound  bool
 	LengthExceeded bool
+	// UpstreamCode reports that upstream supplied an error code (Code is
+	// otherwise the local default stream_error).
+	UpstreamCode bool
+	// UsageLimit marks the in-stream account usage limit ("你已达到限额"),
+	// which is handled as the hourly cap of the sending account.
+	UsageLimit bool
 	// Lost marks an EventFinalText whose message content is unknown.
 	Lost bool
 }
@@ -275,12 +281,32 @@ func errorFrame(obj map[string]any) (Event, bool) {
 			ev.Message = m
 		}
 	}
+	// The usage limit is classified before the default code is filled in:
+	// only an upstream code usage_limit, or no upstream code at all with the
+	// limit message, is the account limit; an explicit stream_error or any
+	// other business code is not.
+	ev.UpstreamCode = ev.Code != ""
+	switch {
+	case strings.EqualFold(strings.TrimSpace(ev.Code), UsageLimitCode):
+		ev.UsageLimit = true
+		ev.Code = UsageLimitCode
+	case !ev.UpstreamCode && strings.Contains(ev.Message, usageLimitMessage):
+		ev.UsageLimit = true
+		ev.Code = UsageLimitCode
+	}
 	if ev.Code == "" {
 		ev.Code = "stream_error"
 	}
 	classifyStreamError(&ev)
 	return ev, true
 }
+
+// UsageLimitCode is the upstream (and internal log) code of the in-stream
+// account usage limit.
+const UsageLimitCode = "usage_limit"
+
+// usageLimitMessage identifies the in-stream usage limit without a code.
+const usageLimitMessage = "已达到限额"
 
 func classifyStreamError(ev *Event) {
 	lowerCode := strings.ToLower(ev.Code)

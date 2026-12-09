@@ -47,6 +47,10 @@ type Request struct {
 	Tools            *ToolSet
 	// Protocol is the tool calling protocol of the request.
 	Protocol Protocol
+	// HistoryCalls is set when the normalized history holds at least one
+	// client tool call (enables the buffered <tool_call> mode and give-up
+	// detection).
+	HistoryCalls bool
 	// Terminal is the ACTION name that ends the task (ProtocolAction only).
 	Terminal string
 	// MaxOutputTokens is the proxy-side output budget (0 = unlimited).
@@ -505,7 +509,15 @@ func Build(opts BuildOptions) (*Request, error) {
 		texts = injectToolPrompt(texts, tools)
 	}
 
+	historyCalls := false
+	for _, f := range frags {
+		if f.kind == fragToolCall {
+			historyCalls = true
+			break
+		}
+	}
 	req := &Request{
+		HistoryCalls:    historyCalls,
 		Tools:           tools,
 		Protocol:        protocol,
 		Terminal:        terminal,

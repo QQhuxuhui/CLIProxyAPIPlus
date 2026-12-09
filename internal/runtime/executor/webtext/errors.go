@@ -31,7 +31,15 @@ const (
 	// CodeSendBudgetExhausted: the logical request already sent the maximum
 	// number of ACTION conversations (D14).
 	CodeSendBudgetExhausted = "send_budget_exhausted"
+	// CodeUnsupportedReasoning: the client asked for a reasoning level
+	// outside the alias's registered range (for example max).
+	CodeUnsupportedReasoning = "unsupported_reasoning"
 )
+
+// unsupportedReasoningStatus is the fixed public status of an unsupported
+// reasoning level (U2): downstream gateways fail over on 529 whatever web
+// text error status is configured.
+const unsupportedReasoningStatus = webtextclient.DefaultStatus
 
 // Compile-time checks: every internal error that can reach a client knows
 // its public class.
@@ -41,6 +49,8 @@ var (
 	_ webtextclient.Classifier = (*HourlyCapError)(nil)
 	_ webtextclient.Classifier = (*AccountBusyError)(nil)
 	_ webtextclient.Classifier = (*actionUnresolvedError)(nil)
+
+	_ webtextclient.StatusClassifier = (*GatewayError)(nil)
 )
 
 // WebTextClientCode maps the gateway code to the public error class.
@@ -55,7 +65,7 @@ func (e *GatewayError) WebTextClientCode() string {
 		return webtextclient.CodeUnsupportedInput
 	case CodeUnsupportedHistory, CodeUnsupportedTransport, CodeUnsupportedOperation:
 		return webtextclient.CodeUnsupportedRequest
-	case CodeInvalidToolSchema, CodeInvalidToolChoice:
+	case CodeInvalidToolSchema, CodeInvalidToolChoice, CodeUnsupportedReasoning:
 		return webtextclient.CodeInvalidRequest
 	default:
 		// empty_response, tool_protocol_error, candidate_unavailable,
@@ -63,6 +73,15 @@ func (e *GatewayError) WebTextClientCode() string {
 		// send_budget_exhausted and anything unknown.
 		return webtextclient.CodeModelUnavailable
 	}
+}
+
+// WebTextClientStatus reports the fixed public status of an unsupported
+// reasoning level (0 = use the configured status).
+func (e *GatewayError) WebTextClientStatus() int {
+	if e != nil && e.Code == CodeUnsupportedReasoning {
+		return unsupportedReasoningStatus
+	}
+	return 0
 }
 
 // WebTextClientCode classifies upstream stream failures as unavailable.
@@ -199,6 +218,13 @@ func NewToolProtocolError(status int, detail string) *GatewayError {
 // not try another account.
 func NewSendBudgetExhausted(status int) *GatewayError {
 	return &GatewayError{Status: gatewayStatus(status), Code: CodeSendBudgetExhausted, Message: "the request reached its upstream send budget"}
+}
+
+// NewUnsupportedReasoning reports a reasoning level outside the alias's
+// registered range. It is request scoped and locally terminal, and its public
+// status is always 529 (U2).
+func NewUnsupportedReasoning(level string) *GatewayError {
+	return &GatewayError{Status: unsupportedReasoningStatus, Code: CodeUnsupportedReasoning, Message: fmt.Sprintf("reasoning level %q is not supported by this model", level)}
 }
 
 // NewCandidateUnavailable reports an upstream model-not-found for one candidate.

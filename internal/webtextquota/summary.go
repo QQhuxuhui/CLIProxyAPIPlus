@@ -53,6 +53,8 @@ type Point struct {
 	Minute    time.Time `json:"minute"`
 	Sent      int       `json:"sent"`
 	Capped429 int       `json:"capped429"`
+	// StreamLimit counts in-stream usage limits (not part of Capped429).
+	StreamLimit int `json:"stream_limit"`
 }
 
 // ScanStatus reports scan progress.
@@ -80,6 +82,8 @@ type Summary struct {
 	MessagesLeft      *int       `json:"messages_left"`
 	SentLastHour      int        `json:"sent_last_hour"`
 	Capped429LastHour int        `json:"capped429_last_hour"`
+	// StreamLimitLastHour counts in-stream usage limits of the last hour.
+	StreamLimitLastHour int `json:"stream_limit_last_hour"`
 	// CapacityTotal is the hourly capacity of the accounts that have at least
 	// one eligible credential (ignoring the hourly cap) × cap; nil when the cap
 	// is 0 (unlimited).
@@ -107,6 +111,8 @@ type Row struct {
 	CapSource          string     `json:"cap_source"`
 	Last429At          *time.Time `json:"last_429_at"`
 	Count429           int        `json:"count_429"`
+	LastStreamLimitAt  *time.Time `json:"last_stream_limit_at"`
+	CountStreamLimit   int        `json:"count_stream_limit"`
 	LastScanAt         *time.Time `json:"last_scan_at"`
 	ImageGenRemaining  *int       `json:"image_gen_remaining"`
 	ImageGenResetAfter *time.Time `json:"image_gen_reset_after"`
@@ -205,15 +211,16 @@ func (s *Service) report() (Summary, []Row) {
 	for key, members := range groups {
 		rows = append(rows, s.buildRowLocked(key, members, caps[key], line, limit, now))
 	}
-	sent, capped := s.history.lastHour(now)
+	sent, capped, streamLimit := s.history.lastHour(now)
 	summary := Summary{
-		LineActive:        line,
-		Cap:               limit,
-		SentLastHour:      sent,
-		Capped429LastHour: capped,
-		Trend:             s.history.points(now),
-		Settings:          s.settings,
-		GeneratedAt:       now.UTC(),
+		LineActive:          line,
+		Cap:                 limit,
+		SentLastHour:        sent,
+		Capped429LastHour:   capped,
+		StreamLimitLastHour: streamLimit,
+		Trend:               s.history.points(now),
+		Settings:            s.settings,
+		GeneratedAt:         now.UTC(),
 		Scan: ScanStatus{
 			Running:    s.scan.running,
 			StartedAt:  timePtr(s.scan.startedAt),
@@ -316,6 +323,8 @@ func (s *Service) buildRowLocked(key string, members []*Credential, c coreauth.W
 		reserved = account.Reserved
 		row.Count429 = account.Count429
 		row.Last429At = timePtr(account.Last429At)
+		row.CountStreamLimit = account.CountStreamLimit
+		row.LastStreamLimitAt = timePtr(account.LastStreamLimitAt)
 		if account.ImageGenRemaining != nil {
 			remaining := *account.ImageGenRemaining
 			row.ImageGenRemaining = &remaining
@@ -327,10 +336,10 @@ func (s *Service) buildRowLocked(key string, members []*Credential, c coreauth.W
 	row.anyEligible = anyEligible
 
 	switch {
-	case c.Until.After(now):
+	case c.EffectiveUntil().After(now):
 		row.Status = StatusCapped
-		row.cappedUntil = c.Until
-		row.CappedUntil = timePtr(c.Until)
+		row.cappedUntil = c.EffectiveUntil()
+		row.CappedUntil = timePtr(row.cappedUntil)
 		row.CapSource = c.Source
 	case anyEligible:
 		row.Status = StatusAvailable

@@ -1,0 +1,11 @@
+已结合日志定位并修复 4 个根因，并分别补了回归测试。
+
+- `jobqueue/queue.py:16`：heap 元组原先在 `priority/not_before` 相同时会继续比较 `dict`，对应 03:12 的 `TypeError` 崩溃；加入稳定递增序号，保证同优先级按入队顺序且不比较 job dict。
+- `jobqueue/worker.py:45`：重试条件从 `<= max_attempts` 改为 `< max_attempts`，修复 `max_attempts=5` 实际执行 6 次。
+- `jobqueue/backoff.py:8`：指数退避改为 `base * 2**(attempt-1)` 后再 cap，修复首次等待翻倍以及后续超过 `max_delay`。
+- `jobqueue/queue.py:22`：`pop()` 不再只看 heap 顶部的延迟任务，而是在所有已 ready 的任务中选择最高优先级，修复 02:48 后 ready 任务被延迟中的高优先级任务阻塞。
+
+验证结果：
+- `python3 -m pytest -q`：`6 passed`
+- `git diff --check`：通过
+- 新增 4 条回归测试，分别覆盖崩溃、最大尝试次数、退避上限、延迟任务阻塞 ready 任务。

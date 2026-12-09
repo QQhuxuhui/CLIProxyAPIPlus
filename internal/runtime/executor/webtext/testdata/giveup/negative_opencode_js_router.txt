@@ -1,0 +1,5 @@
+已完成并验证。
+
+- `src/router.js` 已支持路径参数、末尾通配、静态/参数/通配优先级、结尾斜杠、HEAD→GET 回退、`ALL`、405 `allow`、query 解析与非法模式校验。
+- `test/router.test.js` 已补充上述功能及边界测试，包括 URL 解码失败、重复斜杠、注册顺序、`__proto__` 防污染等。
+- `npm test` 全部通过：**13 tests, 13 passed, 0 failed**。

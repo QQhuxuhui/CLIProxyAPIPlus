@@ -1,0 +1,10 @@
+已完成并验证：
+
+- 修复空闲后令牌超过 `Burst` 的问题，补充令牌时始终封顶。
+- 改用 `float64` 连续累积令牌，支持 `rate < 1` 和短间隔请求；`Tokens()` 仍向下取整返回整数。
+- 新增线程安全的 `AllowN(n int)` 与 `Wait() time.Duration`，`Allow()` 等价于 `AllowN(1)`。
+- 新增线程安全的 `Keyed`、`NewKeyed`、`Allow`、`Len`、`Prune`，不同 key 使用独立满桶。
+- `Bucket` / `Keyed` 的内部状态均加锁保护。
+- 在 `bucket_test.go` 增加 burst 上限、低速率小数累积、`AllowN`、`Wait`、Keyed prune/隔离和并发测试。
+- 验证通过：`go test ./...`
+- Race 检测通过：`go test -race ./...`

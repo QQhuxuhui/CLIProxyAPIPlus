@@ -1,0 +1,11 @@
+已完成并验证：
+
+- 修复空闲后令牌无限累积：桶内令牌始终封顶 `Burst`。
+- 改为 `float64` 连续时间累计令牌，支持 `rate < 1` 和高频轮询场景。
+- 新增并发安全的 `AllowN(n)`，且 `Allow()` 等价于 `AllowN(1)`。
+- 新增不消费令牌的 `Wait()`。
+- 新增按 key 独立限流的 `Keyed`、`Len()`、`Prune()`。
+- `Bucket` / `Keyed` 方法均加锁保护；`Tokens()` 仍返回向下取整的整数令牌。
+- 补充 burst 上限、小数速率、`AllowN`、`Wait`、Keyed/prune 和并发测试。
+
+验证通过：`go vet ./...`、重复 `go test ./...`，以及重复 `go test -race ./...` 均成功。

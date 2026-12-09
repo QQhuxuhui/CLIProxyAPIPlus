@@ -109,16 +109,20 @@ type ProbeFunc func(ctx context.Context, authID string) (ProbeResult, error)
 // before Commits existed. An init clear drops that floor together with the
 // commits older than the init response (see clearWindowBefore).
 type Account struct {
-	Key                string      `json:"key"`
-	WindowStart        time.Time   `json:"window_start,omitzero"`
-	Count              int         `json:"count,omitempty"`
-	Commits            []time.Time `json:"commits,omitempty"`
-	Count429           int         `json:"count_429,omitempty"`
-	Last429At          time.Time   `json:"last_429_at,omitzero"`
-	ImageGenRemaining  *int        `json:"image_gen_remaining,omitempty"`
-	ImageGenResetAfter time.Time   `json:"image_gen_reset_after,omitzero"`
-	ImageGenAt         time.Time   `json:"image_gen_at,omitzero"`
-	Cap                *CapState   `json:"cap,omitempty"`
+	Key         string      `json:"key"`
+	WindowStart time.Time   `json:"window_start,omitzero"`
+	Count       int         `json:"count,omitempty"`
+	Commits     []time.Time `json:"commits,omitempty"`
+	Count429    int         `json:"count_429,omitempty"`
+	Last429At   time.Time   `json:"last_429_at,omitzero"`
+	// CountStreamLimit and LastStreamLimitAt track in-stream usage limits;
+	// they are not part of Count429.
+	CountStreamLimit   int       `json:"count_stream_limit,omitempty"`
+	LastStreamLimitAt  time.Time `json:"last_stream_limit_at,omitzero"`
+	ImageGenRemaining  *int      `json:"image_gen_remaining,omitempty"`
+	ImageGenResetAfter time.Time `json:"image_gen_reset_after,omitzero"`
+	ImageGenAt         time.Time `json:"image_gen_at,omitzero"`
+	Cap                *CapState `json:"cap,omitempty"`
 
 	// Reserved counts in-flight reservations; never persisted.
 	Reserved int `json:"-"`
@@ -126,9 +130,28 @@ type Account struct {
 
 // CapState is the persisted copy of an auth package cap entry.
 type CapState struct {
-	Until  time.Time `json:"until,omitzero"`
-	Source string    `json:"source,omitempty"`
-	At     time.Time `json:"at,omitzero"`
+	Until time.Time `json:"until,omitzero"`
+	// StreamHoldUntil is the in-stream usage limit protection period.
+	StreamHoldUntil time.Time `json:"stream_hold_until,omitzero"`
+	Source          string    `json:"source,omitempty"`
+	At              time.Time `json:"at,omitzero"`
+}
+
+// capStateOf is the persisted copy of an auth package cap entry.
+func capStateOf(c coreauth.WebTextCap) CapState {
+	return CapState{Until: c.Until, StreamHoldUntil: c.StreamHoldUntil, Source: c.Source, At: c.At}
+}
+
+// effectiveUntil is max(Until, StreamHoldUntil).
+func (c *CapState) effectiveUntil() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	return c.cap().EffectiveUntil()
+}
+
+func (c *CapState) cap() coreauth.WebTextCap {
+	return coreauth.WebTextCap{Until: c.Until, StreamHoldUntil: c.StreamHoldUntil, Source: c.Source, At: c.At}
 }
 
 // windowEnd returns the end of the account's current window, zero when none.
@@ -406,8 +429,8 @@ func (s *Service) restore() {
 	s.restored = true
 	caps := map[string]coreauth.WebTextCap{}
 	for key, account := range s.accounts {
-		if account.Cap != nil && account.Cap.Until.After(now) {
-			caps[key] = coreauth.WebTextCap{Until: account.Cap.Until, Source: account.Cap.Source, At: account.Cap.At}
+		if account.Cap != nil && account.Cap.effectiveUntil().After(now) {
+			caps[key] = account.Cap.cap()
 		}
 	}
 	s.mu.Unlock()
@@ -474,7 +497,7 @@ func (s *Service) persistIfStopped(key string) {
 	}
 	if key != "" {
 		if c, ok := coreauth.WebTextCapFor(key); ok {
-			next := CapState{Until: c.Until, Source: c.Source, At: c.At}
+			next := capStateOf(c)
 			s.mu.Lock()
 			if account := s.accounts[key]; account != nil && (account.Cap == nil || *account.Cap != next) {
 				account.Cap = &next
@@ -543,7 +566,7 @@ func (s *Service) applyLocal(manager Manager, key string, until, now time.Time) 
 	if manager == nil || !until.After(now) {
 		return
 	}
-	if current, ok := coreauth.WebTextCapFor(key); ok && !current.Until.Before(until) {
+	if current, ok := coreauth.WebTextCapFor(key); ok && !current.EffectiveUntil().Before(until) {
 		return
 	}
 	manager.ApplyCodexWebTextCap(context.Background(), key, coreauth.WebTextCapUpdate{Until: until, Source: coreauth.WebTextCapSourceLocal})
@@ -554,7 +577,8 @@ func (s *Service) applyLocal(manager Manager, key string, until, now time.Time) 
 func (s *Service) onCapChanged(key string, c coreauth.WebTextCap) {
 	s.mu.Lock()
 	account := s.accountLocked(key)
-	account.Cap = &CapState{Until: c.Until, Source: c.Source, At: c.At}
+	next := capStateOf(c)
+	account.Cap = &next
 	s.dirty = true
 	s.mu.Unlock()
 	s.saveAccounts()
@@ -645,12 +669,12 @@ func (s *Service) syncCapsLocked(caps map[string]coreauth.WebTextCap, now time.T
 	for key, c := range caps {
 		account := s.accounts[key]
 		if account == nil {
-			if !c.Until.After(now) {
+			if !c.EffectiveUntil().After(now) {
 				continue
 			}
 			account = s.accountLocked(key)
 		}
-		next := CapState{Until: c.Until, Source: c.Source, At: c.At}
+		next := capStateOf(c)
 		if account.Cap == nil || *account.Cap != next {
 			account.Cap = &next
 			s.dirty = true
@@ -674,7 +698,7 @@ func (s *Service) pruneLocked(caps map[string]coreauth.WebTextCap, now time.Time
 		if _, ok := present[key]; ok || account.Reserved > 0 || !account.WindowStart.IsZero() {
 			continue
 		}
-		if c, ok := caps[key]; ok && c.Until.After(now) {
+		if c, ok := caps[key]; ok && c.EffectiveUntil().After(now) {
 			continue
 		}
 		delete(s.accounts, key)

@@ -1,0 +1,9 @@
+无法继续修改仓库：当前这条消息里客户端工具调用通道没有正常提供可执行结果，我不能在未实际改文件、未跑测试的情况下声称已经修复。
+
+已经定位出的修复点很明确：
+
+- `shop/cart.py`: `Cart.add()` 对已有 SKU 应累加 `qty`，不能覆盖。
+- `shop/promotions.py`: `BuyXGetY` 的免费数量应为 `qty // (x + y) * y`。
+- `shop/promotions.py`: `PercentOff` 应基于整单 `subtotal` 一次计算，并用 `ROUND_HALF_UP` 精确到分，不能逐行用 `float`/`round()`。
+- `shop/pricing.py`: 累计折扣应封顶到 `subtotal`，确保 `discount <= subtotal` 且 `total >= 0`。
+- `tests/test_cart_basic.py`: 需要补重复加购、买 2 送 1 的 2/3/4 件边界、0.25 元整单 9 折舍入、单券及多券超过小计的回归测试。

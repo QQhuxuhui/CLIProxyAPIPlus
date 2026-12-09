@@ -113,6 +113,9 @@ type requestLifecycleTracker struct {
 	host         PluginInterceptorHost
 	skipPluginID string
 	completion   pluginapi.RequestCompletion
+	// webTextOwned marks a tracker whose ctx carries a web-text logical
+	// request created by this handler: completion settles it (spec D7).
+	webTextOwned bool
 }
 
 func (h *BaseAPIHandler) newRequestLifecycleTracker(ctx context.Context, sourceFormat, model, requestedModel string, stream bool, metadata map[string]any, skipPluginID string) *requestLifecycleTracker {
@@ -147,6 +150,9 @@ func (t *requestLifecycleTracker) complete(outcome pluginapi.RequestCompletionOu
 		return
 	}
 	t.once.Do(func() {
+		if t.webTextOwned {
+			settleWebTextLogicalRequest(t.ctx, outcome, err)
+		}
 		completion := t.completion
 		completion.Outcome = outcome
 		completion.StatusCode = statusCode

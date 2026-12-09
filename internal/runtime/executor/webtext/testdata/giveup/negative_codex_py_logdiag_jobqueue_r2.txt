@@ -1,0 +1,10 @@
+已定位并修复 4 个独立根因，并各补了一条回归测试。
+
+- 03:12 崩溃：`JobQueue` 的 heap tuple 在 `priority`、`not_before` 相同时会继续比较 `dict`，触发 `TypeError`。现在加入单调递增的入队序号作为稳定 tie-breaker，见 `jobqueue/queue.py:12`。
+- 执行 6 次：失败后的判断用了 `attempts <= max_attempts`，导致第 5 次失败仍重试。改为 `<`，第 5 次失败直接进入 dead letter，见 `jobqueue/worker.py:45`。
+- backoff 超过 `max_delay`：公式实现成了 `min(cap, base) * 2 ** attempt`，既多乘了一次 2，也只限制了 base、没限制最终结果。现在按 docstring 实现 `min(cap, base * 2 ** (attempt - 1))`，见 `jobqueue/backoff.py:8`。
+- 02:48 后队列停跑：heap 顶部是尚未到期的高优先级任务时，`pop()` 直接返回 `None`，把已经 ready 的低优先级任务一起堵住。现在会在所有 ready 任务中选最高优先级、同优先级按入队顺序执行，见 `jobqueue/queue.py:20`。
+
+回归测试位于 `tests/test_worker.py:31`、`tests/test_worker.py:39`、`tests/test_worker.py:59`、`tests/test_worker.py:67`。
+
+验证结果：`python3 -m pytest -q` 为 `6 passed`，`git diff --check` 也通过。

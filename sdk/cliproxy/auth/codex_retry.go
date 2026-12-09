@@ -164,10 +164,14 @@ func (b *codexRetryBudget) releaseBusy(id string) {
 	}
 	b.busy[id] = struct{}{}
 }
-func (b *codexRetryBudget) claim(id string) bool {
+func (b *codexRetryBudget) claim(id string) bool { return b.claimWindow(id, false) }
+
+// claimWindow claims id; ignoreWindow lifts the time window (not the account
+// limit) for a request under the web-text fallback exemption.
+func (b *codexRetryBudget) claimWindow(id string, ignoreWindow bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if (len(b.attempted) > 0 && !b.now().Before(b.deadline)) || len(b.attempted) >= b.accountLimit() {
+	if (len(b.attempted) > 0 && !ignoreWindow && !b.now().Before(b.deadline)) || len(b.attempted) >= b.accountLimit() {
 		return false
 	}
 	if _, seen := b.attempted[id]; seen {
@@ -179,11 +183,26 @@ func (b *codexRetryBudget) claim(id string) bool {
 
 var errCodexRetryBudget = errors.New("codex request retry budget exhausted")
 
+// codexRetryWindowExempt reports whether the soft time window of the Codex
+// retry budget is lifted for ctx: a web-text logical request in the ACTION
+// fallback must reach another account to send its reminder even after a long
+// first turn (spec §4.3, confirmed by the retry window experiments). It stays
+// bounded by the account limit, maxRetryCredentials and the net send budget.
+func codexRetryWindowExempt(ctx context.Context) bool {
+	return exec.WebTextActionFallback(ctx)
+}
+
+// codexRetryWindowOpen reports whether ctx may still start another account
+// attempt as far as the time window is concerned.
+func codexRetryWindowOpen(ctx context.Context, b *codexRetryBudget) bool {
+	return b.count() == 0 || b.remaining() > 0 || codexRetryWindowExempt(ctx)
+}
+
 func claimCodexRetry(ctx context.Context, provider, id string) error {
 	if provider != "codex" {
 		return nil
 	}
-	if b := codexBudget(ctx); b != nil && !b.claim(id) {
+	if b := codexBudget(ctx); b != nil && !b.claimWindow(id, codexRetryWindowExempt(ctx)) {
 		return errCodexRetryBudget
 	}
 	return nil
@@ -399,9 +418,9 @@ func runCodexRetry[T any](m *Manager, ctx context.Context, model string, opts ex
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	_, _, maxWait := m.retrySettings()
+	_, maxRetryCredentials, maxWait := m.retrySettings()
 	var last error
-	for b.count() < b.accountLimit() && (b.count() == 0 || b.remaining() > 0) {
+	for b.count() < codexRetryAccountLimit(ctx, b, maxRetryCredentials) && codexRetryWindowOpen(ctx, b) {
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
@@ -429,12 +448,19 @@ func runCodexRetry[T any](m *Manager, ctx context.Context, model string, opts ex
 			return zero, ctx.Err()
 		}
 		if isRequestInvalidError(err) || isRequestStopError(err) || isRequestTerminatedError(err) {
+			noteWebTextRetryStop(ctx, "request_terminal")
 			return zero, err
 		}
-		if errors.Is(err, errCodexRetryBudget) || isPoolCapacityError(err) {
+		if errors.Is(err, errCodexRetryBudget) {
+			noteWebTextRetryStop(ctx, codexRetryStopReason(ctx, b, maxRetryCredentials, "codex_retry_claim"))
+			break
+		}
+		if isPoolCapacityError(err) {
+			noteWebTextRetryStop(ctx, "pool_capacity")
 			break
 		}
 		if b.count() > before {
+			noteWebTextRetryStop(ctx, codexRetryStopReason(ctx, b, maxRetryCredentials, ""))
 			continue
 		}
 		if wait, ok := m.codexRetryWait(ctx, model, opts, maxWait); ok {
@@ -448,6 +474,7 @@ func runCodexRetry[T any](m *Manager, ctx context.Context, model string, opts ex
 			}
 			continue
 		}
+		noteWebTextRetryStop(ctx, "no_untried_candidate")
 		break
 	}
 	if err := ctx.Err(); err != nil {
@@ -459,6 +486,31 @@ func runCodexRetry[T any](m *Manager, ctx context.Context, model string, opts ex
 	return zero, m.codexFinalError(b, model, last)
 }
 
+// codexRetryStopReason names the retry-loop condition that ends account
+// switching (observability, spec §4.3): the account limit, the time window,
+// or fallback when neither applies.
+func codexRetryStopReason(ctx context.Context, b *codexRetryBudget, maxRetryCredentials int, fallback string) string {
+	switch {
+	case b.count() >= codexRetryAccountLimit(ctx, b, maxRetryCredentials):
+		return "codex_retry_accounts"
+	case !codexRetryWindowOpen(ctx, b):
+		return "codex_retry_window"
+	default:
+		return fallback
+	}
+}
+
+// codexRetryAccountLimit is the account limit of the retry loop. A request
+// switching accounts past the time window under the web-text fallback
+// exemption is additionally bounded by maxRetryCredentials.
+func codexRetryAccountLimit(ctx context.Context, b *codexRetryBudget, maxRetryCredentials int) int {
+	limit := b.accountLimit()
+	if maxRetryCredentials > 0 && b.remaining() <= 0 && codexRetryWindowExempt(ctx) {
+		limit = min(limit, maxRetryCredentials)
+	}
+	return limit
+}
+
 // CheckCodexRetryAdmission gates a new send, never the lifetime of an in-flight send.
 func CheckCodexRetryAdmission(ctx context.Context) error {
 	if ctx != nil {
@@ -466,7 +518,7 @@ func CheckCodexRetryAdmission(ctx context.Context) error {
 			return err
 		}
 	}
-	if b := codexBudget(ctx); b != nil && b.remaining() <= 0 {
+	if b := codexBudget(ctx); b != nil && b.remaining() <= 0 && !codexRetryWindowExempt(ctx) {
 		return errCodexRetryBudget
 	}
 	return nil
@@ -564,6 +616,11 @@ func (m *Manager) codexRequestContext(ctx context.Context, providers []string) c
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if hasCodexProvider(providers) {
+		// An executor without a quota hook applies an in-stream usage limit
+		// through this Manager at once (spec §4.1).
+		ctx = withWebTextCapManager(ctx, m)
+	}
 	if !m.codexRetryEnabled() {
 		return exec.WithCodexGenerationObserver(context.WithValue(ctx, codexRetryKey{}, (*codexRetryBudget)(nil)), nil)
 	}
@@ -650,7 +707,7 @@ func codexFinalHeaders(err error, fallback http.Header) http.Header {
 
 func codexEligibleProviders(ctx context.Context, providers []string) []string {
 	b := codexBudget(ctx)
-	if b == nil || (b.count() < b.accountLimit() && (b.count() == 0 || b.remaining() > 0)) {
+	if b == nil || (b.count() < b.accountLimit() && codexRetryWindowOpen(ctx, b)) {
 		return providers
 	}
 	others := make([]string, 0, len(providers))
@@ -671,7 +728,7 @@ func admitCodexDispatch(ctx context.Context) error {
 	if b := codexBudget(ctx); b != nil {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.admittedDispatches > 0 && !b.now().Before(b.deadline) {
+		if b.admittedDispatches > 0 && !b.now().Before(b.deadline) && !codexRetryWindowExempt(ctx) {
 			return errCodexRetryBudget
 		}
 		b.admittedDispatches++

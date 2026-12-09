@@ -316,10 +316,12 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
 	ctx, errWebText := markWebTextRequestLog(ctx, normalizedModel)
+	ctx, ownsWebText := beginWebTextLogicalRequest(ctx, normalizedModel)
 	if errMsg == nil {
 		errMsg = errWebText
 	}
 	if errMsg != nil {
+		settleWebTextHandlerError(ctx, ownsWebText, errMsg)
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		errChan <- errMsg
 		close(errChan)
@@ -344,6 +346,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 	afterAuthCapture := &requestAfterAuthCapture{}
 	lifecycle := h.newRequestLifecycleTracker(ctx, entryProtocol, normalizedModel, originalRequestedModel, true, reqMeta, execOptions.SkipInterceptorPluginID)
+	lifecycle.webTextOwned = ownsWebText
 	opts := coreexecutor.Options{
 		Stream:                              true,
 		Alt:                                 alt,

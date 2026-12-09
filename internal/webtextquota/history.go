@@ -23,6 +23,8 @@ type bucket struct {
 	Minute    time.Time `json:"minute"`
 	Sent      int       `json:"sent"`
 	Capped429 int       `json:"capped429"`
+	// StreamLimit counts in-stream usage limits; it is not part of Capped429.
+	StreamLimit int `json:"stream_limit,omitempty"`
 }
 
 type history struct {
@@ -40,6 +42,18 @@ func minuteOf(t time.Time) time.Time {
 }
 
 func (h *history) add(at time.Time, sent, capped int) {
+	item := h.bucketAt(at)
+	item.Sent += sent
+	item.Capped429 += capped
+}
+
+// addStreamLimit counts one in-stream usage limit in its own column.
+func (h *history) addStreamLimit(at time.Time) {
+	h.bucketAt(at).StreamLimit++
+}
+
+// bucketAt returns the bucket of at's minute, marked dirty.
+func (h *history) bucketAt(at time.Time) *bucket {
 	minute := minuteOf(at)
 	key := minute.Unix()
 	item := h.buckets[key]
@@ -47,9 +61,8 @@ func (h *history) add(at time.Time, sent, capped int) {
 		item = &bucket{Minute: minute}
 		h.buckets[key] = item
 	}
-	item.Sent += sent
-	item.Capped429 += capped
 	h.dirty[key] = struct{}{}
+	return item
 }
 
 // trim drops minutes older than the 1440-point range ending at now.
@@ -98,6 +111,7 @@ func (h *history) points(now time.Time) []Point {
 		if item := h.buckets[minute.Unix()]; item != nil {
 			point.Sent = item.Sent
 			point.Capped429 = item.Capped429
+			point.StreamLimit = item.StreamLimit
 		}
 		out[i] = point
 	}
@@ -105,15 +119,16 @@ func (h *history) points(now time.Time) []Point {
 }
 
 // lastHour sums the 60 minutes ending at now's minute.
-func (h *history) lastHour(now time.Time) (sent, capped int) {
+func (h *history) lastHour(now time.Time) (sent, capped, streamLimit int) {
 	end := minuteOf(now)
 	for i := range 60 {
 		if item := h.buckets[end.Add(-time.Duration(i)*time.Minute).Unix()]; item != nil {
 			sent += item.Sent
 			capped += item.Capped429
+			streamLimit += item.StreamLimit
 		}
 	}
-	return sent, capped
+	return sent, capped, streamLimit
 }
 
 func loadHistory(path string, now time.Time) (*history, error) {

@@ -190,6 +190,69 @@ func ParseActions(text, terminal string) []ParsedAction {
 	return out
 }
 
+// stripActionHeaders removes the ACTION protocol from a final text that is
+// delivered as plain text, using the same top-level scan as ParseActions: a
+// non-terminal header at the top level is removed with its argument block
+// (or alone when no block follows), a terminal header only loses its own
+// line and the text after it (code blocks included) stays. Fences, also
+// inside list items, are examples and stay as they are. A text without any
+// top-level header is returned unchanged.
+func stripActionHeaders(text, terminal string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	removed := false
+	keepFence := func(i, j int) int {
+		end := min(j, len(lines)-1)
+		out = append(out, lines[i:end+1]...)
+		return j
+	}
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if c, n, _, ok := fenceOpen(line); ok {
+			j := i + 1
+			for j < len(lines) && !fenceCloses(lines[j], c, n) {
+				j++
+			}
+			i = keepFence(i, j)
+			continue
+		}
+		if c, n, indent, ok := listFenceOpen(line); ok {
+			j := i + 1
+			for j < len(lines) && !indentedFenceCloses(lines[j], c, n, indent) {
+				j++
+			}
+			i = keepFence(i, j)
+			continue
+		}
+		m := actionHeaderRe.FindStringSubmatch(line)
+		if m == nil {
+			out = append(out, line)
+			continue
+		}
+		removed = true
+		if strings.EqualFold(m[1], terminal) {
+			continue
+		}
+		j := i + 1
+		for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+			j++
+		}
+		if j < len(lines) {
+			if c, n, _, ok := fenceOpen(lines[j]); ok {
+				k := j + 1
+				for k < len(lines) && !fenceCloses(lines[k], c, n) {
+					k++
+				}
+				i = k
+			}
+		}
+	}
+	if !removed {
+		return text
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
 // callJSON converts an action into the JSON form ToolSet.ParseCall validates.
 func (a ParsedAction) callJSON(tools *ToolSet) (string, error) {
 	d := tools.Lookup(a.Name)

@@ -68,3 +68,37 @@ func TestOpenConversationSendBudget(t *testing.T) {
 		t.Fatalf("conversation %d used %d", conversation, cliproxyexecutor.WebTextSendsUsed(ctx))
 	}
 }
+
+// OnSend receives the ticket of the counted POST, and refunding it gives the
+// send back; prepare-only failures never call it.
+func TestOpenConversationSendTicket(t *testing.T) {
+	server, _ := newTextTestServer(t, textServerOptions{})
+	executor := newTextTestExecutor(t, server.URL)
+	ctx := cliproxyexecutor.WithWebTextSendBudget(context.Background(), 1)
+	var tickets []*cliproxyexecutor.SendTicket
+	counted := testConversationRequest()
+	counted.CountSend = true
+	counted.OnSend = func(ticket *cliproxyexecutor.SendTicket) { tickets = append(tickets, ticket) }
+	response, errOpen := executor.OpenConversation(ctx, testTextCredentials(), counted)
+	if errOpen != nil {
+		t.Fatalf("send: %v", errOpen)
+	}
+	_ = response.Body.Close()
+	if len(tickets) != 1 || tickets[0] == nil {
+		t.Fatalf("tickets = %v", tickets)
+	}
+	if !tickets[0].Refund() || cliproxyexecutor.WebTextSendsUsed(ctx) != 0 {
+		t.Fatalf("refund failed: used = %d", cliproxyexecutor.WebTextSendsUsed(ctx))
+	}
+	response, errOpen = executor.OpenConversation(ctx, testTextCredentials(), counted)
+	if errOpen != nil {
+		t.Fatalf("send after refund: %v", errOpen)
+	}
+	_ = response.Body.Close()
+	if _, errOpen = executor.OpenConversation(ctx, testTextCredentials(), counted); !errors.Is(errOpen, ErrSendBudgetExhausted) {
+		t.Fatalf("third send: %v", errOpen)
+	}
+	if len(tickets) != 2 {
+		t.Fatalf("OnSend called %d times, want 2", len(tickets))
+	}
+}
