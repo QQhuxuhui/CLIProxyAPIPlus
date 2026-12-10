@@ -26,10 +26,11 @@ func (m *Manager) CodexQuotaObservations() []CodexQuotaObservation {
 	if m == nil {
 		return nil
 	}
+	now := time.Now()
 	m.mu.RLock()
 	out := make([]CodexQuotaObservation, 0, len(m.auths))
 	for _, a := range m.auths {
-		out = appendCodexQuotaObservation(out, a)
+		out = appendCodexQuotaObservation(out, a, now)
 	}
 	m.mu.RUnlock()
 	if pools := m.codexPools.Load(); pools != nil {
@@ -37,7 +38,7 @@ func (m *Manager) CodexQuotaObservations() []CodexQuotaObservation {
 			p := value.(*codexAccountPool)
 			p.lock()
 			for _, a := range p.auths {
-				out = appendCodexQuotaObservation(out, a)
+				out = appendCodexQuotaObservation(out, a, now)
 			}
 			p.mu.Unlock()
 			return true
@@ -46,7 +47,18 @@ func (m *Manager) CodexQuotaObservations() []CodexQuotaObservation {
 	return out
 }
 
-func appendCodexQuotaObservation(out []CodexQuotaObservation, a *Auth) []CodexQuotaObservation {
+// codexCredentialUnusable matches the pool snapshot's invalid count: an invalidated
+// credential, or one blocked with no recovery time (for example after a 401 from a
+// revoked token), which needs an operator rather than a cooldown.
+func codexCredentialUnusable(a *Auth, now time.Time) bool {
+	if codexCredentialInvalidated(a) {
+		return true
+	}
+	blocked, reason, next := isAuthBlockedForModel(a, "", now)
+	return blocked && reason != blockReasonCooldown && reason != blockReasonDisabled && !next.After(now)
+}
+
+func appendCodexQuotaObservation(out []CodexQuotaObservation, a *Auth, now time.Time) []CodexQuotaObservation {
 	if a == nil || !strings.EqualFold(strings.TrimSpace(a.Provider), "codex") {
 		return out
 	}
@@ -54,7 +66,7 @@ func appendCodexQuotaObservation(out []CodexQuotaObservation, a *Auth) []CodexQu
 		ID:         a.ID,
 		Name:       strings.TrimSpace(a.FileName),
 		Disabled:   a.Disabled || a.Status == StatusDisabled,
-		Invalid:    codexCredentialInvalidated(a),
+		Invalid:    codexCredentialUnusable(a, now),
 		ObservedAt: a.Quota.ObservedAt,
 		Signals:    a.Quota.Signals,
 	}
