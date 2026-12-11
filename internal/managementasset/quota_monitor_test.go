@@ -435,3 +435,22 @@ func TestQuotaMonitorHTMLProbesByShareOfAccounts(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaMonitorHTMLHasAccountStatusSummary(t *testing.T) {
+	s := string(QuotaMonitorHTML())
+	for _, marker := range []string{
+		`id="account-category-filter"`,
+		`id="account-status-summary"`,
+		`id="account-status-cards"`,
+		`id="account-status-errors"`,
+		"function paintStatusSummary()",
+		"AccountViewLogic.statusSummary(scoped)",
+		"filters.category = ''; filters.status = ''; filters.error = '';",
+		"category: els['account-category-filter'].value",
+		"Token 失效 · 需重新登录",
+	} {
+		if !strings.Contains(s, marker) {
+			t.Errorf("embedded page missing account status summary marker %q", marker)
+		}
+	}
+}

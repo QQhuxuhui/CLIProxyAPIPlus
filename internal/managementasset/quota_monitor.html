@@ -309,6 +309,33 @@
   /* Fixed-position tooltip driven by delegated JS: native title tooltips get
      cancelled every time the 15s auto-refresh rebuilds the table rows. */
   #hover-tip { position: fixed; z-index: 60; max-width: 360px; padding: 7px 10px; font-size: 12px; line-height: 1.5; color: var(--text); background: var(--surface-3); border: 1px solid var(--line-2); border-radius: 7px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); white-space: pre-wrap; word-break: break-all; pointer-events: none; }
+  .status-summary { margin-bottom: 14px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .status-summary-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+  .status-summary-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .status-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .status-card { text-align: left; padding: 8px 10px; background: var(--field); border: 1px solid var(--line-2); border-left-width: 3px; border-radius: 8px; cursor: pointer; color: var(--text); }
+  .status-card:hover { border-color: var(--accent); }
+  .status-card.active { box-shadow: 0 0 0 2px var(--accent); }
+  .status-card.empty { opacity: .55; }
+  .status-card.tone-ok { border-left-color: var(--ok); }
+  .status-card.tone-danger { border-left-color: var(--danger); }
+  .status-card.tone-warn { border-left-color: var(--warn); }
+  .status-card.tone-off { border-left-color: var(--off); }
+  .status-card .sc-label { display: block; font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status-card .sc-value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .status-card .sc-pct { margin-left: 6px; font-size: 12px; color: var(--text-3); }
+  .status-errors { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .status-errors:empty { display: none; }
+  .status-error-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 9px; font-size: 12px; color: var(--text); background: var(--field); border: 1px solid var(--line-2); border-radius: 999px; cursor: pointer; }
+  .status-error-chip:hover { border-color: var(--accent); }
+  .status-error-chip.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .status-error-chip i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--off); }
+  .status-error-chip.tone-danger i { background: var(--danger); }
+  .status-error-chip.tone-warn i { background: var(--warn); }
+  .status-error-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+  .status-error-chip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  @media (max-width: 1100px) { .status-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 620px) { .status-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 900px) { .account-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 560px) {
     .account-filters { grid-template-columns: minmax(0, 1fr); }
@@ -838,11 +865,17 @@
         <div class="account-filter"><label for="account-plan-filter">套餐</label><select id="account-plan-filter"><option value="">全部</option></select></div>
         <div class="account-filter"><label for="account-created-from">导入时间（从）</label><input id="account-created-from" type="date"></div>
         <div class="account-filter"><label for="account-created-to">导入时间（到）</label><input id="account-created-to" type="date"></div>
+        <div class="account-filter"><label for="account-category-filter">状态分类</label><select id="account-category-filter"><option value="">全部</option></select></div>
         <div class="account-filter"><label for="account-status-filter">状态</label><select id="account-status-filter"><option value="">全部</option></select></div>
         <div class="account-filter"><label for="account-error-filter">错误</label><select id="account-error-filter"><option value="">全部</option></select></div>
         <div class="account-filter"><label for="account-quota-filter">Codex 额度</label><select id="account-quota-filter"><option value="">全部</option><option value="low">低于 5%</option><option value="mid">5%–30%</option><option value="high">30% 以上</option><option value="unknown">未知</option><option value="resettable">可重置</option></select></div>
         <div class="account-filter"><label for="account-concurrency-filter">并发</label><select id="account-concurrency-filter"><option value="">全部</option><option value="full">已满</option></select></div>
         <div class="account-filter"><label for="account-quota-sort">额度排序</label><select id="account-quota-sort"><option value="">默认</option><option value="asc">剩余从低到高</option><option value="desc">剩余从高到低</option></select></div>
+      </div>
+      <div id="account-status-summary" class="status-summary" hidden aria-label="账号状态分布">
+        <div class="status-summary-head"><span class="status-summary-title">状态分布</span><span id="account-status-scope" class="muted text-xs"></span></div>
+        <div id="account-status-cards" class="status-cards"></div>
+        <div id="account-status-errors" class="status-errors"></div>
       </div>
       <div id="account-bulk-bar" class="account-bulk-bar" hidden>
         <span id="account-bulk-count" class="text-xs text-slate-600"></span>
@@ -1405,7 +1438,7 @@
   var ENDPOINT = '/v0/management/auth-files';
   var REFRESH_MS = 15000;
   var els = {};
-  ['key','remember','save','clear','refresh','auto','updated','status','table','rows','empty','account-name-filter','account-provider-filter','account-plan-filter','account-created-from','account-created-to','account-status-filter','account-error-filter','account-quota-filter','account-quota-sort','account-concurrency-filter','account-bulk-concurrency','account-bulk-concurrency-reset','account-page-size','account-page-prev','account-page-next','account-page-info','account-pagination','account-select-all','account-bulk-bar','account-bulk-count','account-bulk-clear','account-bulk-export','account-bulk-reset','account-bulk-delete'].forEach(function (id) { els[id] = document.getElementById(id); });
+  ['key','remember','save','clear','refresh','auto','updated','status','table','rows','empty','account-name-filter','account-provider-filter','account-plan-filter','account-created-from','account-created-to','account-category-filter','account-status-filter','account-error-filter','account-status-summary','account-status-scope','account-status-cards','account-status-errors','account-quota-filter','account-quota-sort','account-concurrency-filter','account-bulk-concurrency','account-bulk-concurrency-reset','account-page-size','account-page-prev','account-page-next','account-page-info','account-pagination','account-select-all','account-bulk-bar','account-bulk-count','account-bulk-clear','account-bulk-export','account-bulk-reset','account-bulk-delete'].forEach(function (id) { els[id] = document.getElementById(id); });
   var accountsData = []; // account rows currently rendered (raw auth-files entries)
   var accountPage = 1;
   var quotaRows = {};    // Codex quota per account name, served from the background aggregate
@@ -2110,6 +2143,7 @@
       var from = String(filters.from || '');
       var to = String(filters.to || '');
       var concurrency = String(filters.concurrency || '');
+      var category = String(filters.category || '');
       return (entries || []).filter(function (entry) {
         if (concurrency === 'full' && !concurrencyFull(entry, filters.concurrencyEnabled)) return false;
         if (name && String(entry && entry.name || '').toLowerCase().indexOf(name) === -1) return false;
@@ -2117,6 +2151,7 @@
         if (plan && accountPlan(entry) !== plan) return false;
         if (status && String(entry && entry.status || '') !== status) return false;
         if (error && statusError(entry).text !== error) return false;
+        if (category && accountCategory(entry) !== category) return false;
         if (from || to) {
           var created = localDateKey(entry && entry.created_at);
           if (!created || (from && created < from) || (to && created > to)) return false;
@@ -2176,8 +2211,9 @@
         var code = error.code;
         var hasCode = typeof code === 'number' ? isFinite(code) : String(code == null ? '' : code).trim() !== '';
         var detail = String(error.message == null ? '' : error.message).trim();
+        var type = String(error.type == null ? '' : error.type).trim();
         return {
-          text: hasCode ? String(code) : (status || 'error'),
+          text: hasCode ? String(code) : (status || type || 'error'),
           tip: detail || status || message
         };
       }
@@ -2187,6 +2223,70 @@
         return { text: reason, tip: description ? reason + ': ' + description : reason };
       }
       return { text: message, tip: message };
+    }
+    // Why an account is not serving, in a few buckets an operator can act on. The CPA keeps the
+    // cause in status_message, while last_error may be a later token-refresh failure (often 429
+    // with no HTTP status), so the message is read first.
+    var CATEGORIES = [
+      { key: 'ok', label: '正常', tone: 'ok', tip: '状态 active，可以接请求' },
+      { key: 'relogin', label: 'Token 失效 · 需重新登录', tone: 'danger', tip: 'OAuth token 被吊销或失效（401 / auth_unavailable / token_revoked / unauthorized），只有重新登录能恢复' },
+      { key: 'limited', label: '额度用完 · 限流', tone: 'warn', tip: '429 / usage_limit_reached：等额度窗口恢复，或对可重置账号批量重置' },
+      { key: 'upstream', label: '其他错误', tone: 'off', tip: '上游 5xx、网络、流中断等，一般会自行恢复' },
+      { key: 'disabled', label: '已禁用', tone: 'off', tip: '手动禁用的账号' },
+      { key: 'other', label: '其他状态', tone: 'off', tip: '刷新中、待定或没有状态的账号' }
+    ];
+    var RELOGIN_PATTERN = /invalidated oauth token|token_revoked|token_invalidated|invalid_grant|refresh_token_reused|^unauthorized$/i;
+    var LIMITED_PATTERN = /usage_limit_reached|rate.?limit|quota exhausted|resource_exhausted|too many requests/i;
+    function lastErrorStatus(entry) {
+      var err = entry && entry.last_error;
+      var status = err && typeof err === 'object' ? Number(err.http_status) : 0;
+      return isFinite(status) ? status : 0;
+    }
+    function accountCategory(entry) {
+      if (entry && entry.disabled === true) return 'disabled';
+      var status = String(entry && entry.status || '').toLowerCase();
+      if (status === 'active') return 'ok';
+      if (status !== 'error') return 'other';
+      var message = String(entry && entry.status_message || '').trim();
+      var err = entry && entry.last_error;
+      var code = String(err && typeof err === 'object' && err.code || '').toLowerCase();
+      if (INVALIDATED_PATTERN.test(message) || RELOGIN_PATTERN.test(message) || code === 'unauthorized') return 'relogin';
+      if (LIMITED_PATTERN.test(message)) return 'limited';
+      var http = lastErrorStatus(entry);
+      if (http === 401) return 'relogin';
+      if (http === 429) return 'limited';
+      return 'upstream';
+    }
+    function categoryLabel(key) {
+      for (var i = 0; i < CATEGORIES.length; i++) if (CATEGORIES[i].key === key) return CATEGORIES[i].label;
+      return key;
+    }
+    // Counts per category and, inside each, per error label (the same label the 错误 filter uses).
+    function statusSummary(entries) {
+      var counts = Object.create(null);
+      var errors = Object.create(null);
+      var total = 0;
+      (entries || []).forEach(function (entry) {
+        total++;
+        var key = accountCategory(entry);
+        counts[key] = (counts[key] || 0) + 1;
+        var text = statusError(entry).text;
+        if (!text || key === 'ok') return;
+        var id = key + '\u0000' + text;
+        if (!errors[id]) errors[id] = { category: key, text: text, count: 0 };
+        errors[id].count++;
+      });
+      var order = Object.create(null);
+      CATEGORIES.forEach(function (c, i) { order[c.key] = i; });
+      return {
+        total: total,
+        categories: CATEGORIES.map(function (c) {
+          return { key: c.key, label: c.label, tone: c.tone, tip: c.tip, count: counts[c.key] || 0 };
+        }),
+        errors: Object.keys(errors).map(function (id) { return errors[id]; }).sort(function (a, b) {
+          return (order[a.category] - order[b.category]) || (b.count - a.count) || (a.text < b.text ? -1 : 1);
+        })
+      };
     }
     function requestCount(value) {
       var number = Number(value);
@@ -2264,6 +2364,7 @@
       accountPlan: accountPlan, accountProvider: accountProvider, authFailures: authFailures, localDateKey: localDateKey, filterAccounts: filterAccounts,
       paginate: paginate, preserveSelectedOption: preserveSelectedOption,
       statusError: statusError, requestStats: requestStats, formatSuccessRate: formatSuccessRate,
+      CATEGORIES: CATEGORIES, accountCategory: accountCategory, categoryLabel: categoryLabel, statusSummary: statusSummary,
       accountKey: accountKey, pruneSelection: pruneSelection, selectionState: selectionState,
       toggleSelection: toggleSelection, selectedEmails: selectedEmails,
       concurrencyApplicable: concurrencyApplicable, concurrencyFull: concurrencyFull, concurrencyText: concurrencyText,
@@ -2378,6 +2479,7 @@
       to: els['account-created-to'].value,
       status: els['account-status-filter'].value,
       error: els['account-error-filter'].value,
+      category: els['account-category-filter'].value,
       concurrency: els['account-concurrency-filter'].value,
       concurrencyEnabled: concurrencyEnabled
     };
@@ -2420,6 +2522,38 @@
     replaceFilterOptions(els['account-plan-filter'], plans, function (value) { return value === '—' ? '— / 未知' : value; });
     replaceFilterOptions(els['account-status-filter'], statuses);
     replaceFilterOptions(els['account-error-filter'], errors);
+    replaceFilterOptions(els['account-category-filter'], AccountViewLogic.CATEGORIES.map(function (c) { return c.key; }), AccountViewLogic.categoryLabel);
+  }
+
+  // The breakdown follows every filter except the three it drives (分类/状态/错误), so it always
+  // shows the whole picture for the chosen account type, plan, date range or name.
+  function paintStatusSummary() {
+    var filters = currentAccountFilters();
+    filters.category = ''; filters.status = ''; filters.error = '';
+    var scoped = AccountViewLogic.filterAccounts(accountsData, filters);
+    var summary = AccountViewLogic.statusSummary(scoped);
+    els['account-status-summary'].hidden = accountsData.length === 0;
+    var scope = [];
+    if (filters.provider) scope.push(filters.provider === '—' ? '未知类型' : filters.provider);
+    if (filters.plan) scope.push('套餐 ' + filters.plan);
+    if (filters.name || filters.from || filters.to || filters.concurrency) scope.push('已按其他条件筛选');
+    els['account-status-scope'].textContent = (scope.length ? scope.join(' · ') + ' · ' : '全部账号 · ') + '共 ' + summary.total + ' 个 · 点击卡片或错误按它筛选';
+    var category = els['account-category-filter'].value;
+    var error = els['account-error-filter'].value;
+    els['account-status-cards'].innerHTML = summary.categories.map(function (c) {
+      var pct = summary.total ? Math.round(1000 * c.count / summary.total) / 10 : 0;
+      return '<button type="button" class="status-card tone-' + c.tone + (c.key === category ? ' active' : '') + (c.count ? '' : ' empty') +
+        '" data-category="' + c.key + '" data-tip="' + escapeHtml(c.tip) + '">' +
+        '<span class="sc-label">' + escapeHtml(c.label) + '</span>' +
+        '<span class="sc-value">' + c.count + '</span><span class="sc-pct">' + pct + '%</span></button>';
+    }).join('');
+    var tones = {};
+    summary.categories.forEach(function (c) { tones[c.key] = c.tone; });
+    els['account-status-errors'].innerHTML = summary.errors.map(function (e) {
+      return '<button type="button" class="status-error-chip tone-' + tones[e.category] + (e.text === error ? ' active' : '') +
+        '" data-error="' + escapeHtml(e.text) + '" data-tip="' + escapeHtml(AccountViewLogic.categoryLabel(e.category) + '：' + e.text) + '">' +
+        '<i></i><span>' + escapeHtml(e.text) + '</span><b>' + e.count + '</b></button>';
+    }).join('');
   }
 
   // Selection survives auto-refresh, so a row that vanished upstream must drop out too.
@@ -2457,6 +2591,7 @@
     accountPage = page.page;
     paint(page.items);
     paintSelectionControls(filtered);
+    paintStatusSummary();
 
     var hasSource = accountsData.length > 0;
     var hasMatches = page.total > 0;
@@ -5724,7 +5859,23 @@
       renderAccountView({ resetPage: true, rebuildOptions: false });
     });
   });
-  ['account-concurrency-filter', 'account-provider-filter', 'account-plan-filter', 'account-status-filter', 'account-error-filter', 'account-quota-filter', 'account-quota-sort'].forEach(function (id) {
+  els['account-status-cards'].addEventListener('click', function (event) {
+    var card = event.target.closest('[data-category]');
+    if (!card) return;
+    var key = card.getAttribute('data-category');
+    els['account-category-filter'].value = els['account-category-filter'].value === key ? '' : key;
+    els['account-error-filter'].value = '';
+    renderAccountView({ resetPage: true, rebuildOptions: false });
+  });
+  els['account-status-errors'].addEventListener('click', function (event) {
+    var chip = event.target.closest('[data-error]');
+    if (!chip) return;
+    var text = chip.getAttribute('data-error');
+    els['account-error-filter'].value = els['account-error-filter'].value === text ? '' : text;
+    els['account-category-filter'].value = '';
+    renderAccountView({ resetPage: true, rebuildOptions: false });
+  });
+  ['account-category-filter', 'account-concurrency-filter', 'account-provider-filter', 'account-plan-filter', 'account-status-filter', 'account-error-filter', 'account-quota-filter', 'account-quota-sort'].forEach(function (id) {
     els[id].addEventListener('change', function () { renderAccountView({ resetPage: true, rebuildOptions: false }); });
   });
   els['account-page-size'].addEventListener('change', function () { renderAccountView({ resetPage: true, rebuildOptions: false }); });

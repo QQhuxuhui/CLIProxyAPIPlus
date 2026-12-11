@@ -1469,3 +1469,52 @@ test('web text live state normalizes snapshot.live, builds cards and tips', () =
   const tip = wtl.liveTip({ minute: new Date(2026, 11, 9, 8, 5).getTime(), requests: 1200, sends: 3, errors: 0 });
   assert.equal(tip, '08:05\n请求 1,200 · 上游发送 3 · 失败 0');
 });
+
+test('accountCategory reads the cause from status_message before last_error', () => {
+  const invalidated = '{"error":{"message":"Encountered invalidated oauth token for user, failing request","type":"authentication_error","code":"auth_unavailable"}}';
+  const cases = [
+    [{ status: 'active' }, 'ok'],
+    [{ status: 'error', disabled: true, last_error: { http_status: 401 } }, 'disabled'],
+    [{ status: 'error', status_message: invalidated, last_error: { http_status: 401 } }, 'relogin'],
+    // refresh later failed with a 429 and no HTTP status: still a dead token
+    [{ status: 'error', status_message: invalidated, last_error: { http_status: 0, message: 'token refresh failed with status 429' } }, 'relogin'],
+    [{ status: 'error', status_message: 'web image credential was rejected (token_revoked)', last_error: { http_status: 0 } }, 'relogin'],
+    [{ status: 'error', status_message: 'unauthorized', last_error: { code: 'unauthorized', http_status: 401 } }, 'relogin'],
+    [{ status: 'error', status_message: 'credential invalidated: 3 consecutive 401 responses, re-login required' }, 'relogin'],
+    [{ status: 'error', status_message: '{"error":{"type":"usage_limit_reached","message":"limit"}}', last_error: { http_status: 429 } }, 'limited'],
+    [{ status: 'error', status_message: 'web image upstream rate limit reached', last_error: { http_status: 429 } }, 'limited'],
+    [{ status: 'error', status_message: 'web image conversation prepare token missing', last_error: { http_status: 502 } }, 'upstream'],
+    [{ status: 'error', status_message: 'something odd', last_error: { http_status: 401 } }, 'relogin'],
+    [{ status: 'error', status_message: '' }, 'upstream'],
+    [{ status: 'refreshing' }, 'other'],
+    [{}, 'other'],
+  ];
+  for (const [entry, want] of cases) assert.equal(logic.accountCategory(entry), want, JSON.stringify(entry));
+});
+
+test('statusSummary counts every category and groups error labels under them', () => {
+  const invalidated = '{"error":{"message":"Encountered invalidated oauth token for user, failing request","type":"authentication_error","code":"auth_unavailable"}}';
+  const summary = plain(logic.statusSummary([
+    { status: 'active' }, { status: 'active' },
+    { status: 'error', status_message: invalidated, last_error: { http_status: 401 } },
+    { status: 'error', status_message: invalidated, last_error: { http_status: 0 } },
+    { status: 'error', status_message: 'web image credential was rejected (token_revoked)' },
+    { status: 'error', status_message: '{"error":{"type":"usage_limit_reached"}}', last_error: { http_status: 429 } },
+  ]));
+  assert.equal(summary.total, 6);
+  const counts = Object.fromEntries(summary.categories.map((c) => [c.key, c.count]));
+  assert.deepEqual(counts, { ok: 2, relogin: 3, limited: 1, upstream: 0, disabled: 0, other: 0 });
+  assert.deepEqual(summary.errors, [
+    { category: 'relogin', text: 'auth_unavailable', count: 2 },
+    { category: 'relogin', text: 'web image credential was rejected (token_revoked)', count: 1 },
+    { category: 'limited', text: 'usage_limit_reached', count: 1 },
+  ].map((e) => e));
+});
+
+test('filterAccounts filters by status category', () => {
+  const rows = logic.filterAccounts([
+    { name: 'a', status: 'active' },
+    { name: 'b', status: 'error', status_message: 'web image credential was rejected (token_revoked)' },
+  ], { category: 'relogin' });
+  assert.deepEqual(Array.from(rows, (row) => row.name), ['b']);
+});
