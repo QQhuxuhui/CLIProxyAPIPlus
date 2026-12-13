@@ -182,6 +182,13 @@ proxy-url: ""
 #   antigravity: "socks5://user:pass@10.0.0.2:1080"
 #   codex: "http://10.0.0.3:8080"
 #   claude: "http://user:pass@proxy.example.com:10001,http://user:pass@proxy.example.com:10002"
+# "bind6://[<prefix>]/<len>" is not a proxy: the connection stays direct, but each credential is
+# bound to its own fixed source address inside that routed IPv6 prefix (IPv4-only destinations
+# are dialed unbound). "?percent=N" applies it to N% of the credentials (by ID); the rest fall
+# through to the global proxy-url. Requirements: the host routes the prefix to itself
+# (ip -6 route add local <prefix>/<len> dev lo) and the process shares the host IPv6 stack
+# (e.g. docker network_mode: host).
+#   codex: "bind6://[2001:db8:1:ff00::]/56?percent=10"
 
 # When true, unprefixed model requests only use credentials without a prefix (except when prefix == model name).
 force-model-prefix: false

@@ -29,7 +29,9 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 	if refreshToken == "" {
 		return auth, nil
 	}
-	svc := codexauth.NewCodexAuthWithProxyURL(e.cfg, auth.ProxyURL)
+	// Resolve the credential's own route (its proxy, or its bind6 source address) so the
+	// refresh leaves from the same address as its requests.
+	svc := codexauth.NewCodexAuthWithProxyURL(e.cfg, helps.ResolveProxyURL(e.cfg, auth))
 	td, err := svc.RefreshTokensWithRetry(ctx, refreshToken, 3)
 	if err != nil {
 		return nil, err

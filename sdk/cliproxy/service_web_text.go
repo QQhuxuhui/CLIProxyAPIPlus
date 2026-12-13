@@ -999,7 +999,7 @@ func (s *Service) webTextCredentials(auth *coreauth.Auth) webimage.Credentials {
 	}
 	creds.ProxyURL = strings.TrimSpace(auth.ProxyURL)
 	if creds.ProxyURL == "" {
-		creds.ProxyURL = s.currentConfig().ProviderProxyURL(auth.Provider)
+		creds.ProxyURL = s.currentConfig().ProviderProxyURLFor(auth.Provider, auth.ID)
 	}
 	return creds
 }

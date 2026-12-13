@@ -379,6 +379,18 @@ func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	return f.fallback.RoundTrip(req)
 }
 
+// lazyRoundTripper defers building its round tripper until the first request.
+type lazyRoundTripper struct {
+	once  sync.Once
+	build func() http.RoundTripper
+	rt    http.RoundTripper
+}
+
+func (l *lazyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	l.once.Do(func() { l.rt = l.build() })
+	return l.rt.RoundTrip(req)
+}
+
 // NewUtlsHTTPClient creates an HTTP client using provider-specific TLS
 // fingerprints for protected hosts. It uses Claude Code's Node/OpenSSL profile
 // for Anthropic and a Chrome profile for ChatGPT, with a standard-transport
@@ -392,7 +404,11 @@ func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyau
 	}
 
 	var chromeRT http.RoundTripper = newUtlsRoundTripper(proxyURL)
-	var anthropicRT http.RoundTripper = cachedClaudeCodeRoundTripper(proxyURL)
+	// Resolved on first use: per-credential routes (bind6 source addresses) would otherwise
+	// churn the proxy-keyed Claude cache from clients that never reach Anthropic.
+	var anthropicRT http.RoundTripper = &lazyRoundTripper{build: func() http.RoundTripper {
+		return cachedClaudeCodeRoundTripper(proxyURL)
+	}}
 	var standardTransport http.RoundTripper = http.DefaultTransport
 	if proxyURL != "" {
 		if transport := buildProxyTransport(proxyURL); transport != nil {

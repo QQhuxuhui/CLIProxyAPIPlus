@@ -84,7 +84,7 @@ func CredentialsFor(cfg *config.Config, auth *cliproxyauth.Auth) webimage.Creden
 	}
 	creds.ProxyURL = strings.TrimSpace(auth.ProxyURL)
 	if creds.ProxyURL == "" && cfg != nil {
-		creds.ProxyURL = cfg.ProviderProxyURL(auth.Provider)
+		creds.ProxyURL = cfg.ProviderProxyURLFor(auth.Provider, auth.ID)
 	}
 	return creds
 }

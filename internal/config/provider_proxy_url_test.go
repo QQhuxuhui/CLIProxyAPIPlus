@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeProviderProxyURLs(t *testing.T) {
 	cfg := &SDKConfig{ProviderProxyURLs: map[string]string{
@@ -59,5 +62,34 @@ func TestResolveProxyURLPriority(t *testing.T) {
 	}
 	if got := nilCfg.ResolveProxyURL("", "codex"); got != "" {
 		t.Fatalf("nil cfg with no auth proxy should return empty, got %q", got)
+	}
+}
+
+func TestResolveProxyURLForBind6(t *testing.T) {
+	cfg := &SDKConfig{
+		ProxyURL:          "http://global.example.com:8080",
+		ProviderProxyURLs: map[string]string{"codex": "bind6://[2001:db8:1:ff00::]/56"},
+	}
+	first := cfg.ResolveProxyURLFor("", "codex", "auth-a")
+	second := cfg.ResolveProxyURLFor("", "codex", "auth-b")
+	if !strings.HasPrefix(first, "bind6://[2001:db8:1:ff") || strings.Contains(first, "/56") {
+		t.Fatalf("credential route = %q, want one address inside the prefix", first)
+	}
+	if first == second {
+		t.Fatalf("two credentials share the source address %q", first)
+	}
+	if again := cfg.ResolveProxyURLFor("", "codex", "auth-a"); again != first {
+		t.Fatalf("credential route changed: %q then %q", first, again)
+	}
+	if got := cfg.ResolveProxyURLFor("socks5://own.example.com:1080", "codex", "auth-a"); got != "socks5://own.example.com:1080" {
+		t.Fatalf("credential proxy_url lost priority: %q", got)
+	}
+	if got := cfg.ResolveProxyURLFor("", "codex", ""); got != "bind6://[2001:db8:1:ff00::]/56" {
+		t.Fatalf("route without a sticky key = %q, want the prefix", got)
+	}
+
+	cfg.ProviderProxyURLs["codex"] = "bind6://[2001:db8:1:ff00::]/56?percent=0"
+	if got := cfg.ResolveProxyURLFor("", "codex", "auth-a"); got != "http://global.example.com:8080" {
+		t.Fatalf("credential outside the percent = %q, want the global proxy", got)
 	}
 }

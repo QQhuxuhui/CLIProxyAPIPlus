@@ -76,6 +76,14 @@ func Parse(raw string) (Setting, error) {
 		setting.Mode = ModeProxy
 		setting.URL = parsedURL
 		return setting, nil
+	case Bind6Scheme:
+		if _, errBind := parseBind6(parsedURL); errBind != nil {
+			setting.Mode = ModeInvalid
+			return setting, errBind
+		}
+		setting.Mode = ModeProxy
+		setting.URL = parsedURL
+		return setting, nil
 	default:
 		setting.Mode = ModeInvalid
 		return setting, fmt.Errorf("unsupported proxy scheme: %s", parsedURL.Scheme)
@@ -109,6 +117,16 @@ func BuildHTTPTransport(raw string) (*http.Transport, Mode, error) {
 	case ModeDirect:
 		return NewDirectTransport(), setting.Mode, nil
 	case ModeProxy:
+		if setting.URL.Scheme == Bind6Scheme {
+			dialer, errBind := newBind6Dialer(setting.URL)
+			if errBind != nil {
+				return nil, setting.Mode, errBind
+			}
+			transport := cloneDefaultTransport()
+			transport.Proxy = nil
+			transport.DialContext = dialer.DialContext
+			return transport, setting.Mode, nil
+		}
 		if setting.URL.Scheme == "socks5" || setting.URL.Scheme == "socks5h" {
 			var proxyAuth *proxy.Auth
 			if setting.URL.User != nil {
@@ -221,6 +239,13 @@ func BuildDialer(raw string) (proxy.Dialer, Mode, error) {
 	case ModeDirect:
 		return proxy.Direct, setting.Mode, nil
 	case ModeProxy:
+		if setting.URL.Scheme == Bind6Scheme {
+			dialer, errBind := newBind6Dialer(setting.URL)
+			if errBind != nil {
+				return nil, setting.Mode, errBind
+			}
+			return dialer, setting.Mode, nil
+		}
 		if setting.URL.Scheme == "http" || setting.URL.Scheme == "https" {
 			return &httpConnectDialer{proxyURL: setting.URL, dialer: proxy.Direct}, setting.Mode, nil
 		}

@@ -854,7 +854,7 @@ func (h *Handler) apiCallTransport(auth *coreauth.Auth, requestProxyURL string) 
 	}
 	if h != nil && h.cfg != nil {
 		if auth != nil {
-			if proxyStr := h.cfg.ProviderProxyURL(auth.Provider); proxyStr != "" {
+			if proxyStr := h.cfg.ProviderProxyURLFor(auth.Provider, auth.ID); proxyStr != "" {
 				proxyCandidates = append(proxyCandidates, proxyStr)
 			}
 		}

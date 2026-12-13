@@ -8,6 +8,8 @@ import (
 	"hash/fnv"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
 )
 
 const (
@@ -279,17 +281,19 @@ func (c *SDKConfig) ProviderProxyURL(provider string) string {
 // When the provider lists several proxies, stickyKey (normally the credential ID) is
 // hashed to pick one, so a credential always leaves through the same proxy while the
 // provider's credentials spread evenly across the list. An empty stickyKey picks the first.
+// A bind6 prefix entry is narrowed to the credential's own source address, or to "" when the
+// credential falls outside the entry's percent.
 func (c *SDKConfig) ProviderProxyURLFor(provider, stickyKey string) string {
 	list := c.providerProxyURLList(provider)
 	if len(list) == 0 {
 		return ""
 	}
 	if len(list) == 1 || stickyKey == "" {
-		return list[0]
+		return proxyutil.ExpandBind6(list[0], stickyKey)
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(stickyKey))
-	return list[int(h.Sum32()%uint32(len(list)))]
+	return proxyutil.ExpandBind6(list[int(h.Sum32()%uint32(len(list)))], stickyKey)
 }
 
 // ResolveProxyURL picks the effective proxy for a credential using the priority
@@ -311,5 +315,5 @@ func (c *SDKConfig) ResolveProxyURLFor(authProxyURL, provider, stickyKey string)
 	if p := c.ProviderProxyURLFor(provider, stickyKey); p != "" {
 		return p
 	}
-	return strings.TrimSpace(c.ProxyURL)
+	return proxyutil.ExpandBind6(strings.TrimSpace(c.ProxyURL), stickyKey)
 }

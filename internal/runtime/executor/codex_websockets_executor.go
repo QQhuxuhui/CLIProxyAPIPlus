@@ -19,6 +19,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 )
@@ -290,8 +291,9 @@ func shouldBridgeCodexStreamToWebsocket(ctx context.Context, cfg *config.Config,
 	}
 	// The websocket dialer does not honour every outbound route the HTTP client does (HTTPS
 	// proxies, context-aware SOCKS5 dialing, an SDK-injected RoundTripper), so a request with an
-	// explicit route keeps the HTTP transport.
-	if helps.ResolveProxyURL(cfg, auth) != "" {
+	// explicit route keeps the HTTP transport. A bind6 source address is a direct route the
+	// websocket dialer honours in full.
+	if proxyURL := helps.ResolveProxyURL(cfg, auth); proxyURL != "" && !proxyutil.IsBind6(proxyURL) {
 		return false
 	}
 	if roundTripper, _ := ctx.Value("cliproxy.roundtripper").(http.RoundTripper); roundTripper != nil {

@@ -227,6 +227,15 @@ func newProxyAwareWebsocketDialer(cfg *config.Config, auth *cliproxyauth.Auth) *
 	}
 
 	switch setting.URL.Scheme {
+	case proxyutil.Bind6Scheme:
+		bindDialer, _, errBind := proxyutil.BuildDialer(proxyURL)
+		contextDialer, ok := bindDialer.(proxy.ContextDialer)
+		if errBind != nil || !ok {
+			log.Errorf("codex websockets executor: create bind6 dialer failed: %v", errBind)
+			return dialer
+		}
+		dialer.Proxy = nil
+		dialer.NetDialContext = contextDialer.DialContext
 	case "socks5", "socks5h":
 		var proxyAuth *proxy.Auth
 		if setting.URL.User != nil {
