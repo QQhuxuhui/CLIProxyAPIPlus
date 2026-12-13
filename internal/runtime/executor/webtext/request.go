@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/webimage"
 	"github.com/tidwall/gjson"
 )
 
@@ -76,14 +77,24 @@ type Request struct {
 	// announce-only plan exclusion read them.
 	UserTexts []string
 
+	// Images are the distinct input images of the request in placeholder
+	// order ("[Image #n]" in the message texts). They are uploaded per
+	// account and attached to the last user message.
+	Images []webimage.InputImage
+
 	// newID regenerates message ids for the ACTION retry request.
 	newID func() string
 }
 
 // WebMessages returns the message objects for webimage.ConversationRequest.
-func (r *Request) WebMessages() []map[string]any {
+// Uploaded images, when given, are attached to the last user message.
+func (r *Request) WebMessages(images ...webimage.UploadedRef) []map[string]any {
 	out := make([]map[string]any, 0, len(r.Messages))
-	for _, m := range r.Messages {
+	lastUser := -1
+	for i, m := range r.Messages {
+		if m.Role == RoleUser {
+			lastUser = i
+		}
 		out = append(out, map[string]any{
 			"id":          m.ID,
 			"author":      map[string]any{"role": m.Role},
@@ -91,6 +102,17 @@ func (r *Request) WebMessages() []map[string]any {
 			"content":     map[string]any{"content_type": "text", "parts": []any{m.Text}},
 			"metadata":    map[string]any{},
 		})
+	}
+	if len(images) > 0 && lastUser >= 0 {
+		parts := make([]any, 0, len(images)+1)
+		attachments := make([]any, 0, len(images))
+		for _, ref := range images {
+			parts = append(parts, ref.Part)
+			attachments = append(attachments, ref.Attachment)
+		}
+		parts = append(parts, r.Messages[lastUser].Text)
+		out[lastUser]["content"] = map[string]any{"content_type": "multimodal_text", "parts": parts}
+		out[lastUser]["metadata"] = map[string]any{"attachments": attachments}
 	}
 	return out
 }
@@ -124,6 +146,9 @@ type BuildOptions struct {
 	// ToolProtocol is the alias tool-protocol setting ("", auto, tool_call
 	// or action). See selectProtocol.
 	ToolProtocol string
+	// MaxImages is web-text.max-images: the number of distinct input images
+	// a request may carry (0 = images are rejected).
+	MaxImages int
 	// Now and NewID are optional hooks for deterministic tests.
 	Now   func() time.Time
 	NewID func() string
@@ -144,13 +169,19 @@ func ParallelToolCalls(body []byte) bool {
 // conversation, compaction_trigger, the Responses input item and content block
 // whitelists, and attachments of each source format.
 func ValidateOriginal(source string, original []byte, gatewayStatus int) error {
+	return ValidateOriginalWithImages(source, original, gatewayStatus, 0)
+}
+
+// ValidateOriginalWithImages is ValidateOriginal with up to maxImages distinct
+// base64 images allowed in Responses and Chat Completions requests.
+func ValidateOriginalWithImages(source string, original []byte, gatewayStatus, maxImages int) error {
 	if len(original) == 0 || !gjson.ValidBytes(original) {
 		return nil
 	}
 	root := gjson.ParseBytes(original)
 	switch source {
 	case formatOpenAI:
-		return validateChatAttachments(root)
+		return validateChatAttachments(root, maxImages > 0)
 	case formatClaude:
 		return validateClaudeAttachments(root)
 	case formatGemini:
@@ -159,7 +190,7 @@ func ValidateOriginal(source string, original []byte, gatewayStatus int) error {
 		if errRef := validateSessionReferences(root, gatewayStatus); errRef != nil {
 			return errRef
 		}
-		return validateResponsesInput(root.Get("input"), gatewayStatus)
+		return validateResponsesInput(root.Get("input"), gatewayStatus, newImageCollector(maxImages, false))
 	default:
 		return nil
 	}
@@ -191,42 +222,48 @@ func hasConversationReference(conv gjson.Result) bool {
 }
 
 // validateResponsesInput applies the input item whitelist without converting.
-func validateResponsesInput(input gjson.Result, gatewayStatus int) error {
+func validateResponsesInput(input gjson.Result, gatewayStatus int, imgs *imageCollector) error {
 	if !input.IsArray() {
 		return nil
 	}
 	for _, item := range input.Array() {
-		if _, errItem := convertItem(item, gatewayStatus); errItem != nil {
+		if _, errItem := convertItem(item, gatewayStatus, imgs); errItem != nil {
 			return errItem
 		}
 	}
 	return nil
 }
 
-func validateChatAttachments(root gjson.Result) error {
+func validateChatAttachments(root gjson.Result, allowImages bool) error {
 	for _, msg := range root.Get("messages").Array() {
 		content := msg.Get("content")
 		if content.Type == gjson.String && msg.Get("role").String() == "tool" {
 			if parsed := gjson.Parse(content.String()); parsed.IsArray() {
-				if errParts := chatPartsAttachment(parsed); errParts != nil {
+				if errParts := chatPartsAttachment(parsed, allowImages); errParts != nil {
 					return errParts
 				}
 			}
 		}
-		if errParts := chatPartsAttachment(content); errParts != nil {
+		if errParts := chatPartsAttachment(content, allowImages); errParts != nil {
 			return errParts
 		}
 	}
 	return nil
 }
 
-func chatPartsAttachment(content gjson.Result) error {
+// chatPartsAttachment rejects attachments of a Chat content. Images pass when
+// allowed: their count and form are checked on the translated body.
+func chatPartsAttachment(content gjson.Result, allowImages bool) error {
 	if !content.IsArray() {
 		return nil
 	}
 	for _, part := range content.Array() {
 		switch t := part.Get("type").String(); t {
-		case "image_url", "input_audio", "file", "input_image", "input_file":
+		case "image_url", "input_image":
+			if !allowImages {
+				return NewUnsupportedInput(t + " content")
+			}
+		case "input_audio", "file", "input_file":
 			return NewUnsupportedInput(t + " content")
 		}
 	}
@@ -325,14 +362,14 @@ type fragment struct {
 
 // convertItem converts one Responses input item into fragments, enforcing the
 // whitelist. It returns no fragments for ignored items.
-func convertItem(item gjson.Result, gatewayStatus int) ([]fragment, error) {
+func convertItem(item gjson.Result, gatewayStatus int, imgs *imageCollector) ([]fragment, error) {
 	typ := item.Get("type").String()
 	if typ == "" && item.Get("role").Exists() {
 		typ = "message"
 	}
 	switch typ {
 	case "message":
-		text, errContent := contentText(item.Get("content"), gatewayStatus)
+		text, errContent := contentText(item.Get("content"), gatewayStatus, imgs)
 		if errContent != nil {
 			return nil, errContent
 		}
@@ -359,7 +396,7 @@ func convertItem(item gjson.Result, gatewayStatus int) ([]fragment, error) {
 			callInput: item.Get("input").String(),
 		}}, nil
 	case "function_call_output", "custom_tool_call_output":
-		output, errOutput := toolOutputText(item.Get("output"), gatewayStatus)
+		output, errOutput := toolOutputText(item.Get("output"), gatewayStatus, imgs)
 		if errOutput != nil {
 			return nil, errOutput
 		}
@@ -379,8 +416,9 @@ func convertItem(item gjson.Result, gatewayStatus int) ([]fragment, error) {
 	}
 }
 
-// contentText concatenates whitelisted text blocks of a message content.
-func contentText(content gjson.Result, gatewayStatus int) (string, error) {
+// contentText concatenates whitelisted text blocks of a message content. An
+// image block becomes its "[Image #n]" placeholder when imgs accepts it.
+func contentText(content gjson.Result, gatewayStatus int, imgs *imageCollector) (string, error) {
 	switch {
 	case !content.Exists() || content.Type == gjson.Null:
 		return "", nil
@@ -392,7 +430,13 @@ func contentText(content gjson.Result, gatewayStatus int) (string, error) {
 			switch t := block.Get("type").String(); t {
 			case "input_text", "output_text", "text":
 				parts = append(parts, block.Get("text").String())
-			case "input_image", "input_file", "input_audio":
+			case "input_image":
+				placeholder, errImage := imgs.add(block)
+				if errImage != nil {
+					return "", errImage
+				}
+				parts = append(parts, placeholder)
+			case "input_file", "input_audio":
 				return "", NewUnsupportedInput(t + " content")
 			default:
 				return "", NewUnsupportedHistory(gatewayStatus, fmt.Sprintf("content block type %q is not supported", t))
@@ -405,14 +449,14 @@ func contentText(content gjson.Result, gatewayStatus int) (string, error) {
 }
 
 // toolOutputText extracts the text of a tool output (string or block list).
-func toolOutputText(output gjson.Result, gatewayStatus int) (string, error) {
+func toolOutputText(output gjson.Result, gatewayStatus int, imgs *imageCollector) (string, error) {
 	switch {
 	case !output.Exists() || output.Type == gjson.Null:
 		return "", nil
 	case output.Type == gjson.String:
 		return output.String(), nil
 	case output.IsArray():
-		return contentText(output, gatewayStatus)
+		return contentText(output, gatewayStatus, imgs)
 	default:
 		return output.Raw, nil
 	}
@@ -486,7 +530,8 @@ func Build(opts BuildOptions) (*Request, error) {
 		return nil, errSchemas
 	}
 
-	frags, errFrags := requestFragments(root, opts.GatewayStatus)
+	imgs := newImageCollector(opts.MaxImages, true)
+	frags, errFrags := requestFragments(root, opts.GatewayStatus, imgs)
 	if errFrags != nil {
 		return nil, errFrags
 	}
@@ -528,6 +573,9 @@ func Build(opts BuildOptions) (*Request, error) {
 		UserTexts:       userTexts(frags),
 		newID:           newID,
 	}
+	if imgs != nil {
+		req.Images = imgs.images
+	}
 	if v := root.Get("max_output_tokens"); v.Exists() && v.Int() > 0 && float64(v.Int()) == v.Float() {
 		req.MaxOutputTokens = int(v.Int())
 	}
@@ -542,7 +590,7 @@ func Build(opts BuildOptions) (*Request, error) {
 
 // requestFragments converts the instructions and input of a Responses-form
 // body into fragments.
-func requestFragments(root gjson.Result, gatewayStatus int) ([]fragment, error) {
+func requestFragments(root gjson.Result, gatewayStatus int, imgs *imageCollector) ([]fragment, error) {
 	var frags []fragment
 	if instr := strings.TrimSpace(root.Get("instructions").String()); instr != "" {
 		frags = append(frags, fragment{role: RoleSystem, text: root.Get("instructions").String(), kind: fragPlain})
@@ -553,7 +601,7 @@ func requestFragments(root gjson.Result, gatewayStatus int) ([]fragment, error) 
 		frags = append(frags, fragment{role: RoleUser, text: input.String(), kind: fragPlain})
 	case input.IsArray():
 		for _, item := range input.Array() {
-			converted, errItem := convertItem(item, gatewayStatus)
+			converted, errItem := convertItem(item, gatewayStatus, imgs)
 			if errItem != nil {
 				return nil, errItem
 			}
@@ -575,7 +623,8 @@ func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus 
 		return nil, nil, NewUnsupportedHistory(gatewayStatus, "request body is not valid JSON")
 	}
 	root := gjson.ParseBytes(body)
-	frags, errFrags := requestFragments(root, gatewayStatus)
+	// Images only leave their placeholder in the public token count.
+	frags, errFrags := requestFragments(root, gatewayStatus, &imageCollector{lenient: true})
 	if errFrags != nil {
 		return nil, nil, errFrags
 	}

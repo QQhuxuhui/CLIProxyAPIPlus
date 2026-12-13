@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -241,4 +242,52 @@ func (e *Executor) validateUploadURL(target *url.URL) error {
 		return nil
 	}
 	return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: "image upload", Msg: "web image upload host is not allowed"}
+}
+
+// UploadedRef is one uploaded image ready to be referenced by a web message:
+// the multimodal content part and the matching metadata attachment.
+type UploadedRef struct {
+	Part       map[string]any
+	Attachment map[string]any
+}
+
+// UploadImages uploads images for creds and returns their message references
+// in order. File ids are bound to the account that uploaded them.
+func (e *Executor) UploadImages(ctx context.Context, creds Credentials, images []InputImage) ([]UploadedRef, error) {
+	if e == nil || e.cfg == nil {
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindProtocol, Stage: "config", Msg: "web conversation is not configured"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(creds.AccessToken) == "" {
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindAuth, Stage: "auth", Msg: "web conversation credential has no access token"}
+	}
+	session, errSession := e.sessions.Get(creds)
+	if errSession != nil {
+		return nil, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: "session", Msg: "web conversation browser session setup failed"}
+	}
+	// The budget only bounds credential acquisition and the uploads.
+	deadline := time.Now().Add(e.duration(e.cfg.WebImageTotalDeadline, config.DefaultWebImageTotalDeadline))
+	state := generationState{turnTraceID: newTurnTraceID()}
+	if errBootstrap := e.bootstrap(ctx, session, creds, &state, deadline); errBootstrap != nil {
+		return nil, errBootstrap
+	}
+	if errUpload := e.uploadInputImages(ctx, session, creds, &state, images, deadline); errUpload != nil {
+		return nil, errUpload
+	}
+	parts := conversationContent(&state)["parts"].([]any)
+	attachments := conversationAttachments(&state)
+	refs := make([]UploadedRef, 0, len(state.uploadedImages))
+	for i := range state.uploadedImages {
+		refs = append(refs, UploadedRef{Part: parts[i].(map[string]any), Attachment: attachments[i].(map[string]any)})
+	}
+	return refs, nil
+}
+
+// IsUploadLimit reports the per-account upload protection limit: HTTP 429 on
+// an image upload stage. The account can still send text.
+func IsUploadLimit(err error) bool {
+	var statusErr *StatusError
+	return errors.As(err, &statusErr) && statusErr != nil && statusErr.Status == http.StatusTooManyRequests && strings.HasPrefix(statusErr.Stage, "image upload")
 }

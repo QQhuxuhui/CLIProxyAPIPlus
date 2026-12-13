@@ -75,6 +75,7 @@ type webTextConfigRequest struct {
 	DiscoveryInterval        string                 `json:"discovery-interval"`
 	MaxConcurrencyPerAccount int                    `json:"max-concurrency-per-account"`
 	MessagesPerHour          optionalInt            `json:"messages-per-hour"`
+	MaxImages                optionalInt            `json:"max-images"`
 	Models                   *[]webTextModelRequest `json:"models"`
 }
 
@@ -138,7 +139,9 @@ func (o *optionalInt) UnmarshalJSON(data []byte) error {
 type webTextConfigSubmission struct {
 	config.WebTextConfig
 	keepMessagesPerHour bool
-	keepToolProtocol    []bool
+	// keepMaxImages: the client omitted max-images, the value on disk stays.
+	keepMaxImages    bool
+	keepToolProtocol []bool
 }
 
 func webTextBadRequest(c *gin.Context, message string, problems []string) {
@@ -178,9 +181,11 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 			DiscoveryInterval:        req.DiscoveryInterval,
 			MaxConcurrencyPerAccount: req.MaxConcurrencyPerAccount,
 			MessagesPerHour:          req.MessagesPerHour.value,
+			MaxImages:                optionalIntValue(req.MaxImages),
 			Models:                   models,
 		},
 		keepMessagesPerHour: !req.MessagesPerHour.set,
+		keepMaxImages:       !req.MaxImages.set,
 		keepToolProtocol:    keepToolProtocol,
 	}, nil
 }
@@ -254,6 +259,9 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	}
 	if submitted.keepMessagesPerHour {
 		normalized.MessagesPerHour = current.MessagesPerHour
+	}
+	if submitted.keepMaxImages {
+		normalized.MaxImages = current.MaxImages
 	}
 	keepDiskToolProtocols(normalized.Models, submitted.keepToolProtocol, current.Models)
 	candidate, errReplace := config.ReplaceWebTextSubtree(data, normalized)
@@ -384,4 +392,12 @@ func (h *Handler) PostWebTextCandidateRestore(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+// optionalIntValue returns the number of o, 0 when omitted or null.
+func optionalIntValue(o optionalInt) int {
+	if o.value == nil {
+		return 0
+	}
+	return *o.value
 }

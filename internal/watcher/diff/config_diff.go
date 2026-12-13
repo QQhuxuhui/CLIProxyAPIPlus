@@ -846,6 +846,9 @@ func webTextConfigChanges(oldCfg, newCfg config.WebTextConfig) []string {
 	if oldCfg.MaxConcurrencyPerAccount != newCfg.MaxConcurrencyPerAccount {
 		changes = append(changes, fmt.Sprintf("web-text.max-concurrency-per-account: %d -> %d", oldCfg.MaxConcurrencyPerAccount, newCfg.MaxConcurrencyPerAccount))
 	}
+	if oldCfg.MaxImages != newCfg.MaxImages {
+		changes = append(changes, fmt.Sprintf("web-text.max-images: %d -> %d", oldCfg.MaxImages, newCfg.MaxImages))
+	}
 	if oldCfg.EffectiveMessagesPerHour() != newCfg.EffectiveMessagesPerHour() {
 		changes = append(changes, fmt.Sprintf("web-text.messages-per-hour: %d -> %d", oldCfg.EffectiveMessagesPerHour(), newCfg.EffectiveMessagesPerHour()))
 	}

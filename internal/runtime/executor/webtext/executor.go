@@ -56,6 +56,14 @@ func (e *Executor) gatewayStatus() int {
 	return gatewayStatus(e.cfg.WebText.ErrorStatus)
 }
 
+// maxImages returns web-text.max-images (0 = image inputs are rejected).
+func (e *Executor) maxImages() int {
+	if e == nil || e.cfg == nil || e.cfg.WebText.MaxImages < 0 {
+		return 0
+	}
+	return e.cfg.WebText.MaxImages
+}
+
 func (e *Executor) maxConcurrency() int {
 	if e == nil || e.cfg == nil || e.cfg.WebText.MaxConcurrencyPerAccount < 1 {
 		return config.DefaultWebTextMaxConcurrencyPerAccount
@@ -107,6 +115,10 @@ type prepared struct {
 	// echo the request fields the Responses object echoes.
 	summaries bool
 	echo      ResponseEcho
+	// uploads are the request images uploaded for uploadsKey (the account
+	// of this attempt); the ACTION retry on the same account reuses them.
+	uploads    []webimage.UploadedRef
+	uploadsKey string
 }
 
 // responseOptions returns the builder options of the request; stream splits
@@ -159,7 +171,7 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if len(original) == 0 {
 		original = req.Payload
 	}
-	if errValidate := ValidateOriginal(from.String(), original, status); errValidate != nil {
+	if errValidate := ValidateOriginalWithImages(from.String(), original, status, e.maxImages()); errValidate != nil {
 		return nil, errValidate
 	}
 	// An explicit reasoning level outside the alias range is rejected before
@@ -196,6 +208,7 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 		Body:          body,
 		Parallel:      ParallelToolCalls(body),
 		GatewayStatus: status,
+		MaxImages:     e.maxImages(),
 		// The setting is fixed per logical request (D13, D14): an attempt
 		// on another account after a config reload keeps the protocol, the
 		// fallback state and the send budget of the first attempt.
@@ -313,6 +326,12 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 	// The account key is captured at send time so a later credential
 	// replacement cannot move the hourly cap to another account.
 	accountKey := cliproxyauth.CodexWebTextAccountKey(auth)
+	if len(web.Images) > 0 && uploadBlocked(accountKey, nowFunc()) {
+		// The account reached the upstream upload limit earlier: another
+		// account serves the images, this one keeps serving text.
+		sel.finish(resultNotSent, "")
+		return nil, &AccountBusyError{AuthID: authID(auth)}
+	}
 	ticket, errReserve := reserveQuota(auth, nowFunc())
 	if errReserve != nil {
 		sel.finish(resultNotSent, "")
@@ -324,10 +343,25 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 	// Only buffered tool requests (ACTION, and <tool_call> with history
 	// calls) draw from the logical request's send budget (D14, D1): they are
 	// the ones that may send a second conversation.
+	creds := CredentialsFor(e.cfg, auth)
+	if len(web.Images) > 0 && (p.uploadsKey != accountKey || len(p.uploads) != len(web.Images)) {
+		refs, errUpload := e.img.UploadImages(ctx, creds, web.Images)
+		if errUpload != nil {
+			ticket.Release()
+			if webimage.IsUploadLimit(errUpload) && ctx.Err() == nil {
+				blockUploads(accountKey, nowFunc())
+				sel.finish(resultNotSent, "")
+				log.Debugf("web text: account upload limit reached, image requests skip it for %s", uploadBlockDuration)
+				return nil, &AccountBusyError{AuthID: authID(auth)}
+			}
+			return nil, e.mapOpenError(ctx, sel, accountKey, errUpload)
+		}
+		p.uploads, p.uploadsKey = refs, accountKey
+	}
 	var send *cliproxyexecutor.SendTicket
-	resp, errOpen := e.img.OpenConversation(ctx, CredentialsFor(e.cfg, auth), webimage.ConversationRequest{
+	resp, errOpen := e.img.OpenConversation(ctx, creds, webimage.ConversationRequest{
 		Model:            sel.candidate.Model,
-		Messages:         web.WebMessages(),
+		Messages:         web.WebMessages(p.uploads...),
 		Extra:            ThinkingEffortExtra(web.ReasoningEffort, sel.candidate),
 		PromptForPrepare: web.PromptForPrepare,
 		Language:         web.Language,

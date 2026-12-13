@@ -33,6 +33,8 @@ const (
 	DefaultWebTextMessagesPerHour = 75
 	// maxWebTextMessagesPerHour bounds a configured messages-per-hour value.
 	maxWebTextMessagesPerHour = 10000
+	// maxWebTextMaxImages bounds max-images (upstream per-message limit).
+	maxWebTextMaxImages = 20
 
 	minWebTextDiscoveryInterval = time.Minute
 )
@@ -81,8 +83,12 @@ type WebTextConfig struct {
 	MaxConcurrencyPerAccount int    `yaml:"max-concurrency-per-account,omitempty" json:"max-concurrency-per-account,omitempty"` // default 2
 	// MessagesPerHour is the local per-account hourly message budget: nil =
 	// default 75, 0 = local counting and reservation off, valid 0-10000.
-	MessagesPerHour *int           `yaml:"messages-per-hour,omitempty" json:"messages-per-hour,omitempty"`
-	Models          []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
+	MessagesPerHour *int `yaml:"messages-per-hour,omitempty" json:"messages-per-hour,omitempty"`
+	// MaxImages is the number of distinct base64 input images a request may
+	// carry (uploaded to the selected account): 0 = image inputs are
+	// rejected, valid 0-20 (the upstream per-message limit).
+	MaxImages int            `yaml:"max-images,omitempty" json:"max-images,omitempty"`
+	Models    []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
 }
 
 // EffectiveMessagesPerHour returns the hourly message budget in effect: 75
@@ -130,6 +136,12 @@ func (c *WebTextConfig) Normalize() []string {
 	} else if c.MaxConcurrencyPerAccount < 1 {
 		warnings = append(warnings, fmt.Sprintf("web-text.max-concurrency-per-account %d is below 1; using %d", c.MaxConcurrencyPerAccount, DefaultWebTextMaxConcurrencyPerAccount))
 		c.MaxConcurrencyPerAccount = DefaultWebTextMaxConcurrencyPerAccount
+	}
+
+	if c.MaxImages < 0 || c.MaxImages > maxWebTextMaxImages {
+		fixed := min(max(c.MaxImages, 0), maxWebTextMaxImages)
+		warnings = append(warnings, fmt.Sprintf("web-text.max-images %d is outside 0-%d; using %d", c.MaxImages, maxWebTextMaxImages, fixed))
+		c.MaxImages = fixed
 	}
 
 	if c.MessagesPerHour != nil {
@@ -279,6 +291,7 @@ type webTextConfigDocument struct {
 	DiscoveryInterval        string         `json:"discovery-interval"`
 	MaxConcurrencyPerAccount int            `json:"max-concurrency-per-account"`
 	MessagesPerHour          int            `json:"messages-per-hour"`
+	MaxImages                int            `json:"max-images"`
 	Models                   []WebTextModel `json:"models"`
 }
 
@@ -304,6 +317,7 @@ func WebTextConfigJSON(wt WebTextConfig) []byte {
 		DiscoveryInterval:        n.DiscoveryInterval,
 		MaxConcurrencyPerAccount: n.MaxConcurrencyPerAccount,
 		MessagesPerHour:          n.EffectiveMessagesPerHour(),
+		MaxImages:                n.MaxImages,
 		Models:                   n.Models,
 	})
 	if errMarshal != nil {
