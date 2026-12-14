@@ -339,7 +339,9 @@ disable-image-generation: false
 #   discovery-interval: 30m        # Hidden-model discovery period (minimum 1m).
 #   max-concurrency-per-account: 2 # Concurrent web-text requests per account; a full account is skipped.
 #   messages-per-hour: 75          # Local hourly message budget per upstream account (0 = off, max 10000); a full account is skipped until its window resets.
-#   max-images: 0                  # Distinct base64 images allowed per request (0 = reject images, max 20). Images are uploaded to the selected account; an account at its daily upload limit is skipped for image requests.
+#   max-images: 0                  # Distinct base64 images sent inline per request (0 = reject images, max 20). Images are uploaded to the selected account; an account at its daily upload limit is skipped for image requests.
+#   zip-max-images: 300            # Requests above max-images (without client tools) send their images as one zip attachment and are served by paid (non-free plan) accounts only; this is their image limit (0 = off, max 1000).
+#   zip-max-size-mb: 50            # Size limit of that zip attachment in MiB (1-200).
 #   models:
 #     - alias: gpt-6-web
 #       candidates:

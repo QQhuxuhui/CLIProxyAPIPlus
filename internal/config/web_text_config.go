@@ -35,6 +35,16 @@ const (
 	maxWebTextMessagesPerHour = 10000
 	// maxWebTextMaxImages bounds max-images (upstream per-message limit).
 	maxWebTextMaxImages = 20
+	// DefaultWebTextZipMaxImages is the default number of distinct images a
+	// request may carry when they are sent as one zip attachment.
+	DefaultWebTextZipMaxImages = 300
+	// maxWebTextZipMaxImages bounds zip-max-images.
+	maxWebTextZipMaxImages = 1000
+	// DefaultWebTextZipMaxSizeMB is the default size limit of the zip
+	// attachment in MiB.
+	DefaultWebTextZipMaxSizeMB = 50
+	// maxWebTextZipMaxSizeMB bounds zip-max-size-mb.
+	maxWebTextZipMaxSizeMB = 200
 
 	minWebTextDiscoveryInterval = time.Minute
 )
@@ -87,8 +97,45 @@ type WebTextConfig struct {
 	// MaxImages is the number of distinct base64 input images a request may
 	// carry (uploaded to the selected account): 0 = image inputs are
 	// rejected, valid 0-20 (the upstream per-message limit).
-	MaxImages int            `yaml:"max-images,omitempty" json:"max-images,omitempty"`
-	Models    []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
+	MaxImages int `yaml:"max-images,omitempty" json:"max-images,omitempty"`
+	// ZipMaxImages is the number of distinct images a request above
+	// MaxImages may carry; they are sent as one zip attachment on a paid
+	// account: nil = default 300, 0 = off (such requests are rejected),
+	// valid 0-1000.
+	ZipMaxImages *int `yaml:"zip-max-images,omitempty" json:"zip-max-images,omitempty"`
+	// ZipMaxSizeMB is the size limit of the zip attachment in MiB: nil =
+	// default 50, valid 1-200.
+	ZipMaxSizeMB *int           `yaml:"zip-max-size-mb,omitempty" json:"zip-max-size-mb,omitempty"`
+	Models       []WebTextModel `yaml:"models,omitempty" json:"models,omitempty"`
+}
+
+// EffectiveZipMaxImages returns the zip image limit in effect: 300 when
+// unset or invalid, 0 when zip attachments are turned off.
+func (c WebTextConfig) EffectiveZipMaxImages() int {
+	if c.ZipMaxImages == nil {
+		return DefaultWebTextZipMaxImages
+	}
+	value := *c.ZipMaxImages
+	if value < 0 || value > maxWebTextZipMaxImages {
+		return DefaultWebTextZipMaxImages
+	}
+	return value
+}
+
+// EffectiveZipMaxBytes returns the zip size limit in bytes: 50 MiB when
+// unset or invalid.
+func (c WebTextConfig) EffectiveZipMaxBytes() int {
+	value := DefaultWebTextZipMaxSizeMB
+	if c.ZipMaxSizeMB != nil && *c.ZipMaxSizeMB >= 1 && *c.ZipMaxSizeMB <= maxWebTextZipMaxSizeMB {
+		value = *c.ZipMaxSizeMB
+	}
+	return value << 20
+}
+
+// ZipImagesEnabled reports whether requests above MaxImages are sent as a
+// zip attachment: images are on and the zip limit is above the inline limit.
+func (c WebTextConfig) ZipImagesEnabled() bool {
+	return c.MaxImages > 0 && c.EffectiveZipMaxImages() > c.MaxImages
 }
 
 // EffectiveMessagesPerHour returns the hourly message budget in effect: 75
@@ -142,6 +189,24 @@ func (c *WebTextConfig) Normalize() []string {
 		fixed := min(max(c.MaxImages, 0), maxWebTextMaxImages)
 		warnings = append(warnings, fmt.Sprintf("web-text.max-images %d is outside 0-%d; using %d", c.MaxImages, maxWebTextMaxImages, fixed))
 		c.MaxImages = fixed
+	}
+
+	if c.ZipMaxImages != nil {
+		value := *c.ZipMaxImages
+		if value < 0 || value > maxWebTextZipMaxImages {
+			warnings = append(warnings, fmt.Sprintf("web-text.zip-max-images %d is outside 0-%d; using %d", value, maxWebTextZipMaxImages, DefaultWebTextZipMaxImages))
+			value = DefaultWebTextZipMaxImages
+		}
+		// Copy so a normalized copy never shares the pointer with its source.
+		c.ZipMaxImages = &value
+	}
+	if c.ZipMaxSizeMB != nil {
+		value := *c.ZipMaxSizeMB
+		if value < 1 || value > maxWebTextZipMaxSizeMB {
+			warnings = append(warnings, fmt.Sprintf("web-text.zip-max-size-mb %d is outside 1-%d; using %d", value, maxWebTextZipMaxSizeMB, DefaultWebTextZipMaxSizeMB))
+			value = DefaultWebTextZipMaxSizeMB
+		}
+		c.ZipMaxSizeMB = &value
 	}
 
 	if c.MessagesPerHour != nil {
@@ -292,6 +357,8 @@ type webTextConfigDocument struct {
 	MaxConcurrencyPerAccount int            `json:"max-concurrency-per-account"`
 	MessagesPerHour          int            `json:"messages-per-hour"`
 	MaxImages                int            `json:"max-images"`
+	ZipMaxImages             int            `json:"zip-max-images"`
+	ZipMaxSizeMB             int            `json:"zip-max-size-mb"`
 	Models                   []WebTextModel `json:"models"`
 }
 
@@ -318,6 +385,8 @@ func WebTextConfigJSON(wt WebTextConfig) []byte {
 		MaxConcurrencyPerAccount: n.MaxConcurrencyPerAccount,
 		MessagesPerHour:          n.EffectiveMessagesPerHour(),
 		MaxImages:                n.MaxImages,
+		ZipMaxImages:             n.EffectiveZipMaxImages(),
+		ZipMaxSizeMB:             n.EffectiveZipMaxBytes() >> 20,
 		Models:                   n.Models,
 	})
 	if errMarshal != nil {

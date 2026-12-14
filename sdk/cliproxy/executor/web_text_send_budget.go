@@ -18,6 +18,76 @@ type webTextSendBudget struct {
 	// later account attempts reuse it, so a config reload between attempts
 	// cannot switch a logical request between protocols.
 	toolProtocol atomic.Pointer[string]
+	// imagePlan is the image handling decision of the first attempt; later
+	// attempts and re-entries of the same logical request keep it.
+	imagePlan atomic.Pointer[WebTextImagePlan]
+}
+
+// WebTextImagePlan is the image handling decision of one web-text logical
+// request, taken before the first account selection.
+type WebTextImagePlan struct {
+	// Zip sends the request images as one zip attachment; such a request is
+	// served by paid Codex accounts only.
+	Zip bool
+	// MaxImages is the limit for inline images at decision time.
+	MaxImages int
+	// ZipMaxImages is the limit for images sent as a zip attachment.
+	ZipMaxImages int
+	// ZipMaxBytes bounds the zip file and the sum of its image bytes.
+	ZipMaxBytes int
+}
+
+// WebTextImagePlanner decides the image plan of a web-text request from the
+// alias, the client format and the client request body.
+type WebTextImagePlanner func(alias, sourceFormat string, original []byte) WebTextImagePlan
+
+var webTextImagePlanner atomic.Pointer[WebTextImagePlanner]
+
+// SetWebTextImagePlanner registers the web-text image planner (nil clears it).
+func SetWebTextImagePlanner(planner WebTextImagePlanner) {
+	if planner == nil {
+		webTextImagePlanner.Store(nil)
+		return
+	}
+	webTextImagePlanner.Store(&planner)
+}
+
+// PlanWebTextImages runs the registered planner. ok is false when none is
+// registered.
+func PlanWebTextImages(alias, sourceFormat string, original []byte) (plan WebTextImagePlan, ok bool) {
+	planner := webTextImagePlanner.Load()
+	if planner == nil {
+		return WebTextImagePlan{}, false
+	}
+	return (*planner)(alias, sourceFormat, original), true
+}
+
+// PinWebTextImagePlan returns the image plan of the logical request: the
+// first call records plan, every later call returns the recorded value.
+// Without a budget it returns plan unchanged.
+func PinWebTextImagePlan(ctx context.Context, plan WebTextImagePlan) WebTextImagePlan {
+	budget := webTextSendBudgetFrom(ctx)
+	if budget == nil {
+		return plan
+	}
+	if budget.imagePlan.CompareAndSwap(nil, &plan) {
+		return plan
+	}
+	return *budget.imagePlan.Load()
+}
+
+// WebTextImagePlanPinned returns the recorded image plan of the logical
+// request; ok is false when none was recorded yet.
+func WebTextImagePlanPinned(ctx context.Context) (plan WebTextImagePlan, ok bool) {
+	budget := webTextSendBudgetFrom(ctx)
+	if budget == nil {
+		return WebTextImagePlan{}, false
+	}
+	recorded := budget.imagePlan.Load()
+	if recorded == nil {
+		return WebTextImagePlan{}, false
+	}
+	return *recorded, true
 }
 
 // WithWebTextSendBudget attaches a per-logical-request budget of upstream

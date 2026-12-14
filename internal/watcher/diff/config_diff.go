@@ -850,6 +850,12 @@ func webTextConfigChanges(oldCfg, newCfg config.WebTextConfig) []string {
 	if oldCfg.MaxConcurrencyPerAccount != newCfg.MaxConcurrencyPerAccount {
 		changes = append(changes, fmt.Sprintf("web-text.max-concurrency-per-account: %d -> %d", oldCfg.MaxConcurrencyPerAccount, newCfg.MaxConcurrencyPerAccount))
 	}
+	if oldCfg.EffectiveZipMaxImages() != newCfg.EffectiveZipMaxImages() {
+		changes = append(changes, fmt.Sprintf("web-text.zip-max-images: %d -> %d", oldCfg.EffectiveZipMaxImages(), newCfg.EffectiveZipMaxImages()))
+	}
+	if oldCfg.EffectiveZipMaxBytes() != newCfg.EffectiveZipMaxBytes() {
+		changes = append(changes, fmt.Sprintf("web-text.zip-max-size-mb: %d -> %d", oldCfg.EffectiveZipMaxBytes()>>20, newCfg.EffectiveZipMaxBytes()>>20))
+	}
 	if oldCfg.MaxImages != newCfg.MaxImages {
 		changes = append(changes, fmt.Sprintf("web-text.max-images: %d -> %d", oldCfg.MaxImages, newCfg.MaxImages))
 	}

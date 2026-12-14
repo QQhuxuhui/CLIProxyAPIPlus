@@ -133,6 +133,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	// The logical request state is reused when the handler created it; the
 	// Manager owns (and settles) it only on the SDK direct entry (spec D7).
 	ctx, ownsWebText := withWebTextLogicalRequest(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	opts = applyWebTextImagePlan(ctx, providers, authSelectionModelFromOptions(opts, req.Model), req, opts)
 	if ownsWebText {
 		// Registered before the public mapping so it settles the final error.
 		defer func() { cliproxyexecutor.SettleWebTextLogicalRequest(ctx, resultErr) }()
@@ -216,6 +217,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	ctx = m.codexRequestContext(ctx, providers)
 	ctx = withCodexWebLineRateExemption(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
 	ctx = withWebTextSendBudget(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	opts = applyWebTextImagePlan(ctx, providers, authSelectionModelFromOptions(opts, req.Model), req, opts)
 	defer func() {
 		resultErr = m.finalizeMixedCodexRetry(ctx, providers, authSelectionModelFromOptions(opts, req.Model), resultErr)
 		resultErr = m.webTextFinalError(ctx, providers, authSelectionModelFromOptions(opts, req.Model), opts, resultErr)
@@ -291,6 +293,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	// The logical request state is reused when the handler created it; the
 	// Manager owns (and settles) it only on the SDK direct entry (spec D7).
 	ctx, ownsWebText := withWebTextLogicalRequest(ctx, providers, authSelectionModelFromOptions(opts, req.Model))
+	opts = applyWebTextImagePlan(ctx, providers, authSelectionModelFromOptions(opts, req.Model), req, opts)
 	if ownsWebText {
 		// Registered before the public mapping so it sees the final result;
 		// a returned stream settles when it ends.

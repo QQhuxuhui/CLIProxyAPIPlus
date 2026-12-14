@@ -51,6 +51,9 @@ type fakeWeb struct {
 	// conversation prepare request; 0 or 200 answers normally.
 	prepareStatus func(call int) int
 	prepCalls     int
+	// extra, when set, handles a request before the built-in routes and
+	// reports whether it did.
+	extra func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newFakeWeb(t *testing.T) *fakeWeb {
@@ -62,6 +65,9 @@ func newFakeWeb(t *testing.T) *fakeWeb {
 }
 
 func (f *fakeWeb) handle(w http.ResponseWriter, r *http.Request) {
+	if f.extra != nil && f.extra(w, r) {
+		return
+	}
 	switch r.URL.Path {
 	case "/":
 		_, _ = io.WriteString(w, `<!doctype html><title>ChatGPT</title>`)

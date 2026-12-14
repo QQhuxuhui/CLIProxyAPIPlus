@@ -81,6 +81,10 @@ type Request struct {
 	// order ("[Image #n]" in the message texts). They are uploaded per
 	// account and attached to the last user message.
 	Images []webimage.InputImage
+	// Archive is the zip attachment that carries the request images instead
+	// of Images (requests above the inline image limit). It is uploaded per
+	// account as a file and attached to the last user message.
+	Archive *webimage.InputFile
 
 	// newID regenerates message ids for the ACTION retry request.
 	newID func() string
@@ -107,11 +111,17 @@ func (r *Request) WebMessages(images ...webimage.UploadedRef) []map[string]any {
 		parts := make([]any, 0, len(images)+1)
 		attachments := make([]any, 0, len(images))
 		for _, ref := range images {
-			parts = append(parts, ref.Part)
+			// A file attachment has no content part: it is referenced from
+			// the message metadata only.
+			if ref.Part != nil {
+				parts = append(parts, ref.Part)
+			}
 			attachments = append(attachments, ref.Attachment)
 		}
-		parts = append(parts, r.Messages[lastUser].Text)
-		out[lastUser]["content"] = map[string]any{"content_type": "multimodal_text", "parts": parts}
+		if len(parts) > 0 {
+			parts = append(parts, r.Messages[lastUser].Text)
+			out[lastUser]["content"] = map[string]any{"content_type": "multimodal_text", "parts": parts}
+		}
 		out[lastUser]["metadata"] = map[string]any{"attachments": attachments}
 	}
 	return out
@@ -147,8 +157,13 @@ type BuildOptions struct {
 	// or action). See selectProtocol.
 	ToolProtocol string
 	// MaxImages is web-text.max-images: the number of distinct input images
-	// a request may carry (0 = images are rejected).
+	// a request may carry inline (0 = images are rejected).
 	MaxImages int
+	// ZipImages sends the request images as one zip attachment (see
+	// PlanImages); ZipMaxImages and ZipMaxBytes are its limits.
+	ZipImages    bool
+	ZipMaxImages int
+	ZipMaxBytes  int
 	// Now and NewID are optional hooks for deterministic tests.
 	Now   func() time.Time
 	NewID func() string
@@ -531,6 +546,9 @@ func Build(opts BuildOptions) (*Request, error) {
 	}
 
 	imgs := newImageCollector(opts.MaxImages, true)
+	if opts.ZipImages {
+		imgs = &imageCollector{max: opts.ZipMaxImages, decode: true, zip: true, budget: opts.ZipMaxBytes}
+	}
 	frags, errFrags := requestFragments(root, opts.GatewayStatus, imgs)
 	if errFrags != nil {
 		return nil, errFrags
@@ -555,6 +573,22 @@ func Build(opts BuildOptions) (*Request, error) {
 
 	texts = injectIdentity(texts)
 
+	// The zip attachment: only for requests without active client tools,
+	// whose protocols forbid the upstream code tools that open the archive.
+	var archive *webimage.InputFile
+	if opts.ZipImages && imgs != nil && len(imgs.images) > 0 {
+		if tools.Active() {
+			return nil, NewUnsupportedInput(fmt.Sprintf("more than %d images in one request", opts.MaxImages))
+		}
+		packed, errArchive := buildImageArchive(imgs.images, opts.ZipMaxBytes)
+		if errArchive != nil {
+			return nil, errArchive
+		}
+		archive = packed
+		// injectIdentity guarantees a leading system text.
+		texts[0].text += "\n\n" + zipImagesNote(len(imgs.images))
+	}
+
 	historyCalls := false
 	for _, f := range frags {
 		if f.kind == fragToolCall {
@@ -573,7 +607,9 @@ func Build(opts BuildOptions) (*Request, error) {
 		UserTexts:       userTexts(frags),
 		newID:           newID,
 	}
-	if imgs != nil {
+	if archive != nil {
+		req.Archive = archive
+	} else if imgs != nil {
 		req.Images = imgs.images
 	}
 	if v := root.Get("max_output_tokens"); v.Exists() && v.Int() > 0 && float64(v.Int()) == v.Float() {

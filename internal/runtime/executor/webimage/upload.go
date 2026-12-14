@@ -78,7 +78,7 @@ func (e *Executor) uploadInputImages(ctx context.Context, session *Session, cred
 		if errPut := e.putInputImage(ctx, session, uploadURL, mimeType, image.Data); errPut != nil {
 			return errPut
 		}
-		if errProcess := e.processInputImage(ctx, session, credentials, fileID, filename); errProcess != nil {
+		if errProcess := e.processInputImage(ctx, session, credentials, fileID, filename, "multimodal", "image processing"); errProcess != nil {
 			return errProcess
 		}
 		state.uploadedImages = append(state.uploadedImages, uploadedImage{
@@ -129,20 +129,22 @@ func (e *Executor) putInputImage(ctx context.Context, session *Session, uploadUR
 	return nil
 }
 
-func (e *Executor) processInputImage(ctx context.Context, session *Session, credentials Credentials, fileID, filename string) error {
+// processInputImage asks the upstream to process an uploaded file. stage is
+// the Stage of the errors it returns.
+func (e *Executor) processInputImage(ctx context.Context, session *Session, credentials Credentials, fileID, filename, useCase, stage string) error {
 	body, errMarshal := json.Marshal(map[string]any{
 		"file_id":             fileID,
-		"use_case":            "multimodal",
+		"use_case":            useCase,
 		"index_for_retrieval": false,
 		"file_name":           filename,
 		"entry_surface":       "composer",
 	})
 	if errMarshal != nil {
-		return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: "image processing", Msg: "web image processing body failed"}
+		return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: stage, Msg: "web image processing body failed"}
 	}
 	request, errRequest := newAPIRequest(ctx, session, credentials, http.MethodPost, e.baseURL, "/backend-api/files/process_upload_stream", body)
 	if errRequest != nil {
-		return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: "image processing", Msg: "web image processing request failed"}
+		return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: stage, Msg: "web image processing request failed"}
 	}
 	request.Header.Set("Accept", "text/event-stream")
 	response, errDo := session.Client.Do(request)
@@ -150,11 +152,11 @@ func (e *Executor) processInputImage(ctx context.Context, session *Session, cred
 		if errContext := preserveContextError(errDo); errContext != nil {
 			return errContext
 		}
-		return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindUpstream, Stage: "image processing", Msg: "web image processing transport failed"}
+		return &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindUpstream, Stage: stage, Msg: "web image processing transport failed"}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return classifyHTTPError("image processing", response)
+		return classifyHTTPError(stage, response)
 	}
 	return parseUploadProcessingStream(response.Body)
 }
@@ -283,6 +285,81 @@ func (e *Executor) UploadImages(ctx context.Context, creds Credentials, images [
 		refs = append(refs, UploadedRef{Part: parts[i].(map[string]any), Attachment: attachments[i].(map[string]any)})
 	}
 	return refs, nil
+}
+
+// InputFile is one file sent as a document attachment (not an inline image).
+type InputFile struct {
+	Filename string
+	MIMEType string
+	Data     []byte
+}
+
+// UploadFile uploads file as a document attachment for creds and returns its
+// message reference (Part is nil: the file is referenced from the message
+// metadata only). The file id is bound to the account that uploaded it. A 429
+// of the create or the process step is an upload limit (IsUploadLimit).
+func (e *Executor) UploadFile(ctx context.Context, creds Credentials, file InputFile) (UploadedRef, error) {
+	var ref UploadedRef
+	if e == nil || e.cfg == nil {
+		return ref, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindProtocol, Stage: "config", Msg: "web conversation is not configured"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(creds.AccessToken) == "" {
+		return ref, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindAuth, Stage: "auth", Msg: "web conversation credential has no access token"}
+	}
+	if len(file.Data) == 0 || strings.TrimSpace(file.Filename) == "" || strings.TrimSpace(file.MIMEType) == "" {
+		return ref, &StatusError{Status: http.StatusBadRequest, Kind: ErrorKindProtocol, Stage: "image upload", Msg: "web file attachment is invalid"}
+	}
+	session, errSession := e.sessions.Get(creds)
+	if errSession != nil {
+		return ref, &StatusError{Status: http.StatusServiceUnavailable, Kind: ErrorKindChallenge, Stage: "session", Msg: "web conversation browser session setup failed"}
+	}
+	// The budget only bounds credential acquisition and the upload.
+	deadline := time.Now().Add(e.duration(e.cfg.WebImageTotalDeadline, config.DefaultWebImageTotalDeadline))
+	state := generationState{turnTraceID: newTurnTraceID()}
+	if errBootstrap := e.bootstrap(ctx, session, creds, &state, deadline); errBootstrap != nil {
+		return ref, errBootstrap
+	}
+	if errBudget := e.checkBudget(ctx, deadline, "image upload"); errBudget != nil {
+		return ref, errBudget
+	}
+	createBody, errMarshal := json.Marshal(map[string]any{
+		"file_name":                       file.Filename,
+		"file_size":                       len(file.Data),
+		"use_case":                        "my_files",
+		"timezone_offset_min":             -480,
+		"reset_rate_limits":               false,
+		"supports_direct_azure_multipart": true,
+		"mime_type":                       file.MIMEType,
+		"entry_surface":                   "composer",
+	})
+	if errMarshal != nil {
+		return ref, &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: "image upload", Msg: "web file upload body failed"}
+	}
+	created, errCreate := e.doJSON(ctx, session, creds, http.MethodPost, "/backend-api/files", createBody, nil, "image upload create")
+	if errCreate != nil {
+		return ref, errCreate
+	}
+	fileID := findString(created.Body, "file_id", "fileId")
+	uploadURL := findString(created.Body, "upload_url", "uploadUrl")
+	if fileID == "" || uploadURL == "" {
+		return ref, &StatusError{Status: http.StatusBadGateway, Kind: ErrorKindProtocol, Stage: "image upload create", Msg: "web file upload descriptor is missing"}
+	}
+	if errPut := e.putInputImage(ctx, session, uploadURL, file.MIMEType, file.Data); errPut != nil {
+		return ref, errPut
+	}
+	if errProcess := e.processInputImage(ctx, session, creds, fileID, file.Filename, "my_files", "image upload process"); errProcess != nil {
+		return ref, errProcess
+	}
+	ref.Attachment = map[string]any{
+		"id":        fileID,
+		"name":      file.Filename,
+		"size":      len(file.Data),
+		"mime_type": file.MIMEType,
+	}
+	return ref, nil
 }
 
 // IsUploadLimit reports the per-account upload protection limit: HTTP 429 on
