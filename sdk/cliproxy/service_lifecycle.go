@@ -57,6 +57,7 @@ func (s *Service) Run(ctx context.Context) error {
 		s.startCodexSpeedRuntime(ctx)
 		s.startCodexEgressPoolSync(ctx)
 	}
+	s.startIPv6EgressStats()
 	usage.StartDefault(ctx)
 	homeEnabled := s.cfg != nil && s.cfg.Home.Enabled
 	if homeEnabled {

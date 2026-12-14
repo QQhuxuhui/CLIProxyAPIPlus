@@ -7,6 +7,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 )
 
 // startCodexFastSessionProber binds the Codex fast Session-Id prober and rollback checks to the
@@ -50,5 +51,18 @@ func (s *Service) startCodexEgressPoolSync(ctx context.Context) {
 			return internalconfig.CodexEgressPoolConfig{}
 		}
 		return s.cfg.Codex.EgressPool
+	})
+}
+
+// startIPv6EgressStats feeds the IPv6 egress comparison with the live config.
+func (s *Service) startIPv6EgressStats() {
+	if s == nil {
+		return
+	}
+	helps.IPv6EgressStatistics().SetClassifier(func(record usage.Record) (string, string) {
+		s.cfgMu.RLock()
+		cfg := s.cfg
+		s.cfgMu.RUnlock()
+		return helps.IPv6EgressClassify(cfg, record.Provider, record.AuthID, record.Model, record.Alias)
 	})
 }

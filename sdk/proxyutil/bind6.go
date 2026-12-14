@@ -69,33 +69,70 @@ func parseBind6(parsedURL *url.URL) (bind6Setting, error) {
 	return setting, nil
 }
 
+// ParseBind6 reads a bind6 setting: its prefix (a /128 for one fixed address) and the percent
+// of credentials it applies to.
+func ParseBind6(raw string) (prefix netip.Prefix, percent int, ok bool) {
+	if !IsBind6(raw) {
+		return netip.Prefix{}, 0, false
+	}
+	parsedURL, errParse := url.Parse(strings.TrimSpace(raw))
+	if errParse != nil {
+		return netip.Prefix{}, 0, false
+	}
+	setting, errSetting := parseBind6(parsedURL)
+	if errSetting != nil {
+		return netip.Prefix{}, 0, false
+	}
+	return setting.prefix, setting.percent, true
+}
+
+// Bind6URL builds the bind6 setting for prefix applied to percent of the credentials.
+func Bind6URL(prefix netip.Prefix, percent int) string {
+	raw := Bind6Scheme + "://[" + prefix.Addr().String() + "]"
+	if prefix.Bits() < 128 {
+		raw += "/" + strconv.Itoa(prefix.Bits())
+	}
+	if percent < 100 {
+		raw += "?percent=" + strconv.Itoa(percent)
+	}
+	return raw
+}
+
+// Bind6Selected reports whether the credential stickyKey falls inside percent. Raising percent
+// only adds credentials: the ones already selected stay selected.
+func Bind6Selected(percent int, stickyKey string) bool {
+	if percent >= 100 {
+		return true
+	}
+	sum := sha256.Sum256([]byte("bind6-percent:" + stickyKey))
+	return int(binary.BigEndian.Uint32(sum[:4])%100) < percent
+}
+
+// Bind6AddressFor returns the fixed source address of the credential stickyKey inside prefix.
+func Bind6AddressFor(prefix netip.Prefix, stickyKey string) netip.Addr {
+	if prefix.Bits() == 128 {
+		return prefix.Addr()
+	}
+	sum := sha256.Sum256([]byte("bind6-address:" + stickyKey))
+	return bind6Address(prefix, sum[:16])
+}
+
 // ExpandBind6 turns a bind6 prefix setting into the fixed source address of one credential, so
 // the credential always leaves from the same address. It returns "" when the credential falls
 // outside the setting's percent, and raw unchanged when raw is not a bind6 prefix or stickyKey
 // is empty (the dialer then picks a random address in the prefix for every connection).
 func ExpandBind6(raw, stickyKey string) string {
-	if stickyKey == "" || !IsBind6(raw) {
+	if stickyKey == "" {
 		return raw
 	}
-	parsedURL, errParse := url.Parse(strings.TrimSpace(raw))
-	if errParse != nil {
+	prefix, percent, ok := ParseBind6(raw)
+	if !ok {
 		return raw
 	}
-	setting, errSetting := parseBind6(parsedURL)
-	if errSetting != nil {
-		return raw
+	if !Bind6Selected(percent, stickyKey) {
+		return ""
 	}
-	if setting.percent < 100 {
-		sum := sha256.Sum256([]byte("bind6-percent:" + stickyKey))
-		if int(binary.BigEndian.Uint32(sum[:4])%100) >= setting.percent {
-			return ""
-		}
-	}
-	if setting.prefix.Bits() == 128 {
-		return bind6URL(setting.prefix.Addr())
-	}
-	sum := sha256.Sum256([]byte("bind6-address:" + stickyKey))
-	return bind6URL(bind6Address(setting.prefix, sum[:16]))
+	return bind6URL(Bind6AddressFor(prefix, stickyKey))
 }
 
 func bind6URL(addr netip.Addr) string {

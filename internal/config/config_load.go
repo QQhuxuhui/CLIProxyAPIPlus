@@ -171,6 +171,7 @@ func finishLoadedConfig(cfg *Config, onSecretHashed func(hashed string)) error {
 	cfg.Codex.FastSessionIDs.Normalize()
 	cfg.Codex.SpeedPriority.Normalize()
 	cfg.Codex.EgressPool.Normalize()
+	cfg.IPv6Egress.Normalize()
 	if errValidate := cfg.ValidateCredentialWeights(); errValidate != nil {
 		return errValidate
 	}

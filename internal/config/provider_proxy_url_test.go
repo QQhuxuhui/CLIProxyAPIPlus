@@ -93,3 +93,43 @@ func TestResolveProxyURLForBind6(t *testing.T) {
 		t.Fatalf("credential outside the percent = %q, want the global proxy", got)
 	}
 }
+
+func TestIPv6EgressBlock(t *testing.T) {
+	cfg := &SDKConfig{
+		ProxyURL:   "http://global.example.com:8080",
+		IPv6Egress: IPv6EgressConfig{Enable: true, Prefix: " 2001:db8:1:ff93::5/57 ", Percent: 100, Providers: []string{" Codex "}},
+	}
+	cfg.IPv6Egress.Normalize()
+	if cfg.IPv6Egress.Prefix != "2001:db8:1:ff80::/57" {
+		t.Fatalf("normalized prefix = %q", cfg.IPv6Egress.Prefix)
+	}
+	route := cfg.ResolveProxyURLFor("", "codex", "auth-a")
+	if !strings.HasPrefix(route, "bind6://[2001:db8:1:ff") || strings.Contains(route, "/57") {
+		t.Fatalf("codex route = %q, want one address inside the prefix", route)
+	}
+	if got := cfg.ResolveProxyURLFor("", "claude", "auth-a"); got != "http://global.example.com:8080" {
+		t.Fatalf("other provider route = %q, want the global proxy", got)
+	}
+	if _, percent, legacy, ok := cfg.IPv6EgressFor("codex"); !ok || legacy || percent != 100 {
+		t.Fatalf("IPv6EgressFor = percent %d legacy %t ok %t", percent, legacy, ok)
+	}
+
+	// A provider proxy wins; a bind6 provider entry is reported as the legacy source.
+	cfg.ProviderProxyURLs = map[string]string{"codex": "socks5://p.example.com:1080"}
+	if got := cfg.ResolveProxyURLFor("", "codex", "auth-a"); got != "socks5://p.example.com:1080" {
+		t.Fatalf("provider proxy lost priority: %q", got)
+	}
+	if _, _, _, ok := cfg.IPv6EgressFor("codex"); ok {
+		t.Fatal("ipv6 egress reported active behind a provider proxy")
+	}
+	cfg.ProviderProxyURLs["codex"] = "bind6://[2001:db8:2::]/48?percent=20"
+	if prefix, percent, legacy, ok := cfg.IPv6EgressFor("codex"); !ok || !legacy || percent != 20 || prefix.String() != "2001:db8:2::/48" {
+		t.Fatalf("legacy entry = %s percent %d legacy %t ok %t", prefix, percent, legacy, ok)
+	}
+
+	cfg.ProviderProxyURLs = nil
+	cfg.IPv6Egress.Enable = false
+	if got := cfg.ResolveProxyURLFor("", "codex", "auth-a"); got != "http://global.example.com:8080" {
+		t.Fatalf("disabled block still routes: %q", got)
+	}
+}

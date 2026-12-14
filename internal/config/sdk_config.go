@@ -5,7 +5,10 @@
 package config
 
 import (
+	"fmt"
 	"hash/fnv"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +41,10 @@ type SDKConfig struct {
 	// for credentials of that provider only, and is itself overridden by a
 	// per-credential proxy_url. Keys are matched case-insensitively.
 	ProviderProxyURLs map[string]string `yaml:"provider-proxy-url,omitempty" json:"provider-proxy-url,omitempty"`
+
+	// IPv6Egress binds each credential of the listed providers to its own source address
+	// inside a routed IPv6 prefix. A provider-proxy-url entry for the provider wins over it.
+	IPv6Egress IPv6EgressConfig `yaml:"ipv6-egress,omitempty" json:"ipv6-egress"`
 
 	// DisableImageGeneration controls whether the built-in image_generation tool is injected/allowed.
 	//
@@ -271,6 +278,82 @@ func (c *SDKConfig) providerProxyURLList(provider string) []string {
 	return out
 }
 
+// IPv6EgressConfig configures per-credential IPv6 source addresses.
+type IPv6EgressConfig struct {
+	Enable bool `yaml:"enable" json:"enable"`
+	// Prefix is the routed IPv6 prefix in CIDR form, e.g. "2001:db8:1:ff80::/57".
+	Prefix string `yaml:"prefix" json:"prefix"`
+	// Percent is the share of credentials (by ID) that get an address; the rest connect as
+	// before. Raising it only adds credentials.
+	Percent int `yaml:"percent" json:"percent"`
+	// Providers lists the account types it applies to. Empty means codex.
+	Providers []string `yaml:"providers,omitempty" json:"providers,omitempty"`
+}
+
+// DefaultIPv6EgressProvider is the provider the IPv6 egress applies to when none is listed.
+const DefaultIPv6EgressProvider = "codex"
+
+// Normalize trims the prefix, clamps the percent and lowercases the providers.
+func (c *IPv6EgressConfig) Normalize() {
+	c.Prefix = strings.TrimSpace(c.Prefix)
+	if prefix, errParse := netip.ParsePrefix(c.Prefix); errParse == nil {
+		c.Prefix = prefix.Masked().String()
+	}
+	c.Percent = min(max(c.Percent, 0), 100)
+	providers := c.Providers[:0:0]
+	for _, provider := range c.Providers {
+		if provider = strings.ToLower(strings.TrimSpace(provider)); provider != "" && !slices.Contains(providers, provider) {
+			providers = append(providers, provider)
+		}
+	}
+	c.Providers = providers
+}
+
+// ParsedPrefix returns the configured prefix when it is a usable IPv6 prefix.
+func (c IPv6EgressConfig) ParsedPrefix() (netip.Prefix, error) {
+	prefix, errParse := netip.ParsePrefix(strings.TrimSpace(c.Prefix))
+	if errParse != nil {
+		return netip.Prefix{}, fmt.Errorf("prefix must look like 2001:db8:1:ff80::/57")
+	}
+	if !prefix.Addr().Is6() || prefix.Addr().Is4In6() {
+		return netip.Prefix{}, fmt.Errorf("prefix must be IPv6")
+	}
+	return prefix.Masked(), nil
+}
+
+func (c IPv6EgressConfig) appliesTo(provider string) bool {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if len(c.Providers) == 0 {
+		return provider == DefaultIPv6EgressProvider
+	}
+	return slices.Contains(c.Providers, provider)
+}
+
+// IPv6EgressFor returns the IPv6 egress in effect for a provider: its prefix, the percent of
+// credentials it covers, and whether it comes from a legacy bind6 provider-proxy-url entry.
+// ok is false when the provider's credentials connect without a source binding.
+func (c *SDKConfig) IPv6EgressFor(provider string) (prefix netip.Prefix, percent int, legacy bool, ok bool) {
+	if c == nil {
+		return netip.Prefix{}, 0, false, false
+	}
+	if list := c.providerProxyURLList(provider); len(list) > 0 {
+		if len(list) == 1 {
+			if prefix, percent, ok = proxyutil.ParseBind6(list[0]); ok && prefix.Bits() < 128 {
+				return prefix, percent, true, true
+			}
+		}
+		return netip.Prefix{}, 0, false, false
+	}
+	if !c.IPv6Egress.Enable || c.IPv6Egress.Percent <= 0 || !c.IPv6Egress.appliesTo(provider) {
+		return netip.Prefix{}, 0, false, false
+	}
+	prefix, errPrefix := c.IPv6Egress.ParsedPrefix()
+	if errPrefix != nil {
+		return netip.Prefix{}, 0, false, false
+	}
+	return prefix, c.IPv6Egress.Percent, false, true
+}
+
 // ProviderProxyURL returns the proxy configured for the given provider, or "" when none is set.
 // When the provider lists several proxies, the first one is returned.
 func (c *SDKConfig) ProviderProxyURL(provider string) string {
@@ -282,10 +365,13 @@ func (c *SDKConfig) ProviderProxyURL(provider string) string {
 // hashed to pick one, so a credential always leaves through the same proxy while the
 // provider's credentials spread evenly across the list. An empty stickyKey picks the first.
 // A bind6 prefix entry is narrowed to the credential's own source address, or to "" when the
-// credential falls outside the entry's percent.
+// credential falls outside the entry's percent. Without any entry, ipv6-egress applies.
 func (c *SDKConfig) ProviderProxyURLFor(provider, stickyKey string) string {
 	list := c.providerProxyURLList(provider)
 	if len(list) == 0 {
+		if prefix, percent, _, ok := c.IPv6EgressFor(provider); ok {
+			return proxyutil.ExpandBind6(proxyutil.Bind6URL(prefix, percent), stickyKey)
+		}
 		return ""
 	}
 	if len(list) == 1 || stickyKey == "" {

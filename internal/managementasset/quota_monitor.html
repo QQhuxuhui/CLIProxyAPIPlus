@@ -433,6 +433,33 @@
   #egress-events { margin: 0; padding: 0; list-style: none; }
   #egress-events li { padding: 6px 0; border-bottom: 1px dashed var(--line); font-variant-numeric: tabular-nums; }
   #egress-events li:last-child { border-bottom: 0; }
+  /* IPv6 egress panel: reuses the pool answer cards and section shell. */
+  .v6-wrap { display: grid; gap: 18px; }
+  .v6-wrap .pv-big { font-size: 26px; }
+  .v6-wrap .pv-big small { display: block; margin: 4px 0 0; }
+  .v6-form { display: grid; gap: 18px; }
+  .v6-field { display: grid; gap: 8px; min-width: 0; }
+  .v6-field > label { font-size: 12.5px; color: var(--text-3); letter-spacing: .02em; }
+  .v6-inline { display: flex; flex-wrap: wrap; gap: 10px; }
+  .v6-inline input { flex: 1 1 320px; max-width: 520px; min-width: 0; padding: 8px 10px; font-family: var(--mono); font-size: 13px; border: 1px solid var(--line-2); border-radius: 7px; }
+  .v6-inline input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(74, 163, 255, .18); }
+  .v6-presets { display: inline-flex; gap: 6px; }
+  .v6-presets .pv-btn { padding: 3px 10px; font-size: 12px; }
+  .v6-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+  .v6-steps { display: grid; gap: 10px; margin: 0; padding-left: 20px; font-size: 13px; color: var(--text-2); }
+  .v6-steps b { color: var(--text); font-weight: 600; }
+  .v6-cmd { display: block; margin-top: 6px; padding: 8px 10px; overflow-x: auto; white-space: nowrap; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 7px; user-select: all; }
+  .v6-seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; }
+  .v6-seg button { padding: 5px 12px; font-size: 12.5px; color: var(--text-3); }
+  .v6-seg button + button { border-left: 1px solid var(--line-2); }
+  .v6-seg button[aria-pressed="true"] { color: #fff; background: var(--accent-strong); }
+  .v6-tag { display: inline-block; padding: 0 8px; font-size: 12px; font-weight: 600; border-radius: 999px; }
+  .v6-tag-v6 { color: var(--accent); background: var(--accent-soft); }
+  .v6-tag-v4 { color: var(--text-3); background: var(--surface-3); }
+  .v6-good { color: var(--ok); } .v6-bad { color: var(--danger); }
+  #v6-rows td:first-child { color: var(--text); font-weight: 600; }
+  .v6-wrap .pv-callout.v6-ok { color: var(--ok); border-color: rgba(60, 207, 142, .35); background: var(--ok-soft); }
+  .v6-wrap .pv-callout.v6-fail { color: var(--danger); border-color: rgba(242, 98, 106, .3); background: var(--danger-soft); }
   .quota-cell { display: grid; gap: 4px; min-width: 164px; }
   .quota-line { display: grid; grid-template-columns: 34px minmax(56px, 1fr) 38px; gap: 6px; align-items: center; font-size: 11px; color: var(--text-3); }
   .quota-line b { color: var(--text-2); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
@@ -1002,6 +1029,105 @@
           <div id="provider-proxy-result" class="mt-4 text-sm text-slate-500 min-h-[20px]"></div>
           <p class="mt-2 text-xs text-slate-400">类型名即账号列表里“类型”一列显示的 provider，不区分大小写。每行的“测试”按该行填写的地址探测；该行留空时按全局代理探测。</p>
         </div>
+      </div>
+
+      <div id="v6-section" class="v6-wrap mt-5">
+        <div class="pv-head">
+          <div><h2 class="text-lg font-semibold text-slate-900">IPv6 独立出口</h2><p class="muted text-xs">让每个 Codex 账号（含 web 线）从自己固定的 IPv6 地址出站，其余账号保持原样作对照 · 每 10 秒刷新 · 统计保留 24 小时，重启后重新采集</p></div>
+          <span id="v6-updated" class="muted text-xs"></span>
+        </div>
+        <p id="v6-alert" class="pv-alert" role="alert" hidden></p>
+
+        <div class="pv-answers" aria-label="IPv6 独立出口概况">
+          <article id="v6-card-state" class="pv-answer quota-tone-off">
+            <header><h3>现在开着吗</h3><span id="v6-state-pill" class="pv-pill"></span></header>
+            <p id="v6-state-verdict" class="pv-verdict">加载中…</p>
+            <p id="v6-state-big" class="pv-big">—</p>
+            <dl id="v6-state-rows" class="pv-kv"></dl>
+          </article>
+          <article id="v6-card-effect" class="pv-answer quota-tone-off">
+            <header><h3>有没有用 · Codex 推理成功率</h3><span id="v6-effect-pill" class="pv-pill"></span></header>
+            <p id="v6-effect-verdict" class="pv-verdict">加载中…</p>
+            <p id="v6-effect-big" class="pv-big">—</p>
+            <dl id="v6-effect-rows" class="pv-kv"></dl>
+          </article>
+          <article id="v6-card-risk" class="pv-answer quota-tone-off">
+            <header><h3>会不会更容易掉号 · 近 24 小时</h3><span id="v6-risk-pill" class="pv-pill"></span></header>
+            <p id="v6-risk-verdict" class="pv-verdict">加载中…</p>
+            <p id="v6-risk-big" class="pv-big">—</p>
+            <dl id="v6-risk-rows" class="pv-kv"></dl>
+          </article>
+        </div>
+
+        <section class="pv-section" aria-labelledby="v6-h-config">
+          <header><h3 id="v6-h-config">开关与比例</h3><span id="v6-status" class="pv-note" role="status" aria-live="polite"></span></header>
+          <form id="v6-config" class="v6-form" novalidate>
+            <label class="quota-switch"><input id="v6-enable" type="checkbox"><i aria-hidden="true"></i><span>启用 IPv6 独立出口</span></label>
+            <div class="v6-field">
+              <label for="v6-prefix">本机的 IPv6 前缀</label>
+              <div class="v6-inline">
+                <input id="v6-prefix" type="text" spellcheck="false" autocomplete="off" placeholder="例如 2001:db8:1:ff80::/57">
+                <button id="v6-test" type="button" class="pv-btn">检测这个前缀</button>
+              </div>
+              <p id="v6-test-result" class="pv-callout" role="status" aria-live="polite" hidden></p>
+            </div>
+            <div class="v6-field">
+              <label for="v6-percent">走独立 IPv6 的账号比例</label>
+              <div class="pv-controls">
+                <input id="v6-percent" type="range" min="0" max="100" step="1" aria-label="走独立 IPv6 的账号比例">
+                <label><input id="v6-percent-num" type="number" min="0" max="100" step="1" aria-label="比例数值"> %</label>
+                <span class="v6-presets"><button type="button" class="pv-btn" data-v6-preset="10">10%</button><button type="button" class="pv-btn" data-v6-preset="50">50%</button><button type="button" class="pv-btn" data-v6-preset="100">100%</button></span>
+              </div>
+              <p id="v6-readout" class="pv-readout"></p>
+            </div>
+            <div class="v6-actions">
+              <button id="v6-save" type="submit" class="pv-btn pv-primary">保存并生效</button>
+              <button id="v6-reset" type="button" class="pv-btn">放弃修改</button>
+              <span class="pv-note">保存后热加载，约 10 秒内生效，不需要重启。</span>
+            </div>
+            <details class="pv-more">
+              <summary>第一次使用：主机上要先做两件事</summary>
+              <ol class="v6-steps">
+                <li><b>把前缀路由到本机。</b>在主机上执行（重启后需重新执行，建议做成开机服务）：<code id="v6-cmd-route" class="v6-cmd"></code></li>
+                <li><b>让本程序使用主机的 IPv6 网络。</b>Docker 部署时用 <code>network_mode: host</code>；桥接网络里的容器没有 IPv6，开启后请求会失败。</li>
+                <li><b>确认。</b>填好前缀后点「检测这个前缀」，显示“对端看到的地址在前缀内”才可以开启。</li>
+              </ol>
+              <p class="pv-note">机房需要把整个前缀路由到这台机器（OVH 独服默认如此）。目标没有 IPv6 地址时自动按原方式连接，不受影响。</p>
+            </details>
+          </form>
+        </section>
+
+        <section class="pv-section" aria-labelledby="v6-h-compare">
+          <header>
+            <h3 id="v6-h-compare">两组对比</h3>
+            <div class="v6-seg" role="group" aria-label="统计时间范围">
+              <button type="button" data-v6-window="60" aria-pressed="true">近 1 小时</button><button type="button" data-v6-window="360" aria-pressed="false">近 6 小时</button><button type="button" data-v6-window="1440" aria-pressed="false">近 24 小时</button>
+            </div>
+          </header>
+          <div class="overflow-x-auto">
+            <table class="data-table">
+              <thead><tr><th>线路</th><th>分组</th><th>请求</th><th>成功率</th><th>过载</th><th>限流 429</th><th>Token 失效 401</th><th>其他失败</th><th>首字 p50</th><th>活跃账号</th></tr></thead>
+              <tbody id="v6-rows"></tbody>
+            </table>
+          </div>
+          <p class="pv-note">按“每次上游尝试”统计（一次用户请求可能重试多个账号）。两组账号按账号名哈希随机划分，流量调度规则相同，所以差异可以归因于出口地址。</p>
+          <p id="v6-charts-status" class="text-xs text-slate-500"></p>
+          <div class="pool-charts">
+            <div class="pool-chart-card"><h3>Codex 推理成功率</h3><div id="v6-chart-success" class="pool-chart" role="img" aria-label="两组账号的 Codex 推理成功率折线图"></div></div>
+            <div class="pool-chart-card"><h3>账号成功率分布（近 6–12 小时，Codex 推理）</h3><div id="v6-chart-dist" class="pool-chart" role="img" aria-label="两组账号按成功率分档的占比柱状图"></div><p id="v6-dist-note" class="pv-note"></p></div>
+            <div class="pool-chart-card"><h3>成功请求首字 p50</h3><div id="v6-chart-ttft" class="pool-chart" role="img" aria-label="两组账号的首字 p50 折线图"></div></div>
+            <div class="pool-chart-card"><h3>请求量</h3><div id="v6-chart-attempts" class="pool-chart" role="img" aria-label="两组账号的请求量折线图"></div></div>
+          </div>
+        </section>
+
+        <section class="pv-section" aria-labelledby="v6-h-lookup">
+          <header><h3 id="v6-h-lookup">查某个账号走哪个地址</h3></header>
+          <form id="v6-lookup" class="v6-inline" novalidate>
+            <input id="v6-lookup-input" type="text" spellcheck="false" autocomplete="off" placeholder="账号文件名或邮箱，支持部分匹配" aria-label="账号文件名或邮箱">
+            <button type="submit" class="pv-btn">查询</button>
+          </form>
+          <p id="v6-lookup-result" class="pv-callout" role="status" aria-live="polite" hidden></p>
+        </section>
       </div>
 
       <div id="egress-section" class="mt-5">
@@ -3571,7 +3697,7 @@
     poolState.chartsLoading=true;poolState.chartsFailed=false;
     var script=document.createElement('script');
     script.src='/quota-monitor/echarts.min.js';
-    script.onload=function(){poolState.chartsLoading=false;if(currentTab==='pool' && poolState.lastData)renderPoolCharts(poolState.lastData);if(currentTab==='proxy' && egressState.lastData)egressRenderCharts(egressState.lastData);};
+    script.onload=function(){poolState.chartsLoading=false;if(currentTab==='pool' && poolState.lastData)renderPoolCharts(poolState.lastData);if(currentTab==='proxy' && egressState.lastData)egressRenderCharts(egressState.lastData);if(currentTab==='proxy' && v6State.last)v6RenderCharts(v6State.last);};
     script.onerror=function(){poolState.chartsLoading=false;poolState.chartsFailed=true;script.remove();if(currentTab==='pool' && poolState.lastData)renderPoolCharts(poolState.lastData);};
     document.head.appendChild(script);
   }
@@ -5405,6 +5531,291 @@
     }).catch(function (e) { setProxyResult('测试失败：网络错误 ' + e, 'err'); });
   }
 
+  // ---- IPv6 egress (per-account source address) ----
+  // IPv6 group = accent, IPv4 group = neutral, everywhere on this panel.
+  var V6_COLORS = {v6:'#4aa3ff', v4:'#8b9bb0'};
+  var V6_LABELS = {v6:'IPv6 独立出口', v4:'原方式（对照）'};
+  var V6_MIN_ATTEMPTS = 300, V6_MIN_ACCOUNTS = 200, V6_DIFF_POINTS = 3;
+  var v6State = {timer:null, controller:null, generation:0, charts:[], last:null, dirty:false, saving:false, window:60, lookup:''};
+  function v6El(id) { return document.getElementById('v6-' + id); }
+  function v6Num(v) { return Number(v || 0).toLocaleString('en-US'); }
+  function v6Rate(part, total) { return total ? 100 * part / total : null; }
+  function v6Pct(v) { return v == null ? '—' : v.toFixed(1) + '%'; }
+  function v6Sec(ms) { return ms ? (ms / 1000).toFixed(1) + ' s' : '—'; }
+  function v6Status(message, failed) { var el = v6El('status'); el.textContent = message || ''; el.style.color = failed ? 'var(--danger)' : ''; }
+  function v6Tone(id, tone) { v6El(id).className = 'pv-answer quota-tone-' + tone; }
+  function v6Rows(id, rows) {
+    var dl = v6El(id); dl.textContent = '';
+    rows.forEach(function (row) {
+      var dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = row[0]; dd.textContent = row[1]; if (row[2]) dd.className = row[2];
+      dl.appendChild(dt); dl.appendChild(dd);
+    });
+  }
+  function v6Big(id, main, sub) {
+    var el = v6El(id), small = document.createElement('small');
+    el.textContent = main; small.textContent = sub || ''; if (sub) el.appendChild(small);
+  }
+  function v6Line(data, name) {
+    var lines = (data.stats && data.stats.lines) || [];
+    for (var i = 0; i < lines.length; i++) if (lines[i].line === name) return lines[i];
+    return {line:name, groups:{}, points:[]};
+  }
+  function v6Group(line, g) { return (line.groups && line.groups[g]) || {attempts:0, success:0, overload:0, auth_fail:0, rate_limited:0, other:0, ttft_p50_ms:0, active_accounts:0}; }
+  function v6WindowLabel() { return {60:'近 1 小时', 360:'近 6 小时', 1440:'近 24 小时'}[v6State.window]; }
+  function v6FormValue() {
+    return {enable:v6El('enable').checked, prefix:v6El('prefix').value.trim(), percent:Math.min(100, Math.max(0, Math.round(Number(v6El('percent-num').value) || 0)))};
+  }
+  function v6FillForm(data) {
+    var c = data.config || {}, eff = data.effective || {};
+    // A legacy bind6 entry under "按账号类型设置代理" is shown as if it were this switch, so saving migrates it.
+    var fromLegacy = eff.active && eff.legacy;
+    v6El('enable').checked = fromLegacy ? true : !!c.enable;
+    v6El('prefix').value = fromLegacy ? eff.prefix : (c.prefix || '');
+    var percent = fromLegacy ? eff.percent : (c.percent || 0);
+    if (!fromLegacy && !c.enable && !c.percent) percent = 10;
+    v6El('percent').value = percent; v6El('percent-num').value = percent;
+  }
+  function v6RenderReadout() {
+    var data = v6State.last, form = v6FormValue(), el = v6El('readout');
+    var cov = (data && data.coverage) || {}, eligible = Math.max(0, (cov.total || 0) - (cov.own_proxy || 0));
+    var estimate = Math.round(eligible * form.percent / 100);
+    el.textContent = '';
+    var parts;
+    if (!form.enable) parts = ['关闭后所有账号按原方式连接。'];
+    else if (form.percent === 0) parts = ['比例为 0 等于没有开启。'];
+    else parts = ['保存后约 ', {b:v6Num(estimate)}, ' 个账号走独立 IPv6（共 ' + v6Num(eligible) + ' 个可用账号）。提高比例只会新增账号，已选中的账号地址不变；降低比例会让一部分账号回到原方式。' + (form.percent === 100 ? '100% 时没有对照组，对比结论会停止更新。' : '')];
+    parts.forEach(function (p) { if (p.b) { var b = document.createElement('b'); b.textContent = p.b; el.appendChild(b); } else el.appendChild(document.createTextNode(p)); });
+    v6El('cmd-route').textContent = 'ip -6 route replace local ' + (form.prefix || '<前缀>') + ' dev lo';
+  }
+  function v6RenderState(data) {
+    var eff = data.effective || {}, cov = data.coverage || {}, c = data.config || {};
+    var rows = [];
+    if (eff.active) {
+      v6Tone('card-state', 'ok'); v6El('state-pill').textContent = '运行中';
+      v6El('state-verdict').textContent = eff.percent >= 100 ? '全部账号走独立 IPv6' : eff.percent + '% 的账号走独立 IPv6';
+      v6Big('state-big', v6Num(cov.bound), '/ ' + v6Num(cov.total) + ' 个 Codex 账号');
+      rows.push(['前缀', eff.prefix], ['可用的 /64 子网', v6Num(eff.subnets)]);
+      if (cov.own_proxy) rows.push(['自带代理、不参与', v6Num(cov.own_proxy) + ' 个']);
+      if (eff.legacy) rows.push(['配置来源', '账号类型代理（旧）', 'pv-warn']);
+    } else if (eff.blocked_by_provider_proxy) {
+      v6Tone('card-state', 'warn'); v6El('state-pill').textContent = '未生效';
+      v6El('state-verdict').textContent = '被上方「按账号类型设置代理」里的 codex 代理覆盖';
+      v6Big('state-big', '0', '/ ' + v6Num(cov.total) + ' 个 Codex 账号');
+      rows.push(['怎么办', '清空 codex 那一行的代理']);
+    } else {
+      v6Tone('card-state', 'off'); v6El('state-pill').textContent = '未启用';
+      v6El('state-verdict').textContent = c.enable && !c.percent ? '已打开，但比例是 0' : '所有账号按原方式连接';
+      v6Big('state-big', '0', '/ ' + v6Num(cov.total) + ' 个 Codex 账号');
+      if (c.prefix) rows.push(['已保存的前缀', c.prefix]);
+    }
+    v6Rows('state-rows', rows);
+  }
+  function v6RenderEffect(data) {
+    var eff = data.effective || {}, codex = v6Line(data, 'codex'), a = v6Group(codex, 'v6'), b = v6Group(codex, 'v4');
+    var ra = v6Rate(a.success, a.attempts), rb = v6Rate(b.success, b.attempts);
+    var rows = [
+      ['请求数（IPv6 / 对照）', v6Num(a.attempts) + ' / ' + v6Num(b.attempts)],
+      ['过载率', v6Pct(v6Rate(a.overload, a.attempts)) + ' / ' + v6Pct(v6Rate(b.overload, b.attempts))],
+      ['首字 p50', v6Sec(a.ttft_p50_ms) + ' / ' + v6Sec(b.ttft_p50_ms)]
+    ];
+    var tone = 'off', pill = '', verdict;
+    if (!eff.active) { pill = '未启用'; verdict = '开启后这里给出结论'; }
+    else if (eff.percent >= 100) { pill = '无对照组'; verdict = '全部账号都在 IPv6，无法对比'; }
+    else if (a.attempts < V6_MIN_ATTEMPTS || b.attempts < V6_MIN_ATTEMPTS) { pill = '样本不足'; verdict = '每组满 ' + V6_MIN_ATTEMPTS + ' 次请求后给结论'; }
+    else {
+      var diff = ra - rb;
+      if (diff >= V6_DIFF_POINTS) { tone = 'ok'; pill = '更好'; verdict = 'IPv6 组成功率高 ' + diff.toFixed(1) + ' 个点'; }
+      else if (diff <= -V6_DIFF_POINTS) { tone = 'danger'; pill = '更差'; verdict = 'IPv6 组成功率低 ' + (-diff).toFixed(1) + ' 个点'; }
+      else { pill = '持平'; verdict = '两组差距不到 ' + V6_DIFF_POINTS + ' 个点'; }
+    }
+    v6Tone('card-effect', tone); v6El('effect-pill').textContent = pill; v6El('effect-verdict').textContent = verdict;
+    v6Big('effect-big', v6Pct(ra) + ' vs ' + v6Pct(rb), 'IPv6 组 vs 对照组 · ' + v6WindowLabel());
+    v6Rows('effect-rows', rows);
+  }
+  function v6RenderRisk(data) {
+    var eff = data.effective || {}, st = data.stats || {}, seen = st.seen_accounts || {}, bad = st.invalidated_accounts || {};
+    var ra = v6Rate(bad.v6 || 0, seen.v6 || 0), rb = v6Rate(bad.v4 || 0, seen.v4 || 0);
+    var web = v6Line(data, 'web'), wa = v6Group(web, 'v6'), wb = v6Group(web, 'v4');
+    var tone = 'off', pill = '', verdict;
+    if (!eff.active) { pill = '未启用'; verdict = '开启后这里给出结论'; }
+    else if (eff.percent >= 100) { pill = '无对照组'; verdict = '全部账号都在 IPv6，无法对比'; }
+    else if ((seen.v6 || 0) < V6_MIN_ACCOUNTS || (seen.v4 || 0) < V6_MIN_ACCOUNTS) { pill = '样本不足'; verdict = '每组满 ' + V6_MIN_ACCOUNTS + ' 个活跃账号后给结论'; }
+    else {
+      var diff = ra - rb;
+      if (diff >= V6_DIFF_POINTS) { tone = 'danger'; pill = '更容易掉'; verdict = 'IPv6 组 Token 失效多 ' + diff.toFixed(1) + ' 个点'; }
+      else if (diff <= -V6_DIFF_POINTS) { tone = 'ok'; pill = '更少掉'; verdict = 'IPv6 组 Token 失效少 ' + (-diff).toFixed(1) + ' 个点'; }
+      else { tone = 'ok'; pill = '没有差别'; verdict = '两组掉号比例基本一样'; }
+    }
+    v6Tone('card-risk', tone); v6El('risk-pill').textContent = pill; v6El('risk-verdict').textContent = verdict;
+    v6Big('risk-big', v6Pct(ra) + ' vs ' + v6Pct(rb), 'Token 失效账号占比 · IPv6 组 vs 对照组');
+    v6Rows('risk-rows', [
+      ['失效 / 活跃账号（IPv6）', v6Num(bad.v6) + ' / ' + v6Num(seen.v6)],
+      ['失效 / 活跃账号（对照）', v6Num(bad.v4) + ' / ' + v6Num(seen.v4)],
+      ['web 线成功率（' + v6WindowLabel() + '）', v6Pct(v6Rate(wa.success, wa.attempts)) + ' / ' + v6Pct(v6Rate(wb.success, wb.attempts))]
+    ]);
+  }
+  function v6RenderTable(data) {
+    var html = '';
+    [['codex', 'Codex 推理'], ['web', 'web 线']].forEach(function (pair) {
+      var line = v6Line(data, pair[0]);
+      ['v6', 'v4'].forEach(function (g, i) {
+        var s = v6Group(line, g), other = v6Group(line, g === 'v6' ? 'v4' : 'v6');
+        var rate = v6Rate(s.success, s.attempts), otherRate = v6Rate(other.success, other.attempts), cls = '';
+        if (rate != null && otherRate != null && s.attempts >= V6_MIN_ATTEMPTS && other.attempts >= V6_MIN_ATTEMPTS && Math.abs(rate - otherRate) >= V6_DIFF_POINTS) cls = rate > otherRate ? 'v6-good' : 'v6-bad';
+        html += '<tr>' + (i === 0 ? '<td rowspan="2">' + pair[1] + '</td>' : '') +
+          '<td><span class="v6-tag v6-tag-' + g + '">' + V6_LABELS[g] + '</span></td><td>' + v6Num(s.attempts) + '</td><td class="' + cls + '">' + v6Pct(rate) + '</td>' +
+          '<td>' + v6Pct(v6Rate(s.overload, s.attempts)) + '</td><td>' + v6Pct(v6Rate(s.rate_limited, s.attempts)) + '</td><td>' + v6Pct(v6Rate(s.auth_fail, s.attempts)) + '</td>' +
+          '<td>' + v6Pct(v6Rate(s.other, s.attempts)) + '</td><td>' + v6Sec(s.ttft_p50_ms) + '</td><td>' + (pair[0] === 'codex' ? v6Num(s.active_accounts) : '—') + '</td></tr>';
+      });
+    });
+    v6El('rows').innerHTML = html;
+  }
+  function v6RenderCharts(data) {
+    if (!window.echarts) { v6El('charts-status').textContent = poolState.chartsFailed ? '图表资源加载失败，表格数值仍可查看。' : '图表加载中…'; return; }
+    v6El('charts-status').textContent = '';
+    if (!v6State.charts.length) ['chart-success', 'chart-dist', 'chart-ttft', 'chart-attempts'].forEach(function (id) { v6State.charts.push(chartInit(v6El(id))); });
+    var st = data.stats || {}, codex = v6Line(data, 'codex'), points = codex.points || [], step = st.step_minutes || 1;
+    var times = points.map(function (p) { return new Date(p.time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); });
+    // A step with very few attempts would swing between 0% and 100%; leave it blank instead.
+    var minStep = Math.max(5, step * 3);
+    function series(fn) {
+      return ['v6', 'v4'].map(function (g) {
+        return {name:V6_LABELS[g], type:'line', showSymbol:false, connectNulls:false, color:V6_COLORS[g], lineStyle:{width:g === 'v6' ? 2.5 : 1.5}, data:points.map(function (p) { return fn((p.groups && p.groups[g]) || {}); })};
+      });
+    }
+    function chart(list, unit, extra) {
+      var o = {animation:false, tooltip:{trigger:'axis', renderMode:'richText'}, legend:{bottom:0}, grid:{left:55, right:20, top:25, bottom:50}, xAxis:{type:'category', data:times}, yAxis:{type:'value', name:unit}, series:list};
+      if (extra) for (var k in extra) o[k] = extra[k];
+      return o;
+    }
+    var dist = st.distribution || {}, bins = ['0–9%', '10–19%', '20–29%', '30–39%', '40–49%', '50–59%', '60–69%', '70–79%', '80–89%', '90–100%'];
+    var distTotals = {};
+    var distSeries = ['v6', 'v4'].map(function (g) {
+      var counts = dist[g] || [], total = counts.reduce(function (a, b) { return a + b; }, 0);
+      distTotals[g] = total;
+      return {name:V6_LABELS[g], type:'bar', color:V6_COLORS[g], data:bins.map(function (_, i) { return total ? +(100 * (counts[i] || 0) / total).toFixed(1) : 0; })};
+    });
+    var options = [
+      chart(series(function (s) { return s.attempts >= minStep ? +(100 * s.success / s.attempts).toFixed(1) : null; }), '%'),
+      chart(distSeries, '账号占比 %', {xAxis:{type:'category', data:bins}}),
+      chart(series(function (s) { return s.ttft_p50_ms ? +(s.ttft_p50_ms / 1000).toFixed(2) : null; }), '秒'),
+      chart(series(function (s) { return s.attempts || 0; }), '次 / ' + step + ' 分钟')
+    ];
+    v6El('dist-note').textContent = '只统计至少 ' + (st.distribution_min_attempts || 30) + ' 次请求的账号：IPv6 组 ' + v6Num(distTotals.v6) + ' 个，对照组 ' + v6Num(distTotals.v4) + ' 个。右侧（高成功率）的柱子越高越好。';
+    options.forEach(function (o, i) { v6State.charts[i].setOption(o, true); v6State.charts[i].resize(); });
+  }
+  function v6RenderLookup(data) {
+    var el = v6El('lookup-result'), r = data.lookup;
+    if (!r) { el.hidden = true; return; }
+    el.hidden = false; el.className = 'pv-callout'; el.textContent = '';
+    var text;
+    if (!r.found) text = '没有找到匹配「' + r.account + '」的 Codex 账号。';
+    else if (r.route === 'ipv6') text = r.account + ' → 固定从 ' + r.address + ' 出站。';
+    else if (r.route === 'own_proxy') text = r.account + ' → 账号文件自带 proxy_url，不参与 IPv6 独立出口。';
+    else text = r.account + ' → 按原方式连接（不在所选比例内，或功能未开启）。';
+    el.textContent = text;
+  }
+  function v6Render(data) {
+    v6State.last = data;
+    if (!v6State.dirty && !v6State.saving) v6FillForm(data);
+    v6RenderReadout(); v6RenderState(data); v6RenderEffect(data); v6RenderRisk(data); v6RenderTable(data); v6RenderCharts(data); v6RenderLookup(data);
+    var since = data.stats && data.stats.since ? new Date(data.stats.since) : null;
+    v6El('updated').textContent = '更新于 ' + new Date().toLocaleTimeString() + (since ? ' · 统计自 ' + since.toLocaleString([], {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'}) + ' 起' : '');
+    v6El('alert').hidden = true;
+  }
+  function fetchV6() {
+    var key = getStoredKey();
+    if (!key || currentTab !== 'proxy' || v6State.controller || v6State.saving) return;
+    var generation = v6State.generation, controller = new AbortController(); v6State.controller = controller;
+    var url = '/v0/management/ipv6-egress?window=' + v6State.window + (v6State.lookup ? '&account=' + encodeURIComponent(v6State.lookup) : '');
+    fetch(url, {headers:{Authorization:'Bearer ' + key}, signal:controller.signal})
+      .then(function (resp) {
+        if (generation !== v6State.generation) return null;
+        if (resp.status === 401 || resp.status === 403) { clearKey(); setStatus('管理访问已失效，请重新登录', 'err'); return null; }
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      }).then(function (data) { if (data && generation === v6State.generation) v6Render(data); })
+      .catch(function (e) { if (e.name !== 'AbortError' && generation === v6State.generation) { v6El('alert').textContent = 'IPv6 独立出口数据加载失败：' + e.message; v6El('alert').hidden = false; } })
+      .finally(function () { if (v6State.controller === controller) v6State.controller = null; });
+  }
+  function v6Refetch() { if (v6State.controller) { v6State.generation++; v6State.controller.abort(); v6State.controller = null; } fetchV6(); }
+  function startV6() { stopV6(); fetchV6(); v6State.timer = setInterval(fetchV6, 10000); }
+  function stopV6() {
+    v6State.generation++;
+    if (v6State.timer) clearInterval(v6State.timer);
+    v6State.timer = null;
+    if (v6State.controller) v6State.controller.abort();
+    v6State.controller = null;
+  }
+  function clearV6() {
+    stopV6(); v6State.charts.forEach(function (c) { c.dispose(); }); v6State.charts = [];
+    v6State.last = null; v6State.dirty = false; v6State.saving = false; v6State.lookup = '';
+    v6El('rows').innerHTML = ''; v6El('updated').textContent = ''; v6El('test-result').hidden = true; v6El('lookup-result').hidden = true; v6Status('', false);
+  }
+  function v6MarkDirty() { v6State.dirty = true; v6Status('有未保存的修改', false); v6RenderReadout(); }
+  function saveV6(event) {
+    event.preventDefault();
+    var key = getStoredKey(); if (!key || v6State.saving) return;
+    var form = v6FormValue();
+    if (form.enable && !form.prefix) { v6Status('请先填写 IPv6 前缀', true); v6El('prefix').focus(); return; }
+    var eff = (v6State.last && v6State.last.effective) || {};
+    if (form.enable && !eff.active && !window.confirm('开启前请确认「检测这个前缀」已通过。\n主机没有准备好时，选中账号的请求会失败。\n\n确定开启吗？')) return;
+    v6State.saving = true; v6Status('保存中…', false); v6El('save').disabled = true;
+    fetch('/v0/management/ipv6-egress/config', {method:'PUT', headers:{Authorization:'Bearer ' + key, 'Content-Type':'application/json'}, body:JSON.stringify(form)})
+      .then(function (resp) { if (resp.ok) return; return readError(resp).then(function (m) { throw new Error(m || 'HTTP ' + resp.status); }); })
+      .then(function () { v6State.dirty = false; v6Status('已保存，约 10 秒内生效', false); })
+      .catch(function (e) { v6Status('保存失败：' + e.message, true); })
+      .finally(function () { v6State.saving = false; v6El('save').disabled = false; fetchV6(); });
+  }
+  var V6_TEST_REASONS = {
+    bad_prefix:'前缀格式不正确，应形如 2001:db8:1:ff80::/57。',
+    no_local_route:'本机不能使用这个前缀里的地址：还没有执行下方第 1 步的路由命令。',
+    no_ipv6:'本程序所在的网络没有 IPv6：Docker 请改用 host 网络（下方第 2 步）。',
+    no_return_path:'连接发出去了但没有回包：机房没有把这个前缀路由到本机，或前缀填错。',
+    not_bound:'连接成功，但对端看到的地址不在前缀内，说明没有从这个前缀出站。',
+    http_status:'连接成功，但目标返回了异常状态码。'
+  };
+  function testV6() {
+    var key = getStoredKey(), out = v6El('test-result'), btn = v6El('test');
+    if (!key || btn.disabled) return;
+    out.hidden = false; out.className = 'pv-callout'; out.textContent = '检测中：从前缀里随机取一个地址连接 chatgpt.com …'; btn.disabled = true;
+    fetch('/v0/management/ipv6-egress/test', {method:'POST', headers:{Authorization:'Bearer ' + key, 'Content-Type':'application/json'}, body:JSON.stringify({prefix:v6El('prefix').value.trim()})})
+      .then(function (resp) { if (!resp.ok) throw new Error('HTTP ' + resp.status); return resp.json(); })
+      .then(function (d) {
+        if (d.ok) { out.className = 'pv-callout v6-ok'; out.textContent = '通过：对端看到的地址 ' + d.ip + ' 在前缀内 · ' + (d.loc || '?') + ' / ' + (d.colo || '?') + ' · ' + d.latency_ms + ' ms。可以开启。'; }
+        else { out.className = 'pv-callout v6-fail'; out.textContent = '未通过：' + (V6_TEST_REASONS[d.reason] || '连接失败。') + (d.ip ? '（对端看到 ' + d.ip + '）' : '') + (d.reason === 'other' && d.error ? ' ' + d.error : ''); }
+      })
+      .catch(function (e) { out.className = 'pv-callout v6-fail'; out.textContent = '检测请求失败：' + e.message; })
+      .finally(function () { btn.disabled = false; });
+  }
+  v6El('config').addEventListener('submit', saveV6);
+  v6El('enable').addEventListener('change', v6MarkDirty);
+  v6El('prefix').addEventListener('input', v6MarkDirty);
+  v6El('percent').addEventListener('input', function () { v6El('percent-num').value = v6El('percent').value; v6MarkDirty(); });
+  v6El('percent-num').addEventListener('input', function () { v6El('percent').value = Math.min(100, Math.max(0, Number(v6El('percent-num').value) || 0)); v6MarkDirty(); });
+  v6El('config').addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-v6-preset]') : null;
+    if (!btn) return;
+    v6El('percent').value = btn.getAttribute('data-v6-preset'); v6El('percent-num').value = btn.getAttribute('data-v6-preset'); v6MarkDirty();
+  });
+  v6El('reset').addEventListener('click', function () { v6State.dirty = false; v6Status('', false); if (v6State.last) v6Render(v6State.last); });
+  v6El('test').addEventListener('click', testV6);
+  v6El('section').addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-v6-window]') : null;
+    if (!btn) return;
+    v6State.window = Number(btn.getAttribute('data-v6-window'));
+    Array.prototype.forEach.call(document.querySelectorAll('button[data-v6-window]'), function (b) { b.setAttribute('aria-pressed', String(b === btn)); });
+    v6Refetch();
+  });
+  v6El('lookup').addEventListener('submit', function (e) {
+    e.preventDefault();
+    v6State.lookup = v6El('lookup-input').value.trim();
+    if (!v6State.lookup) { v6El('lookup-result').hidden = true; return; }
+    v6El('lookup-result').hidden = false; v6El('lookup-result').className = 'pv-callout'; v6El('lookup-result').textContent = '查询中…';
+    v6Refetch();
+  });
+
   // ---- Codex egress IP pool ----
   var EGRESS_GROUP_LABELS = {retry_pool:'重试 · 走代理', retry_control:'重试 · 直连对照', shift_pool:'首次 · 分流到代理', first_direct:'首次 · 直连', retry_fallback:'重试 · 代理不可用改直连'};
   var EGRESS_STATUS_LABELS = {ok:'正常', cooling:'冷却中', full:'满载', disabled:'已停用'};
@@ -5539,8 +5950,9 @@
       .catch(function (e) { if (e.name !== 'AbortError' && generation === egressState.generation) egressStatus('出口 IP 池数据加载失败：' + e.message, true); })
       .finally(function () { if (egressState.controller === controller) egressState.controller = null; });
   }
-  function startEgress() { loadPoolECharts(); stopEgress(); fetchEgress(); egressState.timer = setInterval(fetchEgress, 10000); }
+  function startEgress() { loadPoolECharts(); stopEgress(); fetchEgress(); egressState.timer = setInterval(fetchEgress, 10000); startV6(); }
   function stopEgress() {
+    stopV6();
     egressState.generation++;
     if (egressState.timer) clearInterval(egressState.timer);
     egressState.timer = null;
@@ -5548,6 +5960,7 @@
     egressState.controller = null;
   }
   function clearEgress() {
+    clearV6();
     stopEgress(); egressState.charts.forEach(function (c) { c.dispose(); }); egressState.charts = [];
     egressState.lastData = null; egressState.rows = []; egressState.dirty = false; egressState.saving = false;
     egressEl('rows').innerHTML = ''; egressEl('cards').textContent = ''; egressEl('groups').innerHTML = ''; egressEl('events').innerHTML = ''; egressEl('updated').textContent = ''; egressStatus('', false);
@@ -5601,7 +6014,7 @@
     if (btn.getAttribute('data-action') === 'test') { testEgressRow(i); return; }
     egressCollectRows(); egressState.rows.splice(i, 1); egressState.dirty = true; egressRenderRows(egressState.lastData); egressStatus('有未保存的修改', false);
   });
-  window.addEventListener('resize', function () { egressState.charts.forEach(function (c) { c.resize(); }); });
+  window.addEventListener('resize', function () { egressState.charts.concat(v6State.charts).forEach(function (c) { c.resize(); }); });
 
   // ---- Per-provider proxy settings ----
   var DEFAULT_PROVIDERS = ['codex', 'antigravity', 'claude', 'gemini-cli'];

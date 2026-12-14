@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -136,6 +137,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 		changes = append(changes, fmt.Sprintf("proxy-url: %s -> %s", formatProxyURL(oldCfg.ProxyURL), formatProxyURL(newCfg.ProxyURL)))
 	}
 	changes = append(changes, providerProxyURLChanges(oldCfg.ProviderProxyURLs, newCfg.ProviderProxyURLs)...)
+	if oldV6, newV6 := oldCfg.IPv6Egress, newCfg.IPv6Egress; oldV6.Enable != newV6.Enable || oldV6.Prefix != newV6.Prefix || oldV6.Percent != newV6.Percent || !slices.Equal(oldV6.Providers, newV6.Providers) {
+		changes = append(changes, fmt.Sprintf("ipv6-egress: enable %t -> %t, prefix %s -> %s, percent %d -> %d", oldV6.Enable, newV6.Enable, oldV6.Prefix, newV6.Prefix, oldV6.Percent, newV6.Percent))
+	}
 	if oldCfg.WebsocketAuth != newCfg.WebsocketAuth {
 		changes = append(changes, fmt.Sprintf("ws-auth: %t -> %t", oldCfg.WebsocketAuth, newCfg.WebsocketAuth))
 	}

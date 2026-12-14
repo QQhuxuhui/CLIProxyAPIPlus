@@ -190,6 +190,16 @@ proxy-url: ""
 # (e.g. docker network_mode: host).
 #   codex: "bind6://[2001:db8:1:ff00::]/56?percent=10"
 
+# Per-account IPv6 source addresses (editable on quota-monitor.html, "代理设置" tab). Each
+# credential of the listed providers gets its own fixed address inside the routed prefix; the
+# rest connect as before and serve as the control group for the comparison shown there.
+# A provider-proxy-url entry for the provider takes precedence. Same host requirements as bind6.
+# ipv6-egress:
+#   enable: false
+#   prefix: "2001:db8:1:ff80::/57"
+#   percent: 10                  # share of credentials (by ID); raising it only adds credentials
+#   providers: ["codex"]         # default: codex (covers the Codex inference and web lines)
+
 # When true, unprefixed model requests only use credentials without a prefix (except when prefix == model name).
 force-model-prefix: false
 
