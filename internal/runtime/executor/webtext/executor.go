@@ -392,6 +392,11 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 			return nil, e.mapOpenError(ctx, sel, accountKey, errUpload)
 		}
 		p.uploads, p.uploadsKey = refs, accountKey
+		if web.Archive != nil {
+			log.Debugf("web text: alias %s sends its images as a zip attachment (%d bytes)", p.alias, len(web.Archive.Data))
+		} else {
+			log.Debugf("web text: alias %s sends %d inline image(s)", p.alias, len(web.Images))
+		}
 	}
 	var send *cliproxyexecutor.SendTicket
 	resp, errOpen := e.img.OpenConversation(ctx, creds, webimage.ConversationRequest{
