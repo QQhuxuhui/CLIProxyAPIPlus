@@ -70,10 +70,15 @@ func normalizeWebTextToolProtocol(value string) (string, bool) {
 
 // WebTextCandidate is one upstream ChatGPT web model that can serve a web-text alias.
 type WebTextCandidate struct {
-	Model              string `yaml:"model" json:"model"`
-	ThinkingEffort     bool   `yaml:"thinking-effort,omitempty" json:"thinking-effort,omitempty"`
-	ContextLimitTokens int    `yaml:"context-limit-tokens,omitempty" json:"context-limit-tokens,omitempty"` // 0 = default
-	MaxChars           int    `yaml:"max-chars,omitempty" json:"max-chars,omitempty"`                       // 0 = default, -1 = unlimited
+	Model          string `yaml:"model" json:"model"`
+	ThinkingEffort bool   `yaml:"thinking-effort,omitempty" json:"thinking-effort,omitempty"`
+	// ThinkingEffortMax marks a candidate whose accounts accept the upstream
+	// thinking effort "max" (Pro and Business plans). Without it a request
+	// for the max level is served with the highest other effort ("extended").
+	// It only matters when ThinkingEffort is set.
+	ThinkingEffortMax  bool `yaml:"thinking-effort-max,omitempty" json:"thinking-effort-max,omitempty"`
+	ContextLimitTokens int  `yaml:"context-limit-tokens,omitempty" json:"context-limit-tokens,omitempty"` // 0 = default
+	MaxChars           int  `yaml:"max-chars,omitempty" json:"max-chars,omitempty"`                       // 0 = default, -1 = unlimited
 }
 
 // WebTextModel maps a client-visible alias to an ordered list of web candidates.

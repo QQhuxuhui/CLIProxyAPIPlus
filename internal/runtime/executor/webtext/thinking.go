@@ -7,8 +7,10 @@ import (
 )
 
 // ThinkingEffortExtra maps reasoning.effort to the web thinking_effort field:
-// none/minimal -> "zero", high/xhigh -> "extended", anything else is omitted.
-// Nothing is sent unless the candidate declares thinking-effort support.
+// none/minimal -> "zero", high/xhigh -> "extended", max -> "max" when the
+// candidate declares thinking-effort-max and "extended" otherwise; anything
+// else is omitted. Nothing is sent unless the candidate declares
+// thinking-effort support.
 func ThinkingEffortExtra(effort string, candidate config.WebTextCandidate) map[string]any {
 	if !candidate.ThinkingEffort {
 		return nil
@@ -17,6 +19,11 @@ func ThinkingEffortExtra(effort string, candidate config.WebTextCandidate) map[s
 	case "none", "minimal":
 		return map[string]any{"thinking_effort": "zero"}
 	case "high", "xhigh":
+		return map[string]any{"thinking_effort": "extended"}
+	case "max":
+		if candidate.ThinkingEffortMax {
+			return map[string]any{"thinking_effort": "max"}
+		}
 		return map[string]any{"thinking_effort": "extended"}
 	default:
 		return nil

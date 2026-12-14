@@ -347,6 +347,7 @@ disable-image-generation: false
 #       candidates:
 #         - model: gpt-6-t-mini
 #           thinking-effort: true      # Whether this candidate sends thinking_effort.
+#           thinking-effort-max: false # Set on candidates served by Pro/Business accounts: the max reasoning level is sent as "max". Without it max is served as "extended".
 #           context-limit-tokens: 0    # 0 = default (100000 for _gate_12/_gate_13, otherwise 22000).
 #           max-chars: 0               # 0 = default (unlimited for _gate_ models, otherwise 118000); -1 = unlimited.
 #       # codex-shape reports usage and response fields in the shape of a Codex OAuth reverse proxy
