@@ -31,7 +31,7 @@ const (
 	// maxWebTextShapeTokens bounds every token value of the block.
 	maxWebTextShapeTokens = 1000000
 	// maxWebTextShapeMinSeconds bounds reasoning-min-seconds.
-	maxWebTextShapeMinSeconds = 3600
+	maxWebTextShapeMinSeconds = 1000000
 )
 
 // WebTextCodexShape makes the usage and the response fields of a web-text
@@ -60,6 +60,9 @@ type WebTextCodexShape struct {
 	// ReasoningMinSeconds is the thinking time below which a reasoning recap
 	// does not count as reasoning (0 = every positive time counts).
 	ReasoningMinSeconds float64 `yaml:"reasoning-min-seconds,omitempty" json:"reasoning-min-seconds,omitempty"`
+	// ReasoningCountHidden also counts a recap the web UI hides (recap type
+	// "hide_all", short thinking); reasoning-min-seconds still applies.
+	ReasoningCountHidden bool `yaml:"reasoning-count-hidden,omitempty" json:"reasoning-count-hidden,omitempty"`
 }
 
 func effectiveShapeInt(value *int, fallback int) int {
@@ -112,12 +115,13 @@ func (s *WebTextCodexShape) AccessProgramsJSON() json.RawMessage {
 }
 
 // normalizeWebTextCodexShape returns the normalized copy of a codex-shape
-// block: nil when it is absent or disabled. A value that parsed but is not
+// block: nil when it is absent. A disabled block is kept (with its values)
+// so that it can be turned on again. A value that parsed but is not
 // valid falls back to the unset state of its field and is reported. Defaults
 // are not written back (the Effective methods apply them), so normalizing a
 // normalized block changes nothing.
 func normalizeWebTextCodexShape(alias string, shape *WebTextCodexShape) (*WebTextCodexShape, []string) {
-	if shape == nil || !shape.Enabled {
+	if shape == nil {
 		return nil, nil
 	}
 	var warnings []string

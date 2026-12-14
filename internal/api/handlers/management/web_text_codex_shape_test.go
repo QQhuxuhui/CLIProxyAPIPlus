@@ -46,6 +46,17 @@ func TestWebTextCodexShapeOldClientKeepsDiskValue(t *testing.T) {
 		t.Fatalf("disk after explicit block = %s", disk)
 	}
 
+	// A disabled block survives a save from a page that does not know it.
+	etag, _ = env.get(t)
+	body = `{"enabled":true,"models":[{"alias":"web-a","codex-shape":{"enabled":false,"prefix-tokens":100,"prefix-cached-tokens":64},"candidates":[{"model":"m-one"}]},{"alias":"web-b","candidates":[{"model":"m-two"}]}]}`
+	env.put(t, etag, body)
+	etag, _ = env.get(t)
+	body = `{"enabled":true,"discovery-interval":"50m","models":[{"alias":"web-a","candidates":[{"model":"m-one"}]},{"alias":"web-b","candidates":[{"model":"m-two"}]}]}`
+	env.put(t, etag, body)
+	if disk = env.disk(t); !strings.Contains(disk, "prefix-cached-tokens: 64") || !strings.Contains(disk, "enabled: false") || !strings.Contains(disk, "discovery-interval: 50m") {
+		t.Fatalf("disk after saving a disabled block = %s", disk)
+	}
+
 	etag, _ = env.get(t)
 	body = `{"enabled":true,"models":[{"alias":"web-a","codex-shape":null,"candidates":[{"model":"m-one"}]},{"alias":"web-b","candidates":[{"model":"m-two"}]}]}`
 	env.put(t, etag, body)

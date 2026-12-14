@@ -40,6 +40,16 @@ func TestImageTokensMeasured(t *testing.T) {
 	}
 }
 
+// A high detail image whose scaled side is a whole number of patches up to
+// floating point error keeps all of them (the formula gives 50x50).
+func TestImageTokensHighFloatingPoint(t *testing.T) {
+	for _, side := range []int{1708, 1928, 1600, 2048} {
+		if got := imageTokens(side, side, "high"); got != 3001 {
+			t.Errorf("imageTokens(%d, %d, high) = %d, want 3001", side, side, got)
+		}
+	}
+}
+
 func TestImageTokensRange(t *testing.T) {
 	for _, size := range [][2]int{{0, 10}, {10, 0}, {-1, 10}, {16385, 10}, {10, 16385}} {
 		if got := imageTokens(size[0], size[1], ""); got != 0 {

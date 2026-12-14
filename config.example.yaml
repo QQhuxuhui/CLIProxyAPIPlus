@@ -365,6 +365,7 @@ disable-image-generation: false
 #       #   tool-overhead-tokens: 0          # Extra overhead per tool declaration.
 #       #   reasoning-tokens-per-second: 30  # Reasoning tokens estimated per second of upstream thinking time.
 #       #   reasoning-min-seconds: 0         # Thinking time below this is not reported as reasoning.
+#       #   reasoning-count-hidden: false    # Also count the short thinking the web UI hides (reasoning-min-seconds still applies).
 #       # With the block on, images count by size and detail, parallel_tool_calls is false (one tool call per
 #       # response) and safety_identifier is derived from the upstream account.
 #     - alias: gpt-6-web-max

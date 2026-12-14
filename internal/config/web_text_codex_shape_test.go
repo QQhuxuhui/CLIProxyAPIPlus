@@ -33,12 +33,27 @@ func TestWebTextCodexShapeDefaultsAndZero(t *testing.T) {
 	}
 }
 
-func TestWebTextCodexShapeDisabledIsNil(t *testing.T) {
-	for _, shape := range []*WebTextCodexShape{nil, {Enabled: false, PrefixTokens: 4147}} {
-		cfg := shapeModel(shape)
+// A disabled block keeps its values (it can be turned on again); an absent
+// block stays absent.
+func TestWebTextCodexShapeDisabledKept(t *testing.T) {
+	cfg := shapeModel(nil)
+	cfg.Normalize()
+	if cfg.Models[0].CodexShape != nil {
+		t.Fatalf("absent block created: %+v", cfg.Models[0].CodexShape)
+	}
+	cfg = shapeModel(&WebTextCodexShape{Enabled: false, PrefixTokens: 4147})
+	cfg.Normalize()
+	if shape := cfg.Models[0].CodexShape; shape == nil || shape.Enabled || shape.PrefixTokens != 4147 {
+		t.Fatalf("disabled block: %+v", shape)
+	}
+}
+
+func TestWebTextCodexShapeMinSecondsBounds(t *testing.T) {
+	for value, want := range map[float64]float64{3601: 3601, 1000000: 1000000, 1000001: 0, -1: 0} {
+		cfg := shapeModel(&WebTextCodexShape{Enabled: true, ReasoningMinSeconds: value})
 		cfg.Normalize()
-		if cfg.Models[0].CodexShape != nil {
-			t.Fatalf("disabled block kept: %+v", cfg.Models[0].CodexShape)
+		if got := cfg.Models[0].CodexShape.ReasoningMinSeconds; got != want {
+			t.Errorf("reasoning-min-seconds %v normalized to %v, want %v", value, got, want)
 		}
 	}
 }

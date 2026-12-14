@@ -56,7 +56,9 @@ func imageTokens(width, height int, detail string) int64 {
 		if patches > imageHighDetailPatches {
 			r := math.Sqrt(imagePatchSize * imagePatchSize * imageHighDetailPatches / (w * h))
 			pw, ph := w*r/imagePatchSize, h*r/imagePatchSize
-			r *= math.Min(math.Floor(pw)/pw, math.Floor(ph)/ph)
+			// A side that is a whole number of patches up to floating
+			// point error keeps that number.
+			r *= math.Min(math.Floor(pw+imageScaleEpsilon)/pw, math.Floor(ph+imageScaleEpsilon)/ph)
 			// One side is now a whole number of patches; the other is
 			// rounded up (2048x1536 measures 57x43).
 			patches = ceilPatches(w*r) * ceilPatches(h*r)

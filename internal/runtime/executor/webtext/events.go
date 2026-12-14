@@ -84,8 +84,9 @@ type ResponseBuilder struct {
 	usage     Usage
 	// thoughts and thinking are the reasoning seen by a codex-shape
 	// response: the text of the reasoning entries and the counted recap time.
-	thoughts strings.Builder
+	thoughts int
 	thinking float64
+	reasoned bool
 }
 
 // NewResponseBuilder creates a builder. model is the client alias; inputTokens
@@ -343,9 +344,11 @@ func (b *ResponseBuilder) reasoning(op Op) [][]byte {
 		lines = append(lines, b.line("response.output_item.added", kv{"output_index", item.index}, kv{"item", b.itemObject(item, "")}))
 	}
 	if b.opts.Shape != nil {
+		b.reasoned = true
 		if op.Kind == OpReasoning {
-			b.thoughts.WriteString(op.Text)
-			b.thoughts.WriteString("\n")
+			if n, errCount := CountTokens(op.Text); errCount == nil {
+				b.thoughts += n
+			}
 		} else {
 			b.thinking += op.Seconds
 		}
@@ -520,14 +523,12 @@ func (b *ResponseBuilder) computeUsage() Usage {
 // the reasoning text and at least 1. It is 0 when the response has no
 // reasoning item.
 func (b *ResponseBuilder) reasoningTokens(shape *config.WebTextCodexShape) int {
-	text, errCount := CountTokens(b.thoughts.String())
-	if errCount != nil {
-		text = 0
-	}
-	timed := int64(math.Round(b.thinking * float64(shape.EffectiveReasoningTokensPerSecond())))
-	tokens := max(int64(text), timed)
-	if tokens == 0 && (b.thinking > 0 || b.thoughts.Len() > 0) {
-		// A response with a reasoning item never reports 0.
+	rate := shape.EffectiveReasoningTokensPerSecond()
+	timed := int64(math.Round(b.thinking * float64(rate)))
+	tokens := max(int64(b.thoughts), timed)
+	if tokens == 0 && b.reasoned && rate > 0 {
+		// A response with a reasoning item does not report 0 (unless the
+		// rate is configured as 0).
 		tokens = 1
 	}
 	return clampTokens(tokens)

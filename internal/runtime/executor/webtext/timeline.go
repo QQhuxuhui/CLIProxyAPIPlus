@@ -54,7 +54,7 @@ func (p *Processor) reasoningEvent(ev Event) {
 		// with a counted thinking time opens a reasoning item, once per
 		// recap message (the first counted values stand; later sends of
 		// the same message are ignored).
-		if !ev.Recap || ev.RecapHidden || ev.RecapSeconds <= 0 || ev.RecapSeconds < shape.ReasoningMinSeconds {
+		if !ev.Recap || (ev.RecapHidden && !shape.ReasoningCountHidden) || ev.RecapSeconds <= 0 || ev.RecapSeconds < shape.ReasoningMinSeconds {
 			return
 		}
 		if _, counted := p.recaps[ev.MsgID]; counted {

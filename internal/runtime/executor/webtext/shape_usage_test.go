@@ -310,7 +310,7 @@ func TestShapeReasoningTokens(t *testing.T) {
 	visible, _ := CountTokens("12")
 	answer := assistantMsg("m1", "12", "gpt-6-t-mini")
 	thought := strings.Repeat("Considering the sum carefully. ", 40)
-	thoughtTokens, _ := CountTokens(thought + "\n")
+	thoughtTokens, _ := CountTokens(thought)
 	cases := []struct {
 		name      string
 		lines     []string
@@ -348,6 +348,26 @@ func TestShapeReasoningTokens(t *testing.T) {
 			})
 		}
 	}
+	t.Run("hidden counted when configured", func(t *testing.T) {
+		h := shapeHarness(t, func(s *config.WebTextCodexShape) { s.ReasoningCountHidden = true; s.ReasoningMinSeconds = 1.5 })
+		resp := shapeResponse(t, h, false, payload, recapTimed("r1", 2, "hide_all"), answer)
+		if outputTypes(resp) != "reasoning,message" || resp.Get("usage.output_tokens_details.reasoning_tokens").Int() != 60 {
+			t.Fatalf("hidden recap above the minimum: %s", resp.Raw)
+		}
+		h = shapeHarness(t, func(s *config.WebTextCodexShape) { s.ReasoningCountHidden = true; s.ReasoningMinSeconds = 1.5 })
+		resp = shapeResponse(t, h, false, payload, recapTimed("r1", 1, "hide_all"), answer)
+		if outputTypes(resp) != "message" || resp.Get("usage.output_tokens_details.reasoning_tokens").Int() != 0 {
+			t.Fatalf("hidden recap below the minimum: %s", resp.Raw)
+		}
+	})
+	t.Run("zero rate", func(t *testing.T) {
+		zero := 0
+		h := shapeHarness(t, func(s *config.WebTextCodexShape) { s.ReasoningTokensPerSecond = &zero })
+		resp := shapeResponse(t, h, false, payload, recapTimed("r1", 2, "collapse"), answer)
+		if resp.Get("usage.output_tokens_details.reasoning_tokens").Int() != 0 {
+			t.Fatalf("zero rate: %s", resp.Get("usage").Raw)
+		}
+	})
 	t.Run("min seconds", func(t *testing.T) {
 		h := shapeHarness(t, func(s *config.WebTextCodexShape) { s.ReasoningMinSeconds = 3 })
 		resp := shapeResponse(t, h, false, payload, recapTimed("r1", 2, "collapse"), answer)
