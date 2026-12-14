@@ -56,12 +56,18 @@ func (e *Executor) gatewayStatus() int {
 	return gatewayStatus(e.cfg.WebText.ErrorStatus)
 }
 
-// maxImages returns web-text.max-images (0 = image inputs are rejected).
-func (e *Executor) maxImages() int {
-	if e == nil || e.cfg == nil || e.cfg.WebText.MaxImages < 0 {
-		return 0
+// imagePlan returns the image plan of the logical request: the plan pinned
+// before the first selection, or (on a path that did not go through the
+// Manager) one decided now from the executor's own configuration.
+func (e *Executor) imagePlan(ctx context.Context, alias, source string, original []byte) ImagePlan {
+	if plan, ok := cliproxyexecutor.WebTextImagePlanPinned(ctx); ok {
+		return plan
 	}
-	return e.cfg.WebText.MaxImages
+	var cfg config.WebTextConfig
+	if e != nil && e.cfg != nil {
+		cfg = e.cfg.WebText
+	}
+	return cliproxyexecutor.PinWebTextImagePlan(ctx, PlanImages(cfg, alias, source, original))
 }
 
 func (e *Executor) maxConcurrency() int {
@@ -171,7 +177,14 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if len(original) == 0 {
 		original = req.Payload
 	}
-	if errValidate := ValidateOriginalWithImages(from.String(), original, status, e.maxImages()); errValidate != nil {
+	alias := thinking.ParseSuffix(req.Model).ModelName
+	// The image mode and its limits are fixed for the logical request.
+	plan := e.imagePlan(ctx, alias, from.String(), original)
+	imageLimit := plan.MaxImages
+	if plan.Zip {
+		imageLimit = plan.ZipMaxImages
+	}
+	if errValidate := ValidateOriginalWithImages(from.String(), original, status, imageLimit); errValidate != nil {
 		return nil, errValidate
 	}
 	// An explicit reasoning level outside the alias range is rejected before
@@ -179,7 +192,6 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if errReasoning := validateReasoning(req.Model, from.String(), original); errReasoning != nil {
 		return nil, errReasoning
 	}
-	alias := thinking.ParseSuffix(req.Model).ModelName
 	to := sdktranslator.FormatCodex
 	originalPayload := req.Payload
 	if len(opts.OriginalRequest) > 0 {
@@ -208,7 +220,10 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 		Body:          body,
 		Parallel:      ParallelToolCalls(body),
 		GatewayStatus: status,
-		MaxImages:     e.maxImages(),
+		MaxImages:     plan.MaxImages,
+		ZipImages:     plan.Zip,
+		ZipMaxImages:  plan.ZipMaxImages,
+		ZipMaxBytes:   plan.ZipMaxBytes,
 		// The setting is fixed per logical request (D13, D14): an attempt
 		// on another account after a config reload keeps the protocol, the
 		// fallback state and the send budget of the first attempt.
@@ -326,7 +341,18 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 	// The account key is captured at send time so a later credential
 	// replacement cannot move the hourly cap to another account.
 	accountKey := cliproxyauth.CodexWebTextAccountKey(auth)
-	if len(web.Images) > 0 && uploadBlocked(accountKey, nowFunc()) {
+	uploads := len(web.Images)
+	if web.Archive != nil {
+		uploads = 1
+		// Only paid accounts can open the archive. Selection already
+		// restricts such a request to them; an account that got here anyway
+		// is skipped without a penalty.
+		if auth == nil || !cliproxyauth.IsPaidCodexPlan(auth.Attributes["plan_type"]) {
+			sel.finish(resultNotSent, "")
+			return nil, &AccountBusyError{AuthID: authID(auth)}
+		}
+	}
+	if uploads > 0 && uploadBlocked(accountKey, nowFunc()) {
 		// The account reached the upstream upload limit earlier: another
 		// account serves the images, this one keeps serving text.
 		sel.finish(resultNotSent, "")
@@ -344,8 +370,17 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 	// calls) draw from the logical request's send budget (D14, D1): they are
 	// the ones that may send a second conversation.
 	creds := CredentialsFor(e.cfg, auth)
-	if len(web.Images) > 0 && (p.uploadsKey != accountKey || len(p.uploads) != len(web.Images)) {
-		refs, errUpload := e.img.UploadImages(ctx, creds, web.Images)
+	if uploads > 0 && (p.uploadsKey != accountKey || len(p.uploads) != uploads) {
+		var refs []webimage.UploadedRef
+		var errUpload error
+		if web.Archive != nil {
+			var ref webimage.UploadedRef
+			if ref, errUpload = e.img.UploadFile(ctx, creds, *web.Archive); errUpload == nil {
+				refs = []webimage.UploadedRef{ref}
+			}
+		} else {
+			refs, errUpload = e.img.UploadImages(ctx, creds, web.Images)
+		}
 		if errUpload != nil {
 			ticket.Release()
 			if webimage.IsUploadLimit(errUpload) && ctx.Err() == nil {
@@ -357,6 +392,11 @@ func (e *Executor) open(ctx context.Context, auth *cliproxyauth.Auth, p *prepare
 			return nil, e.mapOpenError(ctx, sel, accountKey, errUpload)
 		}
 		p.uploads, p.uploadsKey = refs, accountKey
+		if web.Archive != nil {
+			log.Debugf("web text: alias %s sends its images as a zip attachment (%d bytes)", p.alias, len(web.Archive.Data))
+		} else {
+			log.Debugf("web text: alias %s sends %d inline image(s)", p.alias, len(web.Images))
+		}
 	}
 	var send *cliproxyexecutor.SendTicket
 	resp, errOpen := e.img.OpenConversation(ctx, creds, webimage.ConversationRequest{
@@ -615,17 +655,59 @@ func (e *Executor) attemptRequest(ctx context.Context, p *prepared) (*Request, b
 	return p.web, false
 }
 
+// zipAccountUnavailable reports, before the request is built, an account that
+// cannot serve the zip request of ctx: one without a paid plan, or one at its
+// upload limit. Building decodes and packs every image, so an account that
+// would be skipped anyway is skipped first; the Manager then moves on to the
+// next account without that cost.
+func zipAccountUnavailable(ctx context.Context, auth *cliproxyauth.Auth) error {
+	plan, ok := cliproxyexecutor.WebTextImagePlanPinned(ctx)
+	if !ok || !plan.Zip {
+		return nil
+	}
+	if auth == nil || !cliproxyauth.IsPaidCodexPlan(auth.Attributes["plan_type"]) || uploadBlocked(cliproxyauth.CodexWebTextAccountKey(auth), nowFunc()) {
+		return &AccountBusyError{AuthID: authID(auth)}
+	}
+	return nil
+}
+
+// prepareWithSlot builds the request and takes the account's concurrency
+// slot. A zip request takes the slot (and checks the account) before it is
+// built, so a busy account is skipped without decoding and packing the
+// images; every other request is built first, as before, so its local errors
+// do not depend on the account being free. The caller releases the slot.
+func (e *Executor) prepareWithSlot(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*prepared, func(), error) {
+	var release func()
+	if plan, ok := cliproxyexecutor.WebTextImagePlanPinned(ctx); ok && plan.Zip {
+		if errSkip := zipAccountUnavailable(ctx, auth); errSkip != nil {
+			return nil, nil, errSkip
+		}
+		if release = acquireAccountSlot(auth, e.maxConcurrency()); release == nil {
+			return nil, nil, &AccountBusyError{AuthID: authID(auth)}
+		}
+	}
+	p, errPrepare := e.prepare(ctx, req, opts)
+	if errPrepare != nil {
+		if release != nil {
+			release()
+		}
+		return nil, nil, errPrepare
+	}
+	if release == nil {
+		if release = acquireAccountSlot(auth, e.maxConcurrency()); release == nil {
+			return nil, nil, &AccountBusyError{AuthID: authID(auth)}
+		}
+	}
+	return p, release, nil
+}
+
 // Execute runs a non-streaming web text request.
 func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	counters.requests.Add(1)
 	defer func() { countError(err) }()
-	p, err := e.prepare(ctx, req, opts)
+	p, release, err := e.prepareWithSlot(ctx, auth, req, opts)
 	if err != nil {
 		return resp, err
-	}
-	release := acquireAccountSlot(auth, e.maxConcurrency())
-	if release == nil {
-		return resp, &AccountBusyError{AuthID: authID(auth)}
 	}
 	defer release()
 	reporter := newReporter(ctx, e, p.alias, auth)
@@ -680,13 +762,9 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
 	counters.requests.Add(1)
 	defer func() { countError(err) }()
-	p, err := e.prepare(ctx, req, opts)
+	p, release, err := e.prepareWithSlot(ctx, auth, req, opts)
 	if err != nil {
 		return nil, err
-	}
-	release := acquireAccountSlot(auth, e.maxConcurrency())
-	if release == nil {
-		return nil, &AccountBusyError{AuthID: authID(auth)}
 	}
 	handedOff := false
 	defer func() {

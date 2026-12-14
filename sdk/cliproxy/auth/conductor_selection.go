@@ -84,6 +84,7 @@ type authSelectionEligibility struct {
 	credentialPolicy string
 	disallowFreeAuth bool
 	onlyFreeAuth     bool
+	requirePaidCodex bool
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -106,6 +107,7 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 	eligibility := authSelectionEligibility{
 		disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata),
 		onlyFreeAuth:     onlyFreeAuthFromMetadata(opts.Metadata),
+		requirePaidCodex: requirePaidCodexAuthFromMetadata(opts.Metadata),
 	}
 	if ctx != nil {
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
@@ -131,6 +133,9 @@ func (e authSelectionEligibility) allows(auth *Auth) bool {
 		return false
 	}
 	if e.credentialPolicy != "" && !credentialPolicyAllows(e.credentialPolicy, auth) {
+		return false
+	}
+	if e.requirePaidCodex && !isPaidCodexAuth(auth) {
 		return false
 	}
 	return authAllowedByFreePolicy(auth, e.disallowFreeAuth, e.onlyFreeAuth)

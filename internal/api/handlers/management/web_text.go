@@ -76,6 +76,8 @@ type webTextConfigRequest struct {
 	MaxConcurrencyPerAccount int                    `json:"max-concurrency-per-account"`
 	MessagesPerHour          optionalInt            `json:"messages-per-hour"`
 	MaxImages                optionalInt            `json:"max-images"`
+	ZipMaxImages             optionalInt            `json:"zip-max-images"`
+	ZipMaxSizeMB             optionalInt            `json:"zip-max-size-mb"`
 	Models                   *[]webTextModelRequest `json:"models"`
 }
 
@@ -140,7 +142,11 @@ type webTextConfigSubmission struct {
 	config.WebTextConfig
 	keepMessagesPerHour bool
 	// keepMaxImages: the client omitted max-images, the value on disk stays.
-	keepMaxImages    bool
+	keepMaxImages bool
+	// keepZipMaxImages / keepZipMaxSizeMB: the client omitted the field,
+	// the value on disk stays.
+	keepZipMaxImages bool
+	keepZipMaxSizeMB bool
 	keepToolProtocol []bool
 }
 
@@ -182,10 +188,14 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 			MaxConcurrencyPerAccount: req.MaxConcurrencyPerAccount,
 			MessagesPerHour:          req.MessagesPerHour.value,
 			MaxImages:                optionalIntValue(req.MaxImages),
+			ZipMaxImages:             req.ZipMaxImages.value,
+			ZipMaxSizeMB:             req.ZipMaxSizeMB.value,
 			Models:                   models,
 		},
 		keepMessagesPerHour: !req.MessagesPerHour.set,
 		keepMaxImages:       !req.MaxImages.set,
+		keepZipMaxImages:    !req.ZipMaxImages.set,
+		keepZipMaxSizeMB:    !req.ZipMaxSizeMB.set,
 		keepToolProtocol:    keepToolProtocol,
 	}, nil
 }
@@ -262,6 +272,12 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	}
 	if submitted.keepMaxImages {
 		normalized.MaxImages = current.MaxImages
+	}
+	if submitted.keepZipMaxImages {
+		normalized.ZipMaxImages = current.ZipMaxImages
+	}
+	if submitted.keepZipMaxSizeMB {
+		normalized.ZipMaxSizeMB = current.ZipMaxSizeMB
 	}
 	keepDiskToolProtocols(normalized.Models, submitted.keepToolProtocol, current.Models)
 	candidate, errReplace := config.ReplaceWebTextSubtree(data, normalized)

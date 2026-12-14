@@ -33,6 +33,11 @@ const DisallowFreeAuthMetadataKey = "disallow_free_auth"
 // identity claims do not silently disable the route.
 const OnlyFreeAuthMetadataKey = "only_free_auth"
 
+// RequirePaidCodexAuthMetadataKey restricts auth selection to Codex
+// credentials with a known plan other than free. Credentials with no plan
+// metadata are not eligible.
+const RequirePaidCodexAuthMetadataKey = "require_paid_codex_auth"
+
 // AuthSelectionModelMetadataKey overrides the model used only for auth selection.
 const AuthSelectionModelMetadataKey = "auth_selection_model"
 
