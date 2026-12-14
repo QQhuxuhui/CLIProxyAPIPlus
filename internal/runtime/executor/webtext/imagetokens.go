@@ -29,7 +29,7 @@ const (
 )
 
 // imageTokens returns the input tokens the Codex line reports for one image
-// of the given pixel size and detail (measured 2026-12-14 on 20 sizes and
+// of the given pixel size and detail (measured 2026-12-14 on 21 sizes and
 // four detail values): floor(patches*1.2)+1, where a patch is 32x32 pixels.
 // The default, "auto" and "original" count the image as sent; "low" first
 // fits the longer side into 512; "high" fits the longer side into 2048 and
@@ -57,7 +57,9 @@ func imageTokens(width, height int, detail string) int64 {
 			r := math.Sqrt(imagePatchSize * imagePatchSize * imageHighDetailPatches / (w * h))
 			pw, ph := w*r/imagePatchSize, h*r/imagePatchSize
 			r *= math.Min(math.Floor(pw)/pw, math.Floor(ph)/ph)
-			patches = int64(math.Floor(w*r/imagePatchSize+imageScaleEpsilon)) * int64(math.Floor(h*r/imagePatchSize+imageScaleEpsilon))
+			// One side is now a whole number of patches; the other is
+			// rounded up (2048x1536 measures 57x43).
+			patches = ceilPatches(w*r) * ceilPatches(h*r)
 		}
 	default:
 		patches = ceilPatches(w) * ceilPatches(h)

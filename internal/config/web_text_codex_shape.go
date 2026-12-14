@@ -19,12 +19,12 @@ const (
 	// DefaultWebTextShapeOutputOverheadTokens is the fixed output overhead of
 	// one response.
 	DefaultWebTextShapeOutputOverheadTokens = 4
-	// DefaultWebTextShapeToolOverheadTokens is the fixed overhead of one tool
-	// declaration.
+	// DefaultWebTextShapeToolOverheadTokens is an extra fixed overhead of one
+	// tool declaration (its compact text is counted separately).
 	DefaultWebTextShapeToolOverheadTokens = 0
 	// DefaultWebTextShapeToolsBaseOverheadTokens is the one-time overhead of a
 	// request that declares tools.
-	DefaultWebTextShapeToolsBaseOverheadTokens = 0
+	DefaultWebTextShapeToolsBaseOverheadTokens = 93
 	// DefaultWebTextShapeReasoningTokensPerSecond converts the upstream
 	// thinking time into an estimated reasoning token count.
 	DefaultWebTextShapeReasoningTokensPerSecond = 30

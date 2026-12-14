@@ -675,7 +675,9 @@ type ShapeInput struct {
 	// HasSystem reports instructions or a system/developer message with
 	// text (the base-instructions prefix is not applied then).
 	HasSystem bool
-	// ToolCount is the number of tool declarations.
+	// ToolText is the compact text of the tool declarations
+	// (renderToolDeclarations) and ToolCount their number.
+	ToolText  string
 	ToolCount int
 }
 
@@ -688,25 +690,15 @@ func ClientShapeInput(body []byte, sourceFormat string, source []byte, gatewaySt
 	if err != nil {
 		return ShapeInput{}, err
 	}
-	return ShapeInput{Texts: public, ImageTokens: meter.tokens, HasSystem: info.hasSystem, ToolCount: info.toolCount}, nil
+	return ShapeInput{Texts: public, ImageTokens: meter.tokens, HasSystem: info.hasSystem, ToolText: info.toolText, ToolCount: info.toolCount}, nil
 }
 
 // clientInfo is what clientTexts learns besides the texts.
 type clientInfo struct {
 	hasSystem bool
+	// toolText and toolCount are only set in metering mode.
+	toolText  string
 	toolCount int
-}
-
-// countToolDeclarations returns the number of tools in raw tool declaration
-// arrays (each element of decls is the JSON text of one tools array).
-func countToolDeclarations(decls []string) int {
-	count := 0
-	for _, raw := range decls {
-		if parsed := gjson.Parse(raw); parsed.IsArray() {
-			count += len(parsed.Array())
-		}
-	}
-	return count
 }
 
 func clientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus int, imgs *imageCollector) (public, user []string, info clientInfo, err error) {
@@ -746,7 +738,12 @@ func clientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus 
 			results = raw
 		}
 	}
-	info.toolCount = countToolDeclarations(tools)
+	if imgs != nil && imgs.meter != nil {
+		// Metering mode: the tools are counted from their compact text in
+		// the Responses form, not from the raw declarations.
+		info.toolText, info.toolCount = renderToolDeclarations(clientToolDeclarations(root))
+		tools = nil
+	}
 	return append(publicTexts(publicFrags, tools), results...), user, info, nil
 }
 

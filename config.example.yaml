@@ -349,6 +349,23 @@ disable-image-generation: false
 #           thinking-effort: true      # Whether this candidate sends thinking_effort.
 #           context-limit-tokens: 0    # 0 = default (100000 for _gate_12/_gate_13, otherwise 22000).
 #           max-chars: 0               # 0 = default (unlimited for _gate_ models, otherwise 118000); -1 = unlimited.
+#       # codex-shape reports usage and response fields in the shape of a Codex OAuth reverse proxy
+#       # (off when the block is absent or enabled is false). The token values are estimates:
+#       # the web line has no real counts.
+#       # codex-shape:
+#       #   enabled: true
+#       #   prefix-tokens: 4147              # Added to the input of a request without instructions or a system/developer message (0 = none).
+#       #   prefix-cached-tokens: 3968       # cached_tokens reported when the prefix is added (0 = none).
+#       #   access-programs: '{"cyber":"standard"}' # JSON object text of the access_programs response field (empty = null).
+#       #   input-overhead-tokens: 6         # Fixed input overhead per request.
+#       #   instructions-overhead-tokens: 4  # Added when the request has instructions or a system/developer message.
+#       #   output-overhead-tokens: 4        # Fixed output overhead per response.
+#       #   tools-base-overhead-tokens: 93   # Added once when the request declares tools (their compact text is counted too).
+#       #   tool-overhead-tokens: 0          # Extra overhead per tool declaration.
+#       #   reasoning-tokens-per-second: 30  # Reasoning tokens estimated per second of upstream thinking time.
+#       #   reasoning-min-seconds: 0         # Thinking time below this is not reported as reasoning.
+#       # With the block on, images count by size and detail, parallel_tool_calls is false (one tool call per
+#       # response) and safety_identifier is derived from the upstream account.
 #     - alias: gpt-6-web-max
 #       candidates:
 #         - model: "chatgpt_alpha_model_external_access_reserved_gate_*"

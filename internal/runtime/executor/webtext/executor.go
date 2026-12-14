@@ -584,7 +584,11 @@ func shapeInputTokens(shape *config.WebTextCodexShape, input ShapeInput) (tokens
 		total += int64(shape.EffectiveInstructionsOverheadTokens())
 	}
 	if input.ToolCount > 0 {
-		total += int64(shape.EffectiveToolsBaseOverheadTokens()) + int64(input.ToolCount)*int64(shape.EffectiveToolOverheadTokens())
+		toolTokens, errCount := CountTokens(input.ToolText)
+		if errCount != nil {
+			return 0, 0, errCount
+		}
+		total += int64(toolTokens) + int64(shape.EffectiveToolsBaseOverheadTokens()) + int64(input.ToolCount)*int64(shape.EffectiveToolOverheadTokens())
 	}
 	if !input.HasSystem && shape.PrefixTokens > 0 {
 		total += int64(shape.PrefixTokens)
