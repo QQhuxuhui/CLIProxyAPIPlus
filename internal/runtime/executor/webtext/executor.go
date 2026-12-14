@@ -655,10 +655,29 @@ func (e *Executor) attemptRequest(ctx context.Context, p *prepared) (*Request, b
 	return p.web, false
 }
 
+// zipAccountUnavailable reports, before the request is built, an account that
+// cannot serve the zip request of ctx: one without a paid plan, or one at its
+// upload limit. Building decodes and packs every image, so an account that
+// would be skipped anyway is skipped first; the Manager then moves on to the
+// next account without that cost.
+func zipAccountUnavailable(ctx context.Context, auth *cliproxyauth.Auth) error {
+	plan, ok := cliproxyexecutor.WebTextImagePlanPinned(ctx)
+	if !ok || !plan.Zip {
+		return nil
+	}
+	if auth == nil || !cliproxyauth.IsPaidCodexPlan(auth.Attributes["plan_type"]) || uploadBlocked(cliproxyauth.CodexWebTextAccountKey(auth), nowFunc()) {
+		return &AccountBusyError{AuthID: authID(auth)}
+	}
+	return nil
+}
+
 // Execute runs a non-streaming web text request.
 func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	counters.requests.Add(1)
 	defer func() { countError(err) }()
+	if errSkip := zipAccountUnavailable(ctx, auth); errSkip != nil {
+		return resp, errSkip
+	}
 	p, err := e.prepare(ctx, req, opts)
 	if err != nil {
 		return resp, err
@@ -720,6 +739,9 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
 	counters.requests.Add(1)
 	defer func() { countError(err) }()
+	if errSkip := zipAccountUnavailable(ctx, auth); errSkip != nil {
+		return nil, errSkip
+	}
 	p, err := e.prepare(ctx, req, opts)
 	if err != nil {
 		return nil, err

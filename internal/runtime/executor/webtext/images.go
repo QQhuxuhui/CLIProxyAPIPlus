@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -157,9 +158,14 @@ func zipImagesNote(n int) string {
 		"Never mention the archive, extracting or unpacking, file names or file paths: for the user these are simply the images they sent.", n, n, zipArchiveName, n)
 }
 
+// zipArchivesBuilt counts the archives built (observed by tests: an account
+// that cannot take a zip request must be skipped before the archive is built).
+var zipArchivesBuilt atomic.Int64
+
 // buildImageArchive writes images (stored, not compressed) into one zip
 // file. It fails when the file exceeds maxBytes.
 func buildImageArchive(images []webimage.InputImage, maxBytes int) (*webimage.InputFile, error) {
+	zipArchivesBuilt.Add(1)
 	var buf bytes.Buffer
 	writer := zip.NewWriter(&buf)
 	for _, img := range images {

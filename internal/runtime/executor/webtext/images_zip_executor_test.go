@@ -294,6 +294,15 @@ func TestManagerSendsZipRequestsToPaidAccountsOnly(t *testing.T) {
 			if !uploadBlocked(p.keys["token-2-plus-a"], nowFunc()) || uploadBlocked(p.keys["token-3-plus-b"], nowFunc()) {
 				t.Fatal("only plus A must be blocked for uploads")
 			}
+			// A second zip request skips the blocked account before
+			// building: one archive, for plus B.
+			built := zipArchivesBuilt.Load()
+			if errAgain := p.run(t, stream, zipBody); errAgain != nil {
+				t.Fatal(errAgain)
+			}
+			if got := zipArchivesBuilt.Load() - built; got != 1 {
+				t.Fatalf("the archive was built %d times, want 1", got)
+			}
 			// A later inline image request skips plus A; text is served by
 			// any account and the free account never receives a zip.
 			before := len(p.uploads.creates)
@@ -338,10 +347,16 @@ func TestManagerZipRequestWithoutPaidAccount(t *testing.T) {
 			blockUploads(key, nowFunc())
 		}
 	}
-	// Blocked paid accounts: rate limited.
-	errBlocked := p.run(t, false, string(responsesBody(imageURLs(t, 5), "")))
-	if errBlocked == nil || len(p.uploads.creates) != 0 {
-		t.Fatalf("err = %v creates = %d", errBlocked, len(p.uploads.creates))
+	// Blocked paid accounts: rate limited, and no account builds the archive.
+	built := zipArchivesBuilt.Load()
+	for _, stream := range []bool{false, true} {
+		errBlocked := p.run(t, stream, string(responsesBody(imageURLs(t, 5), "")))
+		if errBlocked == nil || !strings.Contains(errBlocked.Error(), `"rate_limited"`) || len(p.uploads.creates) != 0 {
+			t.Fatalf("stream=%t: err = %v creates = %d", stream, errBlocked, len(p.uploads.creates))
+		}
+	}
+	if got := zipArchivesBuilt.Load() - built; got != 0 {
+		t.Fatalf("the archive was built %d time(s) for accounts that cannot take it", got)
 	}
 	// Above the zip limit the request is not restricted to paid accounts
 	// and is rejected as before.
