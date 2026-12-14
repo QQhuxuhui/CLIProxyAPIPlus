@@ -83,6 +83,9 @@ type WebTextModel struct {
 	// ToolProtocol selects the tool calling protocol for requests with active
 	// tools: "auto" (default when empty), "tool_call" or "action".
 	ToolProtocol string `yaml:"tool-protocol,omitempty" json:"tool-protocol,omitempty"`
+	// CodexShape reports usage and response fields in the shape of a Codex
+	// OAuth reverse proxy (nil or disabled = unchanged).
+	CodexShape *WebTextCodexShape `yaml:"codex-shape,omitempty" json:"codex-shape,omitempty"`
 }
 
 // WebTextConfig configures the ChatGPT web text line (/backend-api/f/conversation).
@@ -271,8 +274,10 @@ func (c *WebTextConfig) Normalize() []string {
 		if !validProtocol {
 			warnings = append(warnings, fmt.Sprintf("web-text alias %q tool-protocol %q is invalid (auto, tool_call or action); using auto", alias, model.ToolProtocol))
 		}
+		shape, shapeWarnings := normalizeWebTextCodexShape(alias, model.CodexShape)
+		warnings = append(warnings, shapeWarnings...)
 		seen[key] = struct{}{}
-		models = append(models, WebTextModel{Alias: alias, Candidates: candidates, ToolProtocol: toolProtocol})
+		models = append(models, WebTextModel{Alias: alias, Candidates: candidates, ToolProtocol: toolProtocol, CodexShape: shape})
 	}
 	c.Models = models
 	return warnings

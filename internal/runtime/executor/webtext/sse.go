@@ -79,6 +79,12 @@ type Event struct {
 	Channel string
 	// Title is the summary line of an EventReasoning entry.
 	Title string
+	// Recap marks an EventReasoningSeen from a reasoning_recap message;
+	// RecapSeconds is its thinking time (0 when unknown) and RecapHidden
+	// reports the recap type "hide_all".
+	Recap        bool
+	RecapSeconds float64
+	RecapHidden  bool
 	// Refs are the references of an EventSearchRefs event.
 	Refs map[string]citeRef
 }
@@ -764,11 +770,31 @@ func (d *Decoder) newMessage(msg map[string]any) []Event {
 			out = append(out, m.thoughtEvents(entries, 0)...)
 		}
 	case m.role == RoleAssistant && m.contentType == reasoningRecapContentType:
-		out = append(out, Event{Kind: EventReasoningSeen, MsgID: m.id})
+		seconds, hidden := recapTiming(metadata)
+		out = append(out, Event{Kind: EventReasoningSeen, MsgID: m.id, Recap: true, RecapSeconds: seconds, RecapHidden: hidden})
 	case m.role == RoleAssistant && m.recipient != "all":
 		out = append(out, Event{Kind: EventBuiltinToolCall, MsgID: m.id, Slug: m.slug, Text: m.recipient})
 	}
 	return append(out, d.statusEvent()...)
+}
+
+// recapTiming reads the thinking time and the hidden flag of a
+// reasoning_recap message: the time is reasoning_end_time minus
+// reasoning_start_time when both are present and ordered, else
+// finished_duration_sec; hidden is the recap type "hide_all".
+func recapTiming(metadata map[string]any) (seconds float64, hidden bool) {
+	if metadata == nil {
+		return 0, false
+	}
+	start, _ := metadata["reasoning_start_time"].(float64)
+	end, _ := metadata["reasoning_end_time"].(float64)
+	if start > 0 && end > start {
+		seconds = end - start
+	} else if duration, _ := metadata["finished_duration_sec"].(float64); duration > 0 {
+		seconds = duration
+	}
+	kind, _ := metadata["reasoning_recap_type"].(string)
+	return seconds, strings.EqualFold(strings.TrimSpace(kind), "hide_all")
 }
 
 // Content types of upstream reasoning messages.

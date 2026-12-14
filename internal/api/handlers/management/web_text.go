@@ -88,6 +88,9 @@ type webTextConfigRequest struct {
 type webTextModelRequest struct {
 	config.WebTextModel
 	hasToolProtocol bool
+	// hasCodexShape: the entry carried codex-shape (an older client omits
+	// it, and the alias then keeps the block on disk).
+	hasCodexShape bool
 }
 
 func (m *webTextModelRequest) UnmarshalJSON(data []byte) error {
@@ -103,11 +106,14 @@ func (m *webTextModelRequest) UnmarshalJSON(data []byte) error {
 	}
 	m.WebTextModel = model
 	m.hasToolProtocol = false
+	m.hasCodexShape = false
 	for key := range fields {
 		// encoding/json matches field names case-insensitively.
 		if strings.EqualFold(key, "tool-protocol") {
 			m.hasToolProtocol = true
-			break
+		}
+		if strings.EqualFold(key, "codex-shape") {
+			m.hasCodexShape = true
 		}
 	}
 	return nil
@@ -148,6 +154,9 @@ type webTextConfigSubmission struct {
 	keepZipMaxImages bool
 	keepZipMaxSizeMB bool
 	keepToolProtocol []bool
+	// keepCodexShape[i]: models[i] omitted codex-shape, that alias keeps
+	// its block on disk.
+	keepCodexShape []bool
 }
 
 func webTextBadRequest(c *gin.Context, message string, problems []string) {
@@ -176,9 +185,11 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 	}
 	models := make([]config.WebTextModel, 0, len(*req.Models))
 	keepToolProtocol := make([]bool, 0, len(*req.Models))
+	keepCodexShape := make([]bool, 0, len(*req.Models))
 	for _, model := range *req.Models {
 		models = append(models, model.WebTextModel)
 		keepToolProtocol = append(keepToolProtocol, !model.hasToolProtocol)
+		keepCodexShape = append(keepCodexShape, !model.hasCodexShape)
 	}
 	return webTextConfigSubmission{
 		WebTextConfig: config.WebTextConfig{
@@ -197,6 +208,7 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 		keepZipMaxImages:    !req.ZipMaxImages.set,
 		keepZipMaxSizeMB:    !req.ZipMaxSizeMB.set,
 		keepToolProtocol:    keepToolProtocol,
+		keepCodexShape:      keepCodexShape,
 	}, nil
 }
 
@@ -213,6 +225,27 @@ func keepDiskToolProtocols(models []config.WebTextModel, keep []bool, current []
 		for _, disk := range current {
 			if strings.EqualFold(disk.Alias, models[i].Alias) {
 				models[i].ToolProtocol = disk.ToolProtocol
+				break
+			}
+		}
+	}
+}
+
+// keepDiskCodexShapes copies the on-disk codex-shape block of the same alias
+// (case-insensitive) into every model whose PUT entry omitted the field, with
+// the alignment rule of keepDiskToolProtocols.
+func keepDiskCodexShapes(models []config.WebTextModel, keep []bool, current []config.WebTextModel) {
+	for i := range models {
+		if i >= len(keep) || !keep[i] {
+			continue
+		}
+		models[i].CodexShape = nil
+		for _, disk := range current {
+			if strings.EqualFold(disk.Alias, models[i].Alias) {
+				if disk.CodexShape != nil {
+					copied := *disk.CodexShape
+					models[i].CodexShape = &copied
+				}
 				break
 			}
 		}
@@ -280,6 +313,7 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 		normalized.ZipMaxSizeMB = current.ZipMaxSizeMB
 	}
 	keepDiskToolProtocols(normalized.Models, submitted.keepToolProtocol, current.Models)
+	keepDiskCodexShapes(normalized.Models, submitted.keepCodexShape, current.Models)
 	candidate, errReplace := config.ReplaceWebTextSubtree(data, normalized)
 	if errReplace != nil {
 		webTextBadRequest(c, "config file is invalid", []string{errReplace.Error()})

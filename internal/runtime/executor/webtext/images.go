@@ -50,6 +50,9 @@ type imageCollector struct {
 	used   int
 	seen   map[[sha256.Size]byte]int
 	images []webimage.InputImage
+	// meter is set in metering mode (codex-shape usage): every image block
+	// is counted by the meter and leaves no placeholder in the text.
+	meter *imageMeter
 }
 
 func newImageCollector(max int, decode bool) *imageCollector {
@@ -64,6 +67,10 @@ func newImageCollector(max int, decode bool) *imageCollector {
 func (c *imageCollector) add(block gjson.Result) (string, error) {
 	if c == nil {
 		return "", NewUnsupportedInput("input_image content")
+	}
+	if c.meter != nil {
+		c.meter.add(block)
+		return "", nil
 	}
 	url := block.Get("image_url")
 	if url.IsObject() {

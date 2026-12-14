@@ -3,10 +3,12 @@ package webtext
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -16,6 +18,9 @@ type Usage struct {
 	InputTokens  int
 	OutputTokens int
 	TotalTokens  int
+	// CachedTokens and ReasoningTokens are only set with codex-shape.
+	CachedTokens    int
+	ReasoningTokens int
 }
 
 type outputItem struct {
@@ -50,6 +55,13 @@ type ResponseOptions struct {
 	// Echo holds the request fields the response object echoes (nil uses
 	// the values of a request without them).
 	Echo *ResponseEcho
+	// Shape is the codex-shape block of the alias (nil = off). With it the
+	// response reports CachedTokens, estimated reasoning tokens and the
+	// output overhead, access_programs from the block, parallel_tool_calls
+	// false and SafetyID as safety_identifier.
+	Shape        *config.WebTextCodexShape
+	CachedTokens int
+	SafetyID     string
 }
 
 // ResponseBuilder renders codex Responses SSE events (one "data: {json}" line
@@ -70,6 +82,10 @@ type ResponseBuilder struct {
 	pendingWS string
 	terminal  []byte
 	usage     Usage
+	// thoughts and thinking are the reasoning seen by a codex-shape
+	// response: the text of the reasoning entries and the counted recap time.
+	thoughts strings.Builder
+	thinking float64
 }
 
 // NewResponseBuilder creates a builder. model is the client alias; inputTokens
@@ -137,7 +153,15 @@ func (b *ResponseBuilder) responseObject(status string, terminal bool, incomplet
 	if terminal {
 		tier = "default"
 	}
-	return orderedObject{
+	var accessPrograms any
+	parallel := b.echo.ParallelToolCalls
+	if shape := b.opts.Shape; shape != nil {
+		if programs := shape.AccessProgramsJSON(); programs != nil {
+			accessPrograms = programs
+		}
+		parallel = rawJSON("false")
+	}
+	object := orderedObject{
 		{"input_transformations", emptyList},
 		{"id", b.id},
 		{"object", "response"},
@@ -149,7 +173,7 @@ func (b *ResponseBuilder) responseObject(status string, terminal bool, incomplet
 		{"presence_penalty", pyFloat(0)},
 		{"moderation", nil},
 		{"model", b.opts.Model},
-		{"access_programs", nil},
+		{"access_programs", accessPrograms},
 		{"previous_response_id", nil},
 		{"instructions", b.echo.Instructions},
 		{"output", output},
@@ -157,7 +181,7 @@ func (b *ResponseBuilder) responseObject(status string, terminal bool, incomplet
 		{"incomplete_details", incompleteDetails},
 		{"tools", b.echo.Tools},
 		{"tool_choice", b.echo.ToolChoice},
-		{"parallel_tool_calls", b.echo.ParallelToolCalls},
+		{"parallel_tool_calls", parallel},
 		{"prompt_cache_key", b.cacheKey},
 		{"prompt_cache_retention", "24h"},
 		{"text", b.echo.Text},
@@ -176,6 +200,18 @@ func (b *ResponseBuilder) responseObject(status string, terminal bool, incomplet
 		{"truncation", "disabled"},
 		{"image", orderedObject{{"context_compression", "disabled"}}},
 	}
+	if b.opts.Shape == nil || b.opts.SafetyID == "" {
+		return object
+	}
+	// safety_identifier follows tool_usage in the Codex key order.
+	shaped := make(orderedObject, 0, len(object)+1)
+	for _, field := range object {
+		shaped = append(shaped, field)
+		if field.k == "tool_usage" {
+			shaped = append(shaped, kv{"safety_identifier", b.opts.SafetyID})
+		}
+	}
+	return shaped
 }
 
 func itemStatus(item *outputItem) string {
@@ -306,6 +342,14 @@ func (b *ResponseBuilder) reasoning(op Op) [][]byte {
 		b.rs = item
 		lines = append(lines, b.line("response.output_item.added", kv{"output_index", item.index}, kv{"item", b.itemObject(item, "")}))
 	}
+	if b.opts.Shape != nil {
+		if op.Kind == OpReasoning {
+			b.thoughts.WriteString(op.Text)
+			b.thoughts.WriteString("\n")
+		} else {
+			b.thinking += op.Seconds
+		}
+	}
 	if op.Kind != OpReasoning || !b.opts.Summaries || strings.TrimSpace(op.Text) == "" {
 		return lines
 	}
@@ -389,18 +433,19 @@ func (b *ResponseBuilder) call(call *ToolCall) [][]byte {
 	return lines
 }
 
-// usageObject renders usage in the Codex order with zero cache and
-// reasoning details (no real counts exist for the web line).
+// usageObject renders usage in the Codex order. The cache and reasoning
+// details are zero unless codex-shape set them (no real counts exist for the
+// web line).
 func usageObject(u Usage) orderedObject {
 	return orderedObject{
 		{"input_tokens", u.InputTokens},
 		{"input_tokens_details", orderedObject{
-			{"cached_tokens", 0},
+			{"cached_tokens", u.CachedTokens},
 			{"cache_write_tokens", 0},
 			{"cache_write_tokens_details", orderedObject{{"ttl_30m_tokens", 0}, {"ttl_12h_tokens", 0}}},
 		}},
 		{"output_tokens", u.OutputTokens},
-		{"output_tokens_details", orderedObject{{"reasoning_tokens", 0}}},
+		{"output_tokens_details", orderedObject{{"reasoning_tokens", u.ReasoningTokens}}},
 		{"total_tokens", u.TotalTokens},
 	}
 }
@@ -454,7 +499,49 @@ func (b *ResponseBuilder) computeUsage() Usage {
 	if errCount != nil {
 		n = 0
 	}
-	return Usage{InputTokens: b.opts.InputTokens, OutputTokens: n, TotalTokens: b.opts.InputTokens + n}
+	shape := b.opts.Shape
+	if shape == nil {
+		return Usage{InputTokens: b.opts.InputTokens, OutputTokens: n, TotalTokens: b.opts.InputTokens + n}
+	}
+	reasoning := b.reasoningTokens(shape)
+	output := clampTokens(int64(n) + int64(reasoning) + int64(shape.EffectiveOutputOverheadTokens()))
+	cached := min(max(b.opts.CachedTokens, 0), b.opts.InputTokens)
+	return Usage{
+		InputTokens:     b.opts.InputTokens,
+		OutputTokens:    output,
+		TotalTokens:     clampTokens(int64(b.opts.InputTokens) + int64(output)),
+		CachedTokens:    cached,
+		ReasoningTokens: reasoning,
+	}
+}
+
+// reasoningTokens estimates the reasoning tokens of a codex-shape response:
+// the counted thinking time at the configured rate, at least the tokens of
+// the reasoning text and at least 1. It is 0 when the response has no
+// reasoning item.
+func (b *ResponseBuilder) reasoningTokens(shape *config.WebTextCodexShape) int {
+	text, errCount := CountTokens(b.thoughts.String())
+	if errCount != nil {
+		text = 0
+	}
+	timed := int64(math.Round(b.thinking * float64(shape.EffectiveReasoningTokensPerSecond())))
+	tokens := max(int64(text), timed)
+	if tokens == 0 && (b.thinking > 0 || b.thoughts.Len() > 0) {
+		// A response with a reasoning item never reports 0.
+		tokens = 1
+	}
+	return clampTokens(tokens)
+}
+
+// clampTokens bounds a token count to the int32 range.
+func clampTokens(n int64) int {
+	if n < 0 {
+		return 0
+	}
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int(n)
 }
 
 // BuildNonStream renders the terminal event JSON for a non-streaming request

@@ -63,7 +63,10 @@ type aliasState struct {
 	candidates []config.WebTextCandidate
 	// toolProtocol is the alias tool-protocol setting (WebTextModel.ToolProtocol).
 	toolProtocol string
-	states       map[string]*candState // keyed by lower-case candidate model
+	// codexShape is the alias codex-shape block (nil = off); it is replaced
+	// as a whole on a config change and never modified.
+	codexShape *config.WebTextCodexShape
+	states     map[string]*candState // keyed by lower-case candidate model
 }
 
 func (a *aliasState) state(model string) *candState {
@@ -145,9 +148,10 @@ func SetEffectiveAliases(cfg config.WebTextConfig, aliases []string) {
 			prev.name = name
 			prev.candidates = candidates
 			prev.toolProtocol = model.ToolProtocol
+			prev.codexShape = copyCodexShape(model.CodexShape)
 			next[key] = prev
 		} else {
-			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, states: map[string]*candState{}}
+			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, codexShape: copyCodexShape(model.CodexShape), states: map[string]*candState{}}
 		}
 		order = append(order, name)
 	}
@@ -190,6 +194,27 @@ func aliasToolProtocol(alias string) string {
 		return a.toolProtocol
 	}
 	return ""
+}
+
+// aliasCodexShape returns the codex-shape block of an alias (nil = off). The
+// returned block is never modified.
+func aliasCodexShape(alias string) *config.WebTextCodexShape {
+	key := aliasKey(alias)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if a := state.aliases[key]; a != nil {
+		return a.codexShape
+	}
+	return nil
+}
+
+// copyCodexShape returns an enabled codex-shape block as a private copy.
+func copyCodexShape(shape *config.WebTextCodexShape) *config.WebTextCodexShape {
+	if shape == nil || !shape.Enabled {
+		return nil
+	}
+	copied := *shape
+	return &copied
 }
 
 // EffectiveAliases returns the published effective alias names.

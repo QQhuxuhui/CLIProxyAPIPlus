@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 // OpKind is the kind of an output operation produced by the Processor.
@@ -29,6 +31,9 @@ type Op struct {
 	Call *ToolCall
 	// Title is the summary line of an OpReasoning entry.
 	Title string
+	// Seconds is the thinking time of an OpReasoningSeen that came from a
+	// counted reasoning recap (codex-shape; 0 otherwise).
+	Seconds float64
 	// Phase is the Codex message phase ("commentary" or "final_answer") of
 	// the upstream message an OpText came from; it labels the message item
 	// the text opens.
@@ -104,6 +109,10 @@ type ProcessorOptions struct {
 	// internal retry, ACTION or <tool_call>): a reply without a valid call
 	// fails with tool_protocol_error instead of asking for the fallback.
 	ActionFinal bool
+	// Shape is the codex-shape block of the alias (nil = off): reasoning
+	// events without real reasoning are dropped and recaps carry their
+	// thinking time.
+	Shape *config.WebTextCodexShape
 }
 
 // Processor turns decoded web events into ordered output operations,
@@ -199,6 +208,9 @@ type Processor struct {
 	// timelineNext is the first timeline entry not yet placed by the
 	// buffered <tool_call> replay.
 	timelineNext int
+	// recaps holds the message ids of the reasoning recaps already counted
+	// (codex-shape): a recap counts once, with its first counted values.
+	recaps map[string]struct{}
 	// reasoned is set when reasoning arrived after the last message text: the
 	// next message opens a new output item without the "\n\n" separator.
 	reasoned bool

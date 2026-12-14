@@ -49,6 +49,22 @@ func (p *Processor) reasoningEvent(ev Event) {
 	op := Op{Kind: OpReasoningSeen}
 	if ev.Kind == EventReasoning {
 		op = Op{Kind: OpReasoning, Title: ev.Title, Text: ev.Text}
+	} else if shape := p.opts.Shape; shape != nil {
+		// codex-shape: a status-only event is not reasoning. Only a recap
+		// with a counted thinking time opens a reasoning item, once per
+		// recap message (the first counted values stand; later sends of
+		// the same message are ignored).
+		if !ev.Recap || ev.RecapHidden || ev.RecapSeconds <= 0 || ev.RecapSeconds < shape.ReasoningMinSeconds {
+			return
+		}
+		if _, counted := p.recaps[ev.MsgID]; counted {
+			return
+		}
+		if p.recaps == nil {
+			p.recaps = map[string]struct{}{}
+		}
+		p.recaps[ev.MsgID] = struct{}{}
+		op.Seconds = ev.RecapSeconds
 	}
 	pos := len(p.texts)
 	if p.perMessage {

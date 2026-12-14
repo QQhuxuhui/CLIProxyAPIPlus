@@ -450,6 +450,11 @@ func contentText(content gjson.Result, gatewayStatus int, imgs *imageCollector) 
 				if errImage != nil {
 					return "", errImage
 				}
+				if imgs != nil && imgs.meter != nil {
+					// Metering mode: the image is counted by the meter
+					// and is not part of the text.
+					continue
+				}
 				parts = append(parts, placeholder)
 			case "input_file", "input_audio":
 				return "", NewUnsupportedInput(t + " content")
@@ -655,14 +660,69 @@ func requestFragments(root gjson.Result, gatewayStatus int, imgs *imageCollector
 // submitted them in source (the original body in the source protocol), not
 // as the translator rewrote them.
 func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus int) (public, user []string, err error) {
+	// Images only leave their placeholder in the public token count.
+	public, user, _, err = clientTexts(body, sourceFormat, source, gatewayStatus, &imageCollector{lenient: true})
+	return public, user, err
+}
+
+// ShapeInput is what the codex-shape input count is made of, all read from
+// one version of the request.
+type ShapeInput struct {
+	// Texts are the public texts without image placeholders.
+	Texts []string
+	// ImageTokens are the tokens of every input_image block.
+	ImageTokens int64
+	// HasSystem reports instructions or a system/developer message with
+	// text (the base-instructions prefix is not applied then).
+	HasSystem bool
+	// ToolCount is the number of tool declarations.
+	ToolCount int
+}
+
+// ClientShapeInput returns the codex-shape input parts of a request, with
+// the arguments of ClientTexts. Images are counted by size and detail
+// instead of leaving a placeholder.
+func ClientShapeInput(body []byte, sourceFormat string, source []byte, gatewayStatus int) (ShapeInput, error) {
+	meter := &imageMeter{}
+	public, _, info, err := clientTexts(body, sourceFormat, source, gatewayStatus, &imageCollector{lenient: true, meter: meter})
+	if err != nil {
+		return ShapeInput{}, err
+	}
+	return ShapeInput{Texts: public, ImageTokens: meter.tokens, HasSystem: info.hasSystem, ToolCount: info.toolCount}, nil
+}
+
+// clientInfo is what clientTexts learns besides the texts.
+type clientInfo struct {
+	hasSystem bool
+	toolCount int
+}
+
+// countToolDeclarations returns the number of tools in raw tool declaration
+// arrays (each element of decls is the JSON text of one tools array).
+func countToolDeclarations(decls []string) int {
+	count := 0
+	for _, raw := range decls {
+		if parsed := gjson.Parse(raw); parsed.IsArray() {
+			count += len(parsed.Array())
+		}
+	}
+	return count
+}
+
+func clientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus int, imgs *imageCollector) (public, user []string, info clientInfo, err error) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return nil, nil, NewUnsupportedHistory(gatewayStatus, "request body is not valid JSON")
+		return nil, nil, info, NewUnsupportedHistory(gatewayStatus, "request body is not valid JSON")
 	}
 	root := gjson.ParseBytes(body)
-	// Images only leave their placeholder in the public token count.
-	frags, errFrags := requestFragments(root, gatewayStatus, &imageCollector{lenient: true})
+	frags, errFrags := requestFragments(root, gatewayStatus, imgs)
 	if errFrags != nil {
-		return nil, nil, errFrags
+		return nil, nil, info, errFrags
+	}
+	for _, f := range frags {
+		if f.role == RoleSystem && f.kind == fragPlain && !f.summary && strings.TrimSpace(f.text) != "" {
+			info.hasSystem = true
+			break
+		}
 	}
 	tools := clientToolDeclarations(root)
 	publicFrags := frags
@@ -686,7 +746,8 @@ func ClientTexts(body []byte, sourceFormat string, source []byte, gatewayStatus 
 			results = raw
 		}
 	}
-	return append(publicTexts(publicFrags, tools), results...), user, nil
+	info.toolCount = countToolDeclarations(tools)
+	return append(publicTexts(publicFrags, tools), results...), user, info, nil
 }
 
 // sourceUserTexts returns the user message texts of a client body in its own

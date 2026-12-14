@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -125,13 +126,24 @@ type prepared struct {
 	// of this attempt); the ACTION retry on the same account reuses them.
 	uploads    []webimage.UploadedRef
 	uploadsKey string
+	// shape is the codex-shape block of the logical request (nil = off);
+	// cachedTokens is the cached input it reports.
+	shape        *config.WebTextCodexShape
+	cachedTokens int
 }
 
 // responseOptions returns the builder options of the request; stream splits
 // text deltas into token pieces.
-func (p *prepared) responseOptions(stream bool) ResponseOptions {
+func (p *prepared) responseOptions(stream bool, accountKey string) ResponseOptions {
 	echo := p.echo
+	safetyID := ""
+	if p.shape != nil {
+		safetyID = safetyIdentifier(accountKey)
+	}
 	return ResponseOptions{
+		Shape:          p.shape,
+		CachedTokens:   p.cachedTokens,
+		SafetyID:       safetyID,
 		Model:          p.alias,
 		InputTokens:    p.inputTokens,
 		Summaries:      p.summaries,
@@ -214,11 +226,20 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	requestPath := helps.PayloadRequestPath(opts)
 	body = helps.ApplyPayloadConfigWithRequest(e.cfg, alias, to.String(), from.String(), "", body, originalTranslated, requestedModel, requestPath, opts.Headers)
 	body = helps.NormalizeCodexParallelToolCalls(body, opts.Headers, false)
+	// The codex-shape setting is fixed per logical request, like the tool
+	// protocol below.
+	shape, _ := cliproxyexecutor.PinWebTextCodexShape(ctx, aliasCodexShape(alias)).(*config.WebTextCodexShape)
+	// A codex-shape response declares parallel_tool_calls false, so the
+	// request runs without parallel calls whatever the client asked for.
+	parallel := ParallelToolCalls(body)
+	if shape != nil {
+		parallel = false
+	}
 	web, errBuild := Build(BuildOptions{
 		SourceFormat:  from.String(),
 		Original:      original,
 		Body:          body,
-		Parallel:      ParallelToolCalls(body),
+		Parallel:      parallel,
 		GatewayStatus: status,
 		MaxImages:     plan.MaxImages,
 		ZipImages:     plan.Zip,
@@ -251,7 +272,24 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	if errMeasure != nil {
 		return nil, errMeasure
 	}
+	cachedTokens := 0
+	if shape != nil {
+		// Every part of the shaped count comes from one version of the
+		// request: the client's own, or the sent body when that one cannot
+		// be read.
+		input, errInput := ClientShapeInput(clientTranslated, from.String(), clientSource, status)
+		if errInput != nil {
+			if input, errInput = ClientShapeInput(body, from.String(), nil, status); errInput != nil {
+				return nil, errInput
+			}
+		}
+		if inputTokens, cachedTokens, errMeasure = shapeInputTokens(shape, input); errMeasure != nil {
+			return nil, errMeasure
+		}
+	}
 	return &prepared{
+		shape:           shape,
+		cachedTokens:    cachedTokens,
 		alias:           alias,
 		from:            from,
 		responseFormat:  cliproxyexecutor.ResponseFormatOrSource(opts),
@@ -523,7 +561,51 @@ func newReporter(ctx context.Context, e *Executor, alias string, auth *cliproxya
 }
 
 func usageDetail(u Usage) usage.Detail {
-	return usage.Detail{InputTokens: int64(u.InputTokens), OutputTokens: int64(u.OutputTokens), TotalTokens: int64(u.TotalTokens)}
+	return usage.Detail{
+		InputTokens:     int64(u.InputTokens),
+		OutputTokens:    int64(u.OutputTokens),
+		ReasoningTokens: int64(u.ReasoningTokens),
+		CachedTokens:    int64(u.CachedTokens),
+		TotalTokens:     int64(u.TotalTokens),
+	}
+}
+
+// shapeInputTokens returns the codex-shape input count of a request and the
+// cached tokens it reports: the text, the images, the fixed overheads and,
+// for a request without instructions or a system/developer message, the
+// base-instructions prefix (then reported as cached).
+func shapeInputTokens(shape *config.WebTextCodexShape, input ShapeInput) (tokens, cached int, err error) {
+	text, _, errMeasure := Measure(input.Texts)
+	if errMeasure != nil {
+		return 0, 0, errMeasure
+	}
+	total := int64(text) + input.ImageTokens + int64(shape.EffectiveInputOverheadTokens())
+	if input.HasSystem {
+		total += int64(shape.EffectiveInstructionsOverheadTokens())
+	}
+	if input.ToolCount > 0 {
+		total += int64(shape.EffectiveToolsBaseOverheadTokens()) + int64(input.ToolCount)*int64(shape.EffectiveToolOverheadTokens())
+	}
+	if !input.HasSystem && shape.PrefixTokens > 0 {
+		total += int64(shape.PrefixTokens)
+		cached = shape.PrefixCachedTokens
+	}
+	tokens = clampTokens(total)
+	return tokens, min(cached, tokens), nil
+}
+
+// safetyIdentifier returns the safety_identifier of an upstream account:
+// "user-" and 24 letters or digits derived from the account key, the same
+// for every response of that account.
+func safetyIdentifier(accountKey string) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	sum := sha256.Sum256([]byte("webtext-safety-id\x00" + accountKey))
+	out := make([]byte, 0, len("user-")+24)
+	out = append(out, "user-"...)
+	for _, b := range sum[:24] {
+		out = append(out, alphabet[int(b)%len(alphabet)])
+	}
+	return string(out)
 }
 
 // readLine reads one SSE line (without the trailing newline).
@@ -625,7 +707,7 @@ func (e *Executor) resolveAction(ctx context.Context, auth *cliproxyauth.Auth, p
 		return nil, nil, nil, errOpen
 	}
 	retryDec := NewDecoder()
-	retryProc := NewProcessor(ProcessorOptions{Request: retry, GatewayStatus: e.gatewayStatus(), CandidateModel: next.sel.candidate.Model, Buffered: true, ActionFinal: true})
+	retryProc := NewProcessor(ProcessorOptions{Request: retry, GatewayStatus: e.gatewayStatus(), CandidateModel: next.sel.candidate.Model, Buffered: true, ActionFinal: true, Shape: p.shape})
 	ops, readErr := readReply(ctx, next, retryDec, retryProc)
 	next.closeBody()
 	if errCtx := ctx.Err(); errCtx != nil {
@@ -721,7 +803,7 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 	defer func() { at.closeBody() }()
 
 	dec := NewDecoder()
-	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true, ActionFinal: actionFinal})
+	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: true, ActionFinal: actionFinal, Shape: p.shape})
 	ops, readErr := readReply(ctx, at, dec, proc)
 	at.closeBody()
 	if errCtx := ctx.Err(); errCtx != nil {
@@ -745,7 +827,7 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 		return resp, errFinish
 	}
 	ops = append(ops, more...)
-	terminal, est := BuildNonStreamWith(p.responseOptions(false), ops, outcome.Incomplete)
+	terminal, est := BuildNonStreamWith(p.responseOptions(false, at.accountKey), ops, outcome.Incomplete)
 	var param any
 	out := sdktranslator.TranslateNonStream(ctx, sdktranslator.FormatCodex, p.responseFormat, p.alias, p.originalPayload, p.body, terminal, &param)
 	if p.responseFormat == sdktranslator.FormatOpenAI && outcome.End == EndProxyStop {
@@ -788,7 +870,7 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 	// commit inside the processor) is not a client event in this mode.
 	hold := web.BufferedTools()
 	dec := NewDecoder()
-	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: hold, ActionFinal: actionFinal})
+	proc := NewProcessor(ProcessorOptions{Request: web, GatewayStatus: e.gatewayStatus(), CandidateModel: at.sel.candidate.Model, Buffered: hold, ActionFinal: actionFinal, Shape: p.shape})
 	reader := bufio.NewReader(at.resp.Body)
 	var pending []Op
 	var readErr error
@@ -849,11 +931,13 @@ func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, r
 		reader:   reader,
 		reporter: reporter,
 		release:  release,
-		builder:  NewResponseBuilderWith(p.responseOptions(true)),
+		builder:  NewResponseBuilderWith(p.responseOptions(true, at.accountKey)),
 		out:      make(chan cliproxyexecutor.StreamChunk, streamChannelCapacity),
 	}
 	if p.from == sdktranslator.FormatClaude && p.responseFormat == sdktranslator.FormatClaude {
-		s.claude = helps.NewClaudeInputTokenStateWithCount(p.from, sdktranslator.FormatCodex, p.responseFormat, int64(p.inputTokens))
+		// The Claude terminal usage reports the input without the cached
+		// tokens (codex-shape), so message_start does the same.
+		s.claude = helps.NewClaudeInputTokenStateWithCount(p.from, sdktranslator.FormatCodex, p.responseFormat, int64(p.inputTokens-p.cachedTokens))
 	}
 	handedOff = true
 	go s.run(pending, final)

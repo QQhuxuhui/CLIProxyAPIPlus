@@ -21,7 +21,13 @@ type webTextSendBudget struct {
 	// imagePlan is the image handling decision of the first attempt; later
 	// attempts and re-entries of the same logical request keep it.
 	imagePlan atomic.Pointer[WebTextImagePlan]
+	// codexShape is the alias codex-shape setting of the first attempt (the
+	// boxed value may be nil: the setting is off); later attempts reuse it.
+	codexShape atomic.Pointer[webTextPinned]
 }
+
+// webTextPinned boxes a pinned value so that a nil value can be recorded.
+type webTextPinned struct{ value any }
 
 // WebTextImagePlan is the image handling decision of one web-text logical
 // request, taken before the first account selection.
@@ -176,6 +182,20 @@ func MarkWebTextActionFallback(ctx context.Context) {
 func WebTextActionFallback(ctx context.Context) bool {
 	budget := webTextSendBudgetFrom(ctx)
 	return budget != nil && budget.fallback.Load()
+}
+
+// PinWebTextCodexShape returns the codex-shape setting of the logical
+// request: the first call records shape (nil included), every later call
+// returns the recorded value. Without a budget it returns shape unchanged.
+func PinWebTextCodexShape(ctx context.Context, shape any) any {
+	budget := webTextSendBudgetFrom(ctx)
+	if budget == nil {
+		return shape
+	}
+	if budget.codexShape.CompareAndSwap(nil, &webTextPinned{value: shape}) {
+		return shape
+	}
+	return budget.codexShape.Load().value
 }
 
 // PinWebTextToolProtocol returns the tool-protocol setting of the logical
