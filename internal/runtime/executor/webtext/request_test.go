@@ -75,7 +75,7 @@ func TestValidateOriginalRejections(t *testing.T) {
 		{"previous_response_id", formatResponses, `{"previous_response_id":"resp_1","input":"hi"}`, CodeUnsupportedHistory, 529},
 		{"conversation string", formatResponses, `{"conversation":"conv_1","input":"hi"}`, CodeUnsupportedHistory, 529},
 		{"conversation object", formatResponses, `{"conversation":{"id":"conv_1"},"input":"hi"}`, CodeUnsupportedHistory, 529},
-		{"web_search_call", formatResponses, `{"input":[{"role":"user","content":"q"},{"type":"web_search_call","id":"ws_1","status":"completed"},{"role":"user","content":"more"}]}`, CodeUnsupportedHistory, 529},
+		{"image_generation_call", formatResponses, `{"input":[{"role":"user","content":"q"},{"type":"image_generation_call","id":"ig_1","status":"completed"},{"role":"user","content":"more"}]}`, CodeUnsupportedHistory, 529},
 		{"item_reference", formatResponses, `{"input":[{"type":"item_reference","id":"msg_1"},{"role":"user","content":"hi"}]}`, CodeUnsupportedHistory, 529},
 		{"refusal block", formatResponses, `{"input":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]},{"role":"user","content":"why"}]}`, CodeUnsupportedHistory, 529},
 		{"compaction_trigger", formatResponses, `{"input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}]}`, CodeUnsupportedHistory, 529},

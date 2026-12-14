@@ -4209,7 +4209,7 @@
             'tool-protocol': tp,
             tpLoaded: tp,
             candidates: (m.candidates || []).map(function (c) {
-              return { model: String(c.model || ''), 'thinking-effort': !!c['thinking-effort'], 'context-limit-tokens': num(c['context-limit-tokens'], 0), 'max-chars': num(c['max-chars'], 0) };
+              return { model: String(c.model || ''), 'thinking-effort': !!c['thinking-effort'], 'thinking-effort-max': !!c['thinking-effort-max'], 'context-limit-tokens': num(c['context-limit-tokens'], 0), 'max-chars': num(c['max-chars'], 0) };
             })
           };
         })
@@ -4257,6 +4257,7 @@
         model.candidates = (m.candidates || []).map(function (c) {
             var item = { model: String(c.model || '').trim() };
             if (c['thinking-effort']) item['thinking-effort'] = true;
+            if (c['thinking-effort-max']) item['thinking-effort-max'] = true;
             var ctx = P(c['context-limit-tokens']), max = P(c['max-chars']);
             if (ctx !== 0) item['context-limit-tokens'] = ctx;
             if (max !== 0) item['max-chars'] = max;
@@ -4893,12 +4894,13 @@
         WebTextLogic.TOOL_PROTOCOLS.map(function (o) { return '<option value="' + o.value + '"' + (WebTextLogic.toolProtocolChoice(m) === o.value ? ' selected' : '') + '>' + o.label + '</option>'; }).join('') + '</select></label>' +
         '<span class="pv-note">' + m.candidates.length + ' 个候选，按顺序选用</span><span class="flex-1"></span>' +
         '<button type="button" class="wt-text-btn" data-wt-act="del-alias" data-ai="' + ai + '"' + dis + '>删除别名</button></div>' +
-        '<div class="wt-table-wrap"><table class="data-table"><thead><tr><th>#</th><th>模型（支持 * 通配）</th><th>thinking-effort</th><th>上下文上限（token）</th><th>字数上限（-1 不限）</th><th>调整</th></tr></thead><tbody>';
+        '<div class="wt-table-wrap"><table class="data-table"><thead><tr><th>#</th><th>模型（支持 * 通配）</th><th>thinking-effort</th><th>max 档</th><th>上下文上限（token）</th><th>字数上限（-1 不限）</th><th>调整</th></tr></thead><tbody>';
       m.candidates.forEach(function (c, ci) {
         var at = ' data-ai="' + ai + '" data-ci="' + ci + '"';
         html += '<tr><td>' + (ci + 1) + '</td>' +
           '<td><input class="wt-input wt-cand-model" type="text" spellcheck="false" data-wt-c="model"' + at + ' value="' + escapeHtml(c.model) + '" placeholder="例如 gpt-5-2 或 *_gate_*"' + dis + '></td>' +
           '<td><input type="checkbox" aria-label="thinking-effort" data-wt-c="thinking-effort"' + at + (c['thinking-effort'] ? ' checked' : '') + dis + '></td>' +
+          '<td><input type="checkbox" aria-label="thinking-effort-max" title="候选由 Pro / Business 账号承接时勾选：max 推理档位原样发给上游；不勾选则按 extended 处理" data-wt-c="thinking-effort-max"' + at + (c['thinking-effort-max'] ? ' checked' : '') + dis + '></td>' +
           '<td><input class="wt-input wt-cand-num" type="number" min="0" step="1" placeholder="默认" data-wt-c="context-limit-tokens"' + at + ' value="' + wtNumValue(c['context-limit-tokens']) + '"' + dis + '></td>' +
           '<td><input class="wt-input wt-cand-num" type="number" min="-1" step="1" placeholder="默认" data-wt-c="max-chars"' + at + ' value="' + wtNumValue(c['max-chars']) + '"' + dis + '></td>' +
           '<td><span class="wt-row" style="flex-wrap:nowrap;gap:4px">' +
@@ -4940,7 +4942,7 @@
     else if (a === 'tool-protocol' && d.models[ai]) WebTextLogic.setToolProtocol(d.models[ai], t.value);
     else if (c && d.models[ai] && d.models[ai].candidates[ci]) {
       var cand = d.models[ai].candidates[ci];
-      if (c === 'thinking-effort') cand[c] = t.checked;
+      if (c === 'thinking-effort' || c === 'thinking-effort-max') cand[c] = t.checked;
       else if (c === 'model') cand.model = t.value;
       else cand[c] = WebTextLogic.parseIntField(t.value);
       if (c === 'model') wtRenderCatalog();

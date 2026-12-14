@@ -373,6 +373,9 @@ type fragment struct {
 	output string
 	// summary marks a restored compaction summary (role system).
 	summary bool
+	// agent marks a message between agents: a user-role turn that is not
+	// the user's own words.
+	agent bool
 }
 
 // convertItem converts one Responses input item into fragments, enforcing the
@@ -418,6 +421,17 @@ func convertItem(item gjson.Result, gatewayStatus int, imgs *imageCollector) ([]
 		return []fragment{{role: RoleUser, kind: fragToolResult, callID: item.Get("call_id").String(), output: output}}, nil
 	case "reasoning", "additional_tools":
 		return nil, nil
+	case "configuration_update", "web_search_call", "tool_search_call", "tool_search_output":
+		// Records without conversation content of their own: a settings
+		// change, a past built-in web search (its findings are in the
+		// assistant text that follows) and the client's tool discovery.
+		return nil, nil
+	case "agent_message":
+		text, ok := agentMessageText(item)
+		if !ok {
+			return nil, NewUnsupportedHistory(gatewayStatus, "agent_message with unreadable content is not supported")
+		}
+		return []fragment{{role: RoleUser, text: text, kind: fragPlain, agent: true}}, nil
 	case "compaction", "compaction_summary":
 		summary := compactionSummary(item)
 		if summary == "" {
@@ -429,6 +443,28 @@ func convertItem(item gjson.Result, gatewayStatus int, imgs *imageCollector) ([]
 	default:
 		return nil, NewUnsupportedHistory(gatewayStatus, fmt.Sprintf("input item type %q is not supported", typ))
 	}
+}
+
+// agentMessageText returns the readable text of a message between agents
+// (Codex multi-agent sessions): the client's own header (message type, task,
+// sender) and payload, introduced by the sender and the recipient. ok is false
+// when a part is not text (an encrypted payload cannot be recovered) or the
+// message is empty.
+func agentMessageText(item gjson.Result) (string, bool) {
+	var parts []string
+	for _, part := range item.Get("content").Array() {
+		switch part.Get("type").String() {
+		case "input_text", "output_text", "text":
+			parts = append(parts, part.Get("text").String())
+		default:
+			return "", false
+		}
+	}
+	body := strings.TrimSpace(strings.Join(parts, ""))
+	if body == "" {
+		return "", false
+	}
+	return fmt.Sprintf("[Message between agents, from %s to %s]\n%s", item.Get("author").String(), item.Get("recipient").String(), body), true
 }
 
 // contentText concatenates whitelisted text blocks of a message content. An
@@ -830,7 +866,7 @@ func publicTexts(frags []fragment, tools []string) []string {
 func userTexts(frags []fragment) []string {
 	var out []string
 	for _, f := range frags {
-		if f.role != RoleUser || f.kind != fragPlain {
+		if f.role != RoleUser || f.kind != fragPlain || f.agent {
 			continue
 		}
 		if text := realUserText(f.text); text != "" {

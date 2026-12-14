@@ -10,7 +10,7 @@ import (
 // ThinkingLevels are the reasoning levels registered on web text aliases
 // (the service registers them on every alias). A client level outside this
 // set is rejected instead of being lowered (U2).
-var ThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+var ThinkingLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // validateReasoning checks the reasoning level the client explicitly asked
 // for, before the generic thinking conversion can lower it. The sources keep

@@ -16,22 +16,26 @@ import (
 )
 
 const (
-	claudeAdaptiveMax  = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
-	claudeEffortMax    = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
-	claudeEffortHigh   = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"high"},"messages":[{"role":"user","content":"Say hello"}]}`
-	chatReasoningMax   = `{"model":"gpt-6-web","reasoning":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
-	claudeAdaptiveHigh = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"messages":[{"role":"user","content":"Say hello"}]}`
-	claudeBudget       = `{"model":"gpt-6-web","max_tokens":40000,"thinking":{"type":"enabled","budget_tokens":31999},"messages":[{"role":"user","content":"Say hello"}]}`
-	claudeEnabledOnly  = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"enabled"},"messages":[{"role":"user","content":"Say hello"}]}`
-	responsesMax       = `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"max"}}`
-	responsesUltra     = `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"ultra"}}`
-	responsesHigh      = `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"high"}}`
-	chatMax            = `{"model":"gpt-6-web","reasoning_effort":"max","messages":[{"role":"user","content":"Say hello"}]}`
-	chatXHigh          = `{"model":"gpt-6-web","reasoning_effort":"xhigh","messages":[{"role":"user","content":"Say hello"}]}`
-	geminiMax          = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"max"}}}`
-	geminiDirectMax    = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"max"}}`
-	geminiDirectSnake  = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinking_level":"max","thinkingConfig":{"thinkingLevel":"high"}}}`
-	geminiDirectHigh   = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"high"}}`
+	claudeAdaptiveMax      = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeAdaptiveUltra    = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"ultra"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeEffortUltra      = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"ultra"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeEffortMax        = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeEffortHigh       = `{"model":"gpt-6-web","max_tokens":1024,"output_config":{"effort":"high"},"messages":[{"role":"user","content":"Say hello"}]}`
+	chatReasoningMax       = `{"model":"gpt-6-web","reasoning":{"effort":"max"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeAdaptiveHigh     = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeBudget           = `{"model":"gpt-6-web","max_tokens":40000,"thinking":{"type":"enabled","budget_tokens":31999},"messages":[{"role":"user","content":"Say hello"}]}`
+	claudeEnabledOnly      = `{"model":"gpt-6-web","max_tokens":1024,"thinking":{"type":"enabled"},"messages":[{"role":"user","content":"Say hello"}]}`
+	responsesMax           = `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"max"}}`
+	responsesUltra         = `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"ultra"}}`
+	responsesHigh          = `{"model":"gpt-6-web","input":"Say hello","reasoning":{"effort":"high"}}`
+	chatMax                = `{"model":"gpt-6-web","reasoning_effort":"max","messages":[{"role":"user","content":"Say hello"}]}`
+	chatXHigh              = `{"model":"gpt-6-web","reasoning_effort":"xhigh","messages":[{"role":"user","content":"Say hello"}]}`
+	geminiMax              = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"max"}}}`
+	geminiDirectUltra      = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"ultra"}}`
+	geminiDirectSnakeUltra = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinking_level":"ultra","thinkingConfig":{"thinkingLevel":"high"}}}`
+	geminiDirectMax        = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"max"}}`
+	geminiDirectSnake      = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinking_level":"max","thinkingConfig":{"thinkingLevel":"high"}}}`
+	geminiDirectHigh       = `{"contents":[{"role":"user","parts":[{"text":"Say hello"}]}],"generationConfig":{"thinkingLevel":"high"}}`
 )
 
 func TestValidateReasoningLevels(t *testing.T) {
@@ -43,25 +47,27 @@ func TestValidateReasoningLevels(t *testing.T) {
 		reject  bool
 		rejects string
 	}{
-		{"claude adaptive max", testAlias, formatClaude, claudeAdaptiveMax, true, "max"},
+		{"claude adaptive max", testAlias, formatClaude, claudeAdaptiveMax, false, ""},
 		{"claude adaptive high", testAlias, formatClaude, claudeAdaptiveHigh, false, ""},
-		{"claude effort max without thinking", testAlias, formatClaude, claudeEffortMax, true, "max"},
+		{"claude adaptive ultra", testAlias, formatClaude, claudeAdaptiveUltra, true, "ultra"},
+		{"claude effort ultra without thinking", testAlias, formatClaude, claudeEffortUltra, true, "ultra"},
+		{"claude effort max without thinking", testAlias, formatClaude, claudeEffortMax, false, ""},
 		{"claude effort high without thinking", testAlias, formatClaude, claudeEffortHigh, false, ""},
-		{"chat reasoning object max", testAlias, formatOpenAI, chatReasoningMax, true, "max"},
+		{"chat reasoning object max", testAlias, formatOpenAI, chatReasoningMax, false, ""},
 		{"suffix high overrides claude effort max", testAlias + "(high)", formatClaude, claudeEffortMax, false, ""},
 		{"claude budget", testAlias, formatClaude, claudeBudget, false, ""},
 		{"claude enabled without budget is auto", testAlias, formatClaude, claudeEnabledOnly, false, ""},
-		{"responses max", testAlias, formatResponses, responsesMax, true, "max"},
+		{"responses max", testAlias, formatResponses, responsesMax, false, ""},
 		{"responses ultra", testAlias, formatResponses, responsesUltra, true, "ultra"},
 		{"responses high", testAlias, formatResponses, responsesHigh, false, ""},
-		{"chat max", testAlias, formatOpenAI, chatMax, true, "max"},
+		{"chat max", testAlias, formatOpenAI, chatMax, false, ""},
 		{"chat xhigh", testAlias, formatOpenAI, chatXHigh, false, ""},
-		{"gemini max", testAlias, formatGemini, geminiMax, true, "max"},
-		{"gemini direct max", testAlias, formatGemini, geminiDirectMax, true, "max"},
-		{"gemini direct snake max over nested high", testAlias, formatGemini, geminiDirectSnake, true, "max"},
+		{"gemini max", testAlias, formatGemini, geminiMax, false, ""},
+		{"gemini direct max", testAlias, formatGemini, geminiDirectMax, false, ""},
+		{"gemini direct snake max over nested high", testAlias, formatGemini, geminiDirectSnake, false, ""},
 		{"gemini direct high", testAlias, formatGemini, geminiDirectHigh, false, ""},
 		{"no level", testAlias, formatResponses, responsesHello, false, ""},
-		{"suffix max overrides a supported body", testAlias + "(max)", formatResponses, responsesHigh, true, "max"},
+		{"suffix max overrides a supported body", testAlias + "(max)", formatResponses, responsesHigh, false, ""},
 		{"supported suffix overrides an unsupported body", testAlias + "(high)", formatResponses, responsesMax, false, ""},
 		{"suffix ultra", testAlias + "(ultra)", formatResponses, responsesHello, true, "ultra"},
 		{"suffix none", testAlias + "(none)", formatResponses, responsesHello, false, ""},
@@ -92,34 +98,34 @@ func TestValidateReasoningLevels(t *testing.T) {
 // for both entry points; a supported one is answered.
 func TestExecutorRejectsUnsupportedReasoningWithoutUpstream(t *testing.T) {
 	h := newHarness(t, webTextConfig(defaultCandidate()))
-	if _, err := h.execute(t, sdktranslator.FormatClaude, claudeAdaptiveMax); err == nil {
-		t.Fatal("execute accepted max")
+	if _, err := h.execute(t, sdktranslator.FormatClaude, claudeAdaptiveUltra); err == nil {
+		t.Fatal("execute accepted ultra")
 	} else if code, status := gwCode(t, err); code != CodeUnsupportedReasoning || status != 529 {
 		t.Fatalf("execute error %s/%d", code, status)
 	}
-	if _, err := h.execute(t, sdktranslator.FormatClaude, claudeEffortMax); err == nil {
-		t.Fatal("execute accepted output_config.effort max without thinking")
+	if _, err := h.execute(t, sdktranslator.FormatClaude, claudeEffortUltra); err == nil {
+		t.Fatal("execute accepted output_config.effort ultra without thinking")
 	} else if code, status := gwCode(t, err); code != CodeUnsupportedReasoning || status != 529 {
 		t.Fatalf("execute error %s/%d", code, status)
 	}
-	if _, err, _ := h.stream(t, sdktranslator.FormatClaude, claudeEffortMax); err == nil {
-		t.Fatal("stream accepted output_config.effort max without thinking")
+	if _, err, _ := h.stream(t, sdktranslator.FormatClaude, claudeEffortUltra); err == nil {
+		t.Fatal("stream accepted output_config.effort ultra without thinking")
 	} else if code, _ := gwCode(t, err); code != CodeUnsupportedReasoning {
 		t.Fatalf("stream error %s", code)
 	}
-	if _, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responsesMax); err == nil {
-		t.Fatal("stream accepted max")
+	if _, err, _ := h.stream(t, sdktranslator.FormatOpenAIResponse, responsesUltra); err == nil {
+		t.Fatal("stream accepted ultra")
 	} else if code, _ := gwCode(t, err); code != CodeUnsupportedReasoning {
 		t.Fatalf("stream error %s", code)
 	}
-	for _, body := range []string{geminiDirectMax, geminiDirectSnake} {
+	for _, body := range []string{geminiDirectUltra, geminiDirectSnakeUltra} {
 		if _, err := h.execute(t, sdktranslator.FormatGemini, body); err == nil {
-			t.Fatal("execute accepted a direct generationConfig level max")
+			t.Fatal("execute accepted a direct generationConfig level ultra")
 		} else if code, status := gwCode(t, err); code != CodeUnsupportedReasoning || status != 529 {
 			t.Fatalf("gemini execute error %s/%d", code, status)
 		}
 		if _, err, _ := h.stream(t, sdktranslator.FormatGemini, body); err == nil {
-			t.Fatal("stream accepted a direct generationConfig level max")
+			t.Fatal("stream accepted a direct generationConfig level ultra")
 		} else if code, _ := gwCode(t, err); code != CodeUnsupportedReasoning {
 			t.Fatalf("gemini stream error %s", code)
 		}
@@ -148,7 +154,7 @@ func TestManagerUnsupportedReasoningFixed529(t *testing.T) {
 	for _, c := range []struct {
 		stream bool
 		body   string
-	}{{false, claudeAdaptiveMax}, {true, claudeAdaptiveMax}, {false, claudeEffortMax}, {true, claudeEffortMax}} {
+	}{{false, claudeAdaptiveUltra}, {true, claudeAdaptiveUltra}, {false, claudeEffortUltra}, {true, claudeEffortUltra}} {
 		stream := c.stream
 		req := cliproxyexecutor.Request{Model: testAlias, Payload: []byte(c.body), Format: sdktranslator.FormatClaude}
 		opts := cliproxyexecutor.Options{Stream: stream, SourceFormat: sdktranslator.FormatClaude, OriginalRequest: []byte(c.body)}
