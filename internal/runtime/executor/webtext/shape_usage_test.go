@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 )
@@ -460,5 +461,19 @@ func TestShapeInputTokensBounds(t *testing.T) {
 	}
 	if a, b := safetyIdentifier("acc-1"), safetyIdentifier("acc-2"); a == b || a != safetyIdentifier("acc-1") || !safetyIDPattern.MatchString(a) {
 		t.Fatalf("safety ids %q %q", a, b)
+	}
+}
+
+// The published usage carries the cached input in the bucket the usage
+// accounting reads, so the internal split matches the response.
+func TestShapeUsageDetailBuckets(t *testing.T) {
+	detail := usage.EnsureTokenBreakdownForProvider(usageDetail(Usage{InputTokens: 4166, OutputTokens: 69, TotalTokens: 4235, CachedTokens: shapeCached, ReasoningTokens: 60}), "codex", "")
+	input := detail.TokenBreakdown.Input
+	if !detail.TokenBreakdown.Valid() || input.TotalTokens != 4166 || input.CacheReadTokens != shapeCached || input.UncachedTokens != 4166-shapeCached || detail.TokenBreakdown.TotalTokens != 4235 || detail.ReasoningTokens != 60 {
+		t.Fatalf("breakdown %+v", detail.TokenBreakdown)
+	}
+	plain := usage.EnsureTokenBreakdownForProvider(usageDetail(Usage{InputTokens: 13, OutputTokens: 1, TotalTokens: 14}), "codex", "")
+	if plain.CacheReadTokens != 0 || plain.TokenBreakdown.Input.UncachedTokens != 13 {
+		t.Fatalf("plain breakdown %+v", plain.TokenBreakdown)
 	}
 }

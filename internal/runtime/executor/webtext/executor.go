@@ -566,6 +566,8 @@ func usageDetail(u Usage) usage.Detail {
 		OutputTokens:    int64(u.OutputTokens),
 		ReasoningTokens: int64(u.ReasoningTokens),
 		CachedTokens:    int64(u.CachedTokens),
+		// The usage accounting reads the cached input from CacheReadTokens.
+		CacheReadTokens: int64(u.CachedTokens),
 		TotalTokens:     int64(u.TotalTokens),
 	}
 }
