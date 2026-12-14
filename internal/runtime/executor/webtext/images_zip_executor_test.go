@@ -218,6 +218,7 @@ type zipPool struct {
 	uploads *fakeUploads
 	m       *cliproxyauth.Manager
 	keys    map[string]string // token -> account key
+	auths   map[string]*cliproxyauth.Auth
 }
 
 func newZipPool(t *testing.T) *zipPool {
@@ -235,7 +236,7 @@ func newZipPool(t *testing.T) *zipPool {
 	m := cliproxyauth.NewManager(nil, &cliproxyauth.FillFirstSelector{}, nil)
 	m.SetRetryConfig(0, 0, 8)
 	m.RegisterExecutor(zipPoolExecutor{h.exec})
-	pool := &zipPool{h: h, uploads: uploads, m: m, keys: map[string]string{}}
+	pool := &zipPool{h: h, uploads: uploads, m: m, keys: map[string]string{}, auths: map[string]*cliproxyauth.Auth{}}
 	base := uuid.NewString()
 	reg := registry.GetGlobalRegistry()
 	for _, account := range []struct{ name, plan string }{{"1-free", "free"}, {"2-plus-a", "plus"}, {"3-plus-b", "plus"}} {
@@ -252,6 +253,7 @@ func newZipPool(t *testing.T) *zipPool {
 		m.RefreshSchedulerEntry(id)
 		key := cliproxyauth.CodexWebTextAccountKey(a)
 		pool.keys[token] = key
+		pool.auths[token] = a
 		t.Cleanup(func() { uploadBlocks.Delete(key) })
 	}
 	return pool
@@ -365,5 +367,38 @@ func TestManagerZipRequestWithoutPaidAccount(t *testing.T) {
 	errOver := p.run(t, false, string(responsesBody(imageURLs(t, 5), "")))
 	if errOver == nil || !strings.Contains(errOver.Error(), `"unsupported_input"`) {
 		t.Fatalf("err = %v", errOver)
+	}
+}
+
+// Paid accounts whose concurrency slots are full are skipped before the
+// archive is built.
+func TestManagerZipRequestWithBusyPaidAccounts(t *testing.T) {
+	p := newZipPool(t)
+	for token, auth := range p.auths {
+		if token == "token-1-free" {
+			continue
+		}
+		for i := 0; i < p.h.exec.maxConcurrency(); i++ {
+			release := acquireAccountSlot(auth, p.h.exec.maxConcurrency())
+			if release == nil {
+				t.Fatal("slot expected")
+			}
+			t.Cleanup(release)
+		}
+	}
+	built := zipArchivesBuilt.Load()
+	for _, stream := range []bool{false, true} {
+		errBusy := p.run(t, stream, string(responsesBody(imageURLs(t, 5), "")))
+		if errBusy == nil || !strings.Contains(errBusy.Error(), `"rate_limited"`) || len(p.uploads.creates) != 0 {
+			t.Fatalf("stream=%t: err = %v creates = %d", stream, errBusy, len(p.uploads.creates))
+		}
+	}
+	if got := zipArchivesBuilt.Load() - built; got != 0 {
+		t.Fatalf("the archive was built %d time(s) for busy accounts", got)
+	}
+	// A request that is not a zip request still reports its own error first.
+	errInvalid := p.run(t, false, `{"input":[{"type":"message","role":"user","content":[{"type":"input_file","file_data":"AAAA"}]}]}`)
+	if errInvalid == nil || !strings.Contains(errInvalid.Error(), `"unsupported_input"`) {
+		t.Fatalf("err = %v", errInvalid)
 	}
 }

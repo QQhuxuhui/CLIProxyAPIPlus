@@ -671,20 +671,43 @@ func zipAccountUnavailable(ctx context.Context, auth *cliproxyauth.Auth) error {
 	return nil
 }
 
+// prepareWithSlot builds the request and takes the account's concurrency
+// slot. A zip request takes the slot (and checks the account) before it is
+// built, so a busy account is skipped without decoding and packing the
+// images; every other request is built first, as before, so its local errors
+// do not depend on the account being free. The caller releases the slot.
+func (e *Executor) prepareWithSlot(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*prepared, func(), error) {
+	var release func()
+	if plan, ok := cliproxyexecutor.WebTextImagePlanPinned(ctx); ok && plan.Zip {
+		if errSkip := zipAccountUnavailable(ctx, auth); errSkip != nil {
+			return nil, nil, errSkip
+		}
+		if release = acquireAccountSlot(auth, e.maxConcurrency()); release == nil {
+			return nil, nil, &AccountBusyError{AuthID: authID(auth)}
+		}
+	}
+	p, errPrepare := e.prepare(ctx, req, opts)
+	if errPrepare != nil {
+		if release != nil {
+			release()
+		}
+		return nil, nil, errPrepare
+	}
+	if release == nil {
+		if release = acquireAccountSlot(auth, e.maxConcurrency()); release == nil {
+			return nil, nil, &AccountBusyError{AuthID: authID(auth)}
+		}
+	}
+	return p, release, nil
+}
+
 // Execute runs a non-streaming web text request.
 func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
 	counters.requests.Add(1)
 	defer func() { countError(err) }()
-	if errSkip := zipAccountUnavailable(ctx, auth); errSkip != nil {
-		return resp, errSkip
-	}
-	p, err := e.prepare(ctx, req, opts)
+	p, release, err := e.prepareWithSlot(ctx, auth, req, opts)
 	if err != nil {
 		return resp, err
-	}
-	release := acquireAccountSlot(auth, e.maxConcurrency())
-	if release == nil {
-		return resp, &AccountBusyError{AuthID: authID(auth)}
 	}
 	defer release()
 	reporter := newReporter(ctx, e, p.alias, auth)
@@ -739,16 +762,9 @@ func (e *Executor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cli
 func (e *Executor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
 	counters.requests.Add(1)
 	defer func() { countError(err) }()
-	if errSkip := zipAccountUnavailable(ctx, auth); errSkip != nil {
-		return nil, errSkip
-	}
-	p, err := e.prepare(ctx, req, opts)
+	p, release, err := e.prepareWithSlot(ctx, auth, req, opts)
 	if err != nil {
 		return nil, err
-	}
-	release := acquireAccountSlot(auth, e.maxConcurrency())
-	if release == nil {
-		return nil, &AccountBusyError{AuthID: authID(auth)}
 	}
 	handedOff := false
 	defer func() {
