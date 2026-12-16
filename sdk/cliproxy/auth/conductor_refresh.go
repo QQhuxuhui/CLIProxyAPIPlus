@@ -49,6 +49,7 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	cancelPrev := m.refreshCancel
 	m.refreshCancel = nil
 	m.refreshLoop = nil
+	m.siwcLoop = nil
 	m.publishSharedLocked()
 	m.mu.Unlock()
 	if cancelPrev != nil {
@@ -58,15 +59,19 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	ctx, cancelCtx := context.WithCancel(parent)
 	workers := m.refreshWorkers()
 	loop := newAuthAutoRefreshLoop(m, interval, workers)
+	siwcLoop := newCodexSIWCRefreshLoop(m, interval)
 
 	m.mu.Lock()
 	m.refreshCancel = cancelCtx
 	m.refreshLoop = loop
+	m.siwcLoop = siwcLoop
 	m.publishSharedLocked()
 	m.mu.Unlock()
 
 	loop.rebuild(time.Now())
 	go loop.run(ctx)
+	siwcLoop.rebuild(time.Now())
+	go siwcLoop.run(ctx)
 	if pools := m.codexPools.Load(); pools != nil {
 		go pools.run(ctx)
 	}
@@ -79,6 +84,7 @@ func (m *Manager) StopAutoRefresh() {
 	cancel := m.refreshCancel
 	m.refreshCancel = nil
 	m.refreshLoop = nil
+	m.siwcLoop = nil
 	m.publishSharedLocked()
 	m.mu.Unlock()
 	if cancel != nil {
@@ -95,6 +101,7 @@ func (m *Manager) queueRefreshReschedule(authID string) {
 	if m == nil || authID == "" {
 		return
 	}
+	m.siwcLoopSnapshot().queueReschedule(authID)
 	loop := m.refreshLoopSnapshot()
 	if loop == nil {
 		return
@@ -105,6 +112,9 @@ func (m *Manager) queueRefreshReschedule(authID string) {
 func (m *Manager) queueRefreshUnschedule(authID string) {
 	if m == nil || authID == "" {
 		return
+	}
+	if siwcLoop := m.siwcLoopSnapshot(); siwcLoop != nil {
+		siwcLoop.remove(authID)
 	}
 	loop := m.refreshLoopSnapshot()
 	if loop == nil {
@@ -476,7 +486,13 @@ func (m *Manager) RefreshHomeSelectionAfterUnauthorized(_ context.Context, selec
 // tryRefreshAfterUnauthorized refreshes local OAuth credentials once after a
 // 401 so the current auth can be retried before fallback/suspend.
 func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, execErr error, alreadyTried bool) (*Auth, bool) {
-	if m == nil || auth == nil || alreadyTried || execErr == nil {
+	if m == nil || auth == nil || execErr == nil {
+		return auth, false
+	}
+	if partitionErr, ok := siwcPartitionError(execErr); ok {
+		return m.tryRefreshSIWCAfterUnauthorized(ctx, auth, partitionErr, alreadyTried)
+	}
+	if alreadyTried {
 		return auth, false
 	}
 	// Request-scoped failures describe this request, not stale credentials.

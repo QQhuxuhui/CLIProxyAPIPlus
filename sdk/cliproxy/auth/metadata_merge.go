@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 )
 
 // IsAuthTokenPayloadKey returns true if key is a credential or token lifecycle field
@@ -33,8 +35,22 @@ func MergeExistingAuthMetadata(target *Auth, existingMap map[string]any) {
 			target.Disabled = disabled
 		}
 	}
+	inheritSIWC := true
+	if strings.EqualFold(strings.TrimSpace(target.Provider), "codex") {
+		// A login may fill the account only in Storage. Fix it before merging, so the account of
+		// the replaced file is never inherited.
+		if codex.CredentialAccountID(target.Metadata) == "" {
+			if storage, ok := target.Storage.(*codex.CodexTokenStorage); ok && strings.TrimSpace(storage.AccountID) != "" {
+				target.Metadata["account_id"] = strings.TrimSpace(storage.AccountID)
+			}
+		}
+		inheritSIWC = codex.SameAccount(target.Metadata, existingMap)
+	}
 	for k, v := range existingMap {
 		if IsAuthTokenPayloadKey(k) {
+			continue
+		}
+		if (k == codex.SIWCKey || k == codex.UseSIWCKey) && !inheritSIWC {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(target.Provider), "meta") {

@@ -232,6 +232,9 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/devin-auth-url", s.mgmt.RequestDevinToken)
 		mgmt.GET("/meta-auth-url", s.mgmt.RequestMetaToken)
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
+		mgmt.GET("/siwc/status", s.mgmt.GetSIWCStatus)
+		mgmt.POST("/siwc/bind", s.mgmt.PostSIWCBind)
+		mgmt.POST("/siwc/callback", s.mgmt.PostSIWCCallback)
 		mgmt.DELETE("/oauth-session", s.mgmt.CancelAuthSession)
 	}
 }

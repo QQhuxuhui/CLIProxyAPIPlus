@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 )
@@ -291,7 +292,11 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	}
 	m.queueRefreshReschedule(snapshot.ID)
 	if !persisted {
-		_ = m.persist(ctx, snapshot)
+		persistCtx := ctx
+		if mode == updateModeRefresh && codex.DifferentAccounts(existing.Metadata, snapshot.Metadata) {
+			persistCtx = withAccountReplaceIntent(ctx)
+		}
+		_ = m.persist(persistCtx, snapshot)
 	}
 	if tx != nil {
 		tx.release()
@@ -329,6 +334,9 @@ func (m *Manager) prepareAuthUpdateLocked(ctx context.Context, base, auth *Auth,
 			auth = merged
 			NormalizeCredentialMetadata(auth.Metadata)
 		}
+	}
+	if errSIWC := reconcileCodexSIWCUpdate(base, existing, auth, mode); errSIWC != nil {
+		return nil, false, false, errSIWC
 	}
 	if auth.RegistrationEpoch != 0 && auth.RegistrationEpoch < guard.epochs[auth.ID] {
 		return nil, false, false, fmt.Errorf("update auth %s: stale registration epoch %d < %d", auth.ID, auth.RegistrationEpoch, guard.epochs[auth.ID])

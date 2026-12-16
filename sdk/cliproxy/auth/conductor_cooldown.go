@@ -964,6 +964,13 @@ func (m *Manager) markResult(ctx context.Context, result Result, probe bool) {
 // prepareMarkResult runs the lock-free steps before a result is applied. It reports false
 // when the result must be dropped.
 func (m *Manager) prepareMarkResult(ctx context.Context, result Result, probe bool) (context.Context, Result, bool) {
+	if isSIWCPartitionResult(result.Error) {
+		// The SIWC partition keeps its own state; the outer credential did not fail.
+		if !probe {
+			m.hook.OnResult(ctx, result)
+		}
+		return ctx, result, false
+	}
 	if m.codexRetryEnabled() && result.Provider == "codex" && !result.Success && result.Error != nil {
 
 		switch codexFailureClass(result.Error) {
@@ -2000,6 +2007,10 @@ func resultErrorFromError(err error) *Error {
 		if resultErr.Code == "" || resultErr.Code == transientTransportErrorCode {
 			resultErr.Code = transientTransportErrorCode
 		}
+	}
+	if partitionErr, ok := siwcPartitionError(err); ok {
+		resultErr.Code = ErrorCodeSIWCPartition
+		resultErr.HTTPStatus = partitionErr.Status
 	}
 	if isLocalTerminalError(err) {
 		// The local-terminal marker wins over every other classification.

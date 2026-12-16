@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"time"
 )
 
@@ -200,6 +201,9 @@ func (m *Manager) markExecutionResult(ctx context.Context, result Result, auth *
 	noteWebTextAttempt(ctx, result, auth)
 	if isLocalTerminalResult(result) {
 		return
+	}
+	if isSIWCPartitionResult(result.Error) && result.Error.HTTPStatus == http.StatusUnauthorized {
+		m.rejectCodexSIWCToken(ctx, auth)
 	}
 	if m.codexPools.Load() != nil && auth != nil {
 		ctx = context.WithValue(nonNilContext(ctx), poolResultEpochKey{}, auth.RegistrationEpoch)

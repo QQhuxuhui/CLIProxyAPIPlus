@@ -295,6 +295,9 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		h.patchAuthFileConcurrencyLimit(c, name, req)
 		return
 	}
+	if h.handleSIWCFieldPatch(c, name, req) {
+		return
+	}
 	requestRetryPatch, errRequestRetry := decodeAuthFileRequestRetryPatch(req)
 	if errRequestRetry != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errRequestRetry.Error()})
@@ -331,6 +334,10 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		return
 	}
 	coreauth.NormalizeCredentialMetadata(targetAuth.Metadata)
+	if errAccount := checkSIWCAccountPatch(targetAuth, req); errAccount != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errAccount.Error()})
+		return
+	}
 
 	changed := false
 	touchedRoots := make(map[string]struct{}, len(req))

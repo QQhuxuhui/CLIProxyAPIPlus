@@ -621,6 +621,10 @@ codex:
   # http-websocket-bridge:
   #   enable: false
   #   percent: 0
+  # Agent name for Sign in with ChatGPT (SIWC): shown on the consent page when a credential is
+  # bound (--siwc-bind or /v0/management/siwc/bind) and used as the User-Agent prefix of SIWC
+  # requests. Default: "CLIProxyAPI".
+  # signin-with-chatgpt-identifier: "CLIProxyAPI"
   # Outbound proxy pool for HTTP/SSE /responses attempts. Credentials with their own proxy_url
   # never use it. Retries after an upstream overload/5xx/transport error go through the pool
   # (control-percent of them stay direct as the control group); with shift enabled, a share of

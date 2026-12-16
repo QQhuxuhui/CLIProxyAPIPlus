@@ -12,10 +12,11 @@ type managerSharedSnapshot struct {
 	store           Store
 	cooldownStore   CooldownStateStore
 	refreshLoop     *authAutoRefreshLoop
+	siwcLoop        *authAutoRefreshLoop
 }
 
 func (m *Manager) publishSharedLocked() {
-	m.shared.Store(&managerSharedSnapshot{executors: maps.Clone(m.executors), selector: m.selector, pluginScheduler: m.pluginScheduler, rtProvider: m.rtProvider, store: m.store, cooldownStore: m.cooldownStore, refreshLoop: m.refreshLoop})
+	m.shared.Store(&managerSharedSnapshot{executors: maps.Clone(m.executors), selector: m.selector, pluginScheduler: m.pluginScheduler, rtProvider: m.rtProvider, store: m.store, cooldownStore: m.cooldownStore, refreshLoop: m.refreshLoop, siwcLoop: m.siwcLoop})
 }
 func (m *Manager) cooldownStoreSnapshot() CooldownStateStore {
 	if m.codexPools.Load() != nil {
@@ -39,4 +40,12 @@ func (m *Manager) refreshLoopSnapshot() *authAutoRefreshLoop {
 	loop := m.refreshLoop
 	m.mu.RUnlock()
 	return loop
+}
+func (m *Manager) siwcLoopSnapshot() *authAutoRefreshLoop {
+	if m.codexPools.Load() != nil {
+		return m.shared.Load().siwcLoop
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.siwcLoop
 }

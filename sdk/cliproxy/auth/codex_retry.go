@@ -561,6 +561,10 @@ func (m *Manager) claimLocalCodexRetry(ctx context.Context, provider, id string)
 // representation drops transport-specific methods. Error retains its SDK layout.
 func (m *Manager) executionResultError(ctx context.Context, provider string, err error) *Error {
 	result := resultErrorFromError(err)
+	if isSIWCPartitionResult(result) {
+		// Neither an overload nor a quota signal of the outer credential.
+		return result
+	}
 	if result.IsLocalTerminal() {
 		// CPA's own rejections are neither upstream overloads nor egress failures.
 		return result

@@ -264,6 +264,20 @@ type CodexConfig struct {
 	// HTTPWebsocketBridge sends a share of HTTP-downstream streaming /responses requests to the
 	// upstream over the websocket transport, which has no 15-minute stream cap.
 	HTTPWebsocketBridge CodexHTTPWebsocketBridgeConfig `yaml:"http-websocket-bridge" json:"http-websocket-bridge"`
+	// SignInWithChatGPTIdentifier is the agent name shown on the Sign in with ChatGPT (SIWC)
+	// consent page and the User-Agent prefix of SIWC requests. Defaults to "CLIProxyAPI".
+	SignInWithChatGPTIdentifier string `yaml:"signin-with-chatgpt-identifier,omitempty" json:"signin-with-chatgpt-identifier,omitempty"`
+}
+
+// DefaultSignInWithChatGPTIdentifier is used when signin-with-chatgpt-identifier is unset.
+const DefaultSignInWithChatGPTIdentifier = "CLIProxyAPI"
+
+// EffectiveSignInWithChatGPTIdentifier resolves an unset identifier to its documented default.
+func (c CodexConfig) EffectiveSignInWithChatGPTIdentifier() string {
+	if v := strings.TrimSpace(c.SignInWithChatGPTIdentifier); v != "" {
+		return v
+	}
+	return DefaultSignInWithChatGPTIdentifier
 }
 
 // DefaultCodexAccountConcurrencyLimit is the per-account limit used when default-limit is omitted.

@@ -85,6 +85,8 @@ type authSelectionEligibility struct {
 	disallowFreeAuth bool
 	onlyFreeAuth     bool
 	requirePaidCodex bool
+	// siwcRequest is set when the request uses the SIWC partition of credentials that have one.
+	siwcRequest bool
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -108,6 +110,7 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 		disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata),
 		onlyFreeAuth:     onlyFreeAuthFromMetadata(opts.Metadata),
 		requirePaidCodex: requirePaidCodexAuthFromMetadata(opts.Metadata),
+		siwcRequest:      codexRequestMayUseSIWC(ctx, opts),
 	}
 	if ctx != nil {
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
@@ -136,6 +139,9 @@ func (e authSelectionEligibility) allows(auth *Auth) bool {
 		return false
 	}
 	if e.requirePaidCodex && !isPaidCodexAuth(auth) {
+		return false
+	}
+	if e.siwcRequest && IsCodexUseSIWC(auth) && !codexSIWCSelectable(auth, time.Now()) {
 		return false
 	}
 	return authAllowedByFreePolicy(auth, e.disallowFreeAuth, e.onlyFreeAuth)

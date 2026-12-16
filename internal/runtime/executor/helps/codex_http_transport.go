@@ -168,3 +168,19 @@ func newCodexStandardRoundTripper(auth *cliproxyauth.Auth, proxyURL string) http
 		proxyURL:        strings.TrimSpace(proxyURL),
 	}}
 }
+
+// NewCodexSIWCHTTPClient returns the client for Sign in with ChatGPT (SIWC) requests to the
+// official API. They leave over the credential's own proxy or bind6 address, through the cached
+// per-credential transport: the generic fallback would build a new one for every proxied request.
+func NewCodexSIWCHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth) *http.Client {
+	proxyURL := ResolveProxyURL(cfg, auth)
+	if proxyURL == "" && ctx != nil {
+		if roundTripper, _ := ctx.Value("cliproxy.roundtripper").(http.RoundTripper); roundTripper != nil {
+			return &http.Client{Transport: roundTripper}
+		}
+	}
+	if roundTripper := newCodexStandardRoundTripper(auth, proxyURL); roundTripper != nil {
+		return &http.Client{Transport: roundTripper}
+	}
+	return NewUtlsHTTPClient(ctx, cfg, auth, 0)
+}

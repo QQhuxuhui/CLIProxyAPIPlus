@@ -63,3 +63,20 @@ func shouldDeferAPIKeyModelAliasRebuild(ctx context.Context) bool {
 	enabled, ok := v.(bool)
 	return ok && enabled
 }
+
+type accountReplaceContextKey struct{}
+
+// withAccountReplaceIntent marks the save of a refresh that legitimately changed the account of a
+// credential, so the store does not treat it as a stale snapshot.
+func withAccountReplaceIntent(ctx context.Context) context.Context {
+	return context.WithValue(nonNilContext(ctx), accountReplaceContextKey{}, true)
+}
+
+// HasAccountReplaceIntent reports whether a save may replace a file that holds another account.
+func HasAccountReplaceIntent(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	enabled, _ := ctx.Value(accountReplaceContextKey{}).(bool)
+	return enabled
+}
