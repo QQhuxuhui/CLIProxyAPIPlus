@@ -20,6 +20,7 @@ import (
 // enforces a hard timeout (not exceeding 5s) even when passed an unbounded background context
 // and connecting to a hanging server.
 func TestAntigravityCapabilityProbe_HardTimeout(t *testing.T) {
+	clearAntigravityProbeResults()
 	// Mock server that hangs unless client cancels
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -70,6 +71,7 @@ func TestAntigravityCapabilityProbe_HardTimeout(t *testing.T) {
 // are configured and one hangs while the other responds promptly, both endpoints receive requests
 // concurrently and the probe returns the fast result quickly (< 2s) without waiting for the slow one.
 func TestAntigravityCapabilityProbe_ConcurrentBaseURLs(t *testing.T) {
+	clearAntigravityProbeResults()
 	slowStarted := make(chan struct{})
 	var slowOnce sync.Once
 	slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +133,7 @@ func TestAntigravityCapabilityProbe_ConcurrentBaseURLs(t *testing.T) {
 // TestAntigravityModelRegistration_AsyncNonBlocking verifies that registerModelsForAuth
 // returns immediately (< 500ms) with baseline models and does not block on a hanging capability probe.
 func TestAntigravityModelRegistration_AsyncNonBlocking(t *testing.T) {
+	clearAntigravityProbeResults()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
@@ -179,6 +182,7 @@ func TestAntigravityModelRegistration_AsyncNonBlocking(t *testing.T) {
 // is re-registered with a new generation/epoch while an async probe is in flight, the stale
 // probe result is discarded and does not overwrite the newer registration.
 func TestAntigravityAsyncProbe_DiscardsStaleProbeWhenAuthReRegistered(t *testing.T) {
+	clearAntigravityProbeResults()
 	probeStarted := make(chan struct{})
 	releaseProbe := make(chan struct{})
 
@@ -248,6 +252,7 @@ func TestAntigravityAsyncProbe_DiscardsStaleProbeWhenAuthReRegistered(t *testing
 // TestAntigravityAsyncProbe_PreservesPluginModels verifies that when an auth has plugin-provided
 // models in addition to native models, the async probe update preserves all plugin models.
 func TestAntigravityAsyncProbe_PreservesPluginModels(t *testing.T) {
+	clearAntigravityProbeResults()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"webSearchModelIds":["gemini-3.1-flash-lite"]}`))
@@ -307,6 +312,7 @@ func TestAntigravityAsyncProbe_PreservesPluginModels(t *testing.T) {
 // models have OAuth aliases and prefixes applied, the async capability probe correctly maps
 // them back to their upstream model identifiers and applies the probed capabilities.
 func TestAntigravityAsyncProbe_AppliesCapabilitiesToAliasedAndPrefixedModels(t *testing.T) {
+	clearAntigravityProbeResults()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"webSearchModelIds":["gemini-3.1-flash-lite", "gemini-3.1-pro"]}`))
@@ -393,6 +399,7 @@ func TestAntigravityAsyncProbe_AppliesCapabilitiesToAliasedAndPrefixedModels(t *
 // is unregistered while a capability probe is in flight, the probe does not resurrect
 // the client in the model registry.
 func TestAntigravityAsyncProbe_UnregisteredClientNotResurrected(t *testing.T) {
+	clearAntigravityProbeResults()
 	probeStarted := make(chan struct{})
 	releaseProbe := make(chan struct{})
 
@@ -454,6 +461,7 @@ func TestAntigravityAsyncProbe_UnregisteredClientNotResurrected(t *testing.T) {
 // TestAntigravityAsyncProbe_NormalRequestsDoNotDiscardProbe verifies that request completions
 // (which increment Auth.Generation via MarkResult) do not cause in-flight capability probe results to be discarded.
 func TestAntigravityAsyncProbe_NormalRequestsDoNotDiscardProbe(t *testing.T) {
+	clearAntigravityProbeResults()
 	probeStarted := make(chan struct{})
 	releaseProbe := make(chan struct{})
 
@@ -525,6 +533,7 @@ func TestAntigravityAsyncProbe_NormalRequestsDoNotDiscardProbe(t *testing.T) {
 // TestAntigravityAsyncProbe_ConcurrentConfigUpdateRace verifies that concurrent config updates
 // modifying s.cfg under cfgMu do not trigger data races with in-flight async capability probes.
 func TestAntigravityAsyncProbe_ConcurrentConfigUpdateRace(t *testing.T) {
+	clearAntigravityProbeResults()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"webSearchModelIds":["gemini-3.1-flash-lite"]}`))
