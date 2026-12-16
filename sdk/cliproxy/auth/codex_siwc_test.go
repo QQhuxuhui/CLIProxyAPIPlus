@@ -786,3 +786,38 @@ func TestSIWCQueuedRefreshSkipsDisabledCredential(t *testing.T) {
 		}
 	})
 }
+
+// A request selected for SIWC never reaches the outer token, even when SIWC is switched off while
+// its token is being refreshed.
+func TestSIWCSwitchedOffDuringRequestDoesNotFallBack(t *testing.T) {
+	for name, ttl := range map[string]time.Duration{"before the request": -time.Minute, "after a 401": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			forEachSIWCStorage(t, func(t *testing.T, f *siwcFixture) {
+				f.add("a.json", "acct-1", ttl, nil)
+				registry.GetGlobalRegistry().RegisterClient("a.json", "codex", []*registry.ModelInfo{{ID: "gpt-6"}})
+				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient("a.json") })
+				f.executor.refresh = func(string) (*codex.CodexSIWCTokenData, error) {
+					if _, err := f.manager.SetCodexSIWCEnabled(context.Background(), "a.json", false); err != nil {
+						t.Errorf("switch off: %v", err)
+					}
+					return siwcTestTokens("siwc-a2", "siwc-r2", time.Hour), nil
+				}
+				outer := 0
+				f.executor.execute = func(auth *Auth, opts cliproxyexecutor.Options) error {
+					if !UseCodexSIWCForRequest(context.Background(), auth, opts) {
+						outer++
+						return nil
+					}
+					return &CodexSIWCPartitionError{Status: http.StatusUnauthorized, Err: errors.New("rejected")}
+				}
+				_, err := f.manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6"}, cliproxyexecutor.Options{})
+				if err == nil || outer != 0 || f.executor.refreshes.Load() != 1 {
+					t.Errorf("err = %v, outer requests = %d, refreshes = %d", err, outer, f.executor.refreshes.Load())
+				}
+				if section := f.read("a.json")["siwc"].(map[string]any); section["refresh_token"] != "siwc-r2" {
+					t.Errorf("the rotated token was lost: %v", section)
+				}
+			})
+		})
+	}
+}

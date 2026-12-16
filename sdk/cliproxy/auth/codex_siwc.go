@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -56,9 +57,12 @@ type codexSIWCMarkers struct {
 	notBefore time.Time
 	// replacedAccount is the account the file still holds after an outer refresh returned another
 	// one, until that result is saved. Every later snapshot carries it, so whichever save comes
-	// first may replace the file.
+	// first may replace the file. replaceSeq identifies the refresh: persist honours it once.
 	replacedAccount string
+	replaceSeq      uint64
 }
+
+var codexAccountReplaceSeq atomic.Uint64
 
 // CodexSIWCRefresher is implemented by executors that can refresh the SIWC grant of a credential
 // over the credential's own outbound route.
@@ -646,7 +650,7 @@ func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMod
 			log.Warnf("refresh of %s returned another account; its SIWC binding is dropped", incoming.ID)
 			delete(incoming.Metadata, codex.SIWCKey)
 			delete(incoming.Metadata, codex.UseSIWCKey)
-			incoming.siwc = codexSIWCMarkers{replacedAccount: codex.CredentialAccountID(existing.Metadata)}
+			incoming.siwc = codexSIWCMarkers{replacedAccount: codex.CredentialAccountID(existing.Metadata), replaceSeq: codexAccountReplaceSeq.Add(1)}
 		}
 		return nil
 	}
@@ -684,6 +688,10 @@ func (m *Manager) tryRefreshSIWCAfterUnauthorized(ctx context.Context, auth *Aut
 		log.Debugf("SIWC refresh before fallback failed for %s: %v", auth.ID, errRefresh)
 		return auth, false
 	}
+	if !codexSIWCActive(refreshed) {
+		// Switched off during the refresh: a retry would silently use the outer token.
+		return auth, false
+	}
 	return refreshed, CheckCodexRetryAdmission(ctx) == nil
 }
 
@@ -695,6 +703,10 @@ func (m *Manager) prepareCodexSIWC(ctx context.Context, auth *Auth, opts cliprox
 	refreshed, errRefresh := m.refreshCodexSIWC(ctx, auth.ID, siwcRefreshNeeded)
 	if errRefresh != nil {
 		return auth, errRefresh
+	}
+	if !codexSIWCActive(refreshed) {
+		// This request was selected for SIWC and must not fall back to the outer token.
+		return auth, newSIWCUnavailableError("SIWC was switched off for this credential")
 	}
 	return refreshed, nil
 }

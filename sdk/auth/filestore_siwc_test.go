@@ -239,3 +239,44 @@ func TestFileStoreSIWCAccountChangingRefreshSurvivesOtherSaves(t *testing.T) {
 		}
 	}
 }
+
+// Once the account change is saved, a late save of that account cannot replace an upload that
+// brings the former account back.
+func TestFileStoreSIWCAccountReplacementIsHonouredOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	former := map[string]any{"type": "codex", "account_id": "acct-1", "access_token": "a", "refresh_token": "r", "use_siwc": true, "siwc": map[string]any{"refresh_token": "r1"}}
+	siwcStoreWrite(t, path, former)
+	manager := cliproxyauth.NewManager(NewFileTokenStore(), nil, nil)
+	base, err := manager.Register(cliproxyauth.WithSkipPersist(context.Background()), siwcStoreRecord(path, siwcStoreRead(t, path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func() {
+		t.Helper()
+		current, _ := manager.GetByID(base.ID)
+		refreshed := current.Clone()
+		refreshed.Metadata["account_id"], refreshed.Metadata["access_token"] = "acct-2", "a2"
+		if _, err = manager.UpdateRefreshedAuth(context.Background(), current, refreshed); err != nil {
+			t.Fatal(err)
+		}
+		if got := siwcStoreRead(t, path); got["account_id"] != "acct-2" {
+			t.Fatalf("the account change was not saved: %v", got)
+		}
+	}
+	change()
+
+	// The upload wrote the file but has not reached the manager when the late save arrives.
+	siwcStoreWrite(t, path, former)
+	manager.MarkResult(context.Background(), cliproxyauth.Result{AuthID: base.ID, Provider: "codex", Model: "gpt-6", Success: true})
+	if got := siwcStoreRead(t, path); !reflect.DeepEqual(got, former) {
+		t.Fatalf("a late save replaced the upload: %v", got)
+	}
+
+	// A new refresh of the uploaded credential may change the account again.
+	uploaded, _ := manager.GetByID(base.ID)
+	uploaded.Metadata = siwcStoreRead(t, path)
+	if _, err = manager.Update(cliproxyauth.WithSkipPersist(context.Background()), uploaded); err != nil {
+		t.Fatal(err)
+	}
+	change()
+}

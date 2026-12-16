@@ -617,6 +617,8 @@ type authPersistLock struct {
 	mu             sync.Mutex
 	lastEpoch      uint64
 	lastGeneration uint64
+	// savedReplace is the latest account-changing refresh whose save went through.
+	savedReplace uint64
 }
 
 func (m *Manager) persist(ctx context.Context, auth *Auth) error {
@@ -648,10 +650,6 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 		return nil
 	}
 
-	if auth.siwc.replacedAccount != "" {
-		ctx = withAccountReplaceIntent(ctx, auth.siwc.replacedAccount)
-	}
-
 	lockVal, _ := m.persistLocks.LoadOrStore(auth.ID, &authPersistLock{})
 	pLock, _ := lockVal.(*authPersistLock)
 	if pLock != nil {
@@ -665,7 +663,15 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 		if shouldSkipPersist(ctx) {
 			return nil
 		}
-		_, err := store.Save(ctx, auth)
+		if auth.siwc.replaceSeq <= pLock.savedReplace {
+			_, err := store.Save(ctx, auth)
+			return err
+		}
+		_, err := store.Save(withAccountReplaceIntent(ctx, auth.siwc.replacedAccount), auth)
+		if err == nil {
+			// Saved, or dropped because the file was replaced. Either way the permission is used up.
+			pLock.savedReplace = auth.siwc.replaceSeq
+		}
 		return err
 	}
 
