@@ -656,10 +656,20 @@ func TestMergeExistingAuthMetadataSIWCAccount(t *testing.T) {
 // An upload replaced the account in the file and in memory before the outer refresh of the old
 // account finished.
 func TestSIWCOuterRefreshAfterCompletedReplacement(t *testing.T) {
+	for _, account := range []string{"acct-2", ""} {
+		t.Run("account "+account, func(t *testing.T) { testOuterRefreshAfterReplacement(t, account) })
+	}
+}
+
+func testOuterRefreshAfterReplacement(t *testing.T, account string) {
 	forEachSIWCStorage(t, func(t *testing.T, f *siwcFixture) {
 		f.add("a.json", "acct-1", time.Hour, nil)
 		base := f.get("a.json")
-		f.write("a.json", map[string]any{"type": "codex", "access_token": "b", "refresh_token": "br", "account_id": "acct-2"})
+		uploaded := map[string]any{"type": "codex", "access_token": "b", "refresh_token": "br"}
+		if account != "" {
+			uploaded["account_id"] = account
+		}
+		f.write("a.json", uploaded)
 		replacement := base.Clone()
 		replacement.Metadata = f.read("a.json")
 		if _, err := f.manager.Update(context.Background(), replacement); err != nil {
@@ -669,6 +679,9 @@ func TestSIWCOuterRefreshAfterCompletedReplacement(t *testing.T) {
 		refreshed.Metadata["access_token"] = "outer-a2"
 		if _, err := f.manager.UpdateRefreshedAuth(context.Background(), base, refreshed); err == nil {
 			t.Error("tokens of the old account were accepted")
+		}
+		if _, err := f.manager.Update(context.Background(), base.Clone()); err == nil {
+			t.Error("a snapshot of the old account was accepted")
 		}
 		if got := f.get("a.json"); authAccessToken(got) != "b" || f.read("a.json")["access_token"] != "b" {
 			t.Errorf("runtime token = %q, file = %v", authAccessToken(got), f.read("a.json"))
@@ -751,4 +764,25 @@ func TestSIWCOuterRefreshReturningAnotherAccount(t *testing.T) {
 			t.Errorf("bound %v: intents = %v, want %v", bound, store.intents, want)
 		}
 	}
+}
+
+func TestSIWCQueuedRefreshSkipsDisabledCredential(t *testing.T) {
+	forEachSIWCStorage(t, func(t *testing.T, f *siwcFixture) {
+		f.add("a.json", "acct-1", -time.Minute, siwcTestOldRefresh)
+		loop := newCodexSIWCRefreshLoop(f.manager, time.Second)
+		loop.rebuild(time.Now())
+		loop.handleDue(context.Background(), time.Now())
+		if len(loop.jobs) != 1 {
+			t.Fatalf("%d queued refreshes, want 1", len(loop.jobs))
+		}
+		disabled := f.get("a.json")
+		disabled.Disabled, disabled.Status = true, StatusDisabled
+		if _, err := f.manager.Update(context.Background(), disabled); err != nil {
+			t.Fatal(err)
+		}
+		f.manager.refreshScheduledSIWC(context.Background(), <-loop.jobs)
+		if got := f.executor.refreshes.Load(); got != 0 {
+			t.Errorf("%d token requests for a disabled credential", got)
+		}
+	})
 }

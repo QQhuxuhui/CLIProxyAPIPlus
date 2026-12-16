@@ -226,7 +226,7 @@ func saveCodexCredential(ctx context.Context, path string, auth *cliproxyauth.Au
 		}
 		intentional := cliproxyauth.HasAuthCreationIntent(ctx) || replaces
 		if !intentional {
-			if os.IsNotExist(errRead) || codexauth.DifferentAccounts(disk, data) {
+			if os.IsNotExist(errRead) || (errRead == nil && codexauth.CredentialReplaced(disk, data)) {
 				log.Debugf("auth filestore: dropped a stale save of %s", filepath.Base(path))
 				return nil
 			}

@@ -65,12 +65,22 @@ func TestFileStoreSIWCDropsSavesOfGoneCredentials(t *testing.T) {
 	if _, errStat := os.Stat(path); !os.IsNotExist(errStat) {
 		t.Fatal("a late save created the deleted file again")
 	}
-	siwcStoreWrite(t, path, map[string]any{"type": "codex", "account_id": "acct-2"})
+	for _, replacement := range []map[string]any{{"type": "codex", "account_id": "acct-2"}, {"type": "codex", "access_token": "no-account"}} {
+		siwcStoreWrite(t, path, replacement)
+		if _, err := store.Save(context.Background(), snapshot()); err != nil {
+			t.Fatal(err)
+		}
+		if got := siwcStoreRead(t, path); !reflect.DeepEqual(got, replacement) {
+			t.Errorf("a late save replaced another credential: %v", got)
+		}
+	}
+	// A bound credential that learns its account from a refresh is still saved.
+	siwcStoreWrite(t, path, map[string]any{"type": "codex", "siwc": map[string]any{"refresh_token": "r"}})
 	if _, err := store.Save(context.Background(), snapshot()); err != nil {
 		t.Fatal(err)
 	}
-	if got := siwcStoreRead(t, path); got["account_id"] != "acct-2" || codexauth.HasSIWC(got) {
-		t.Fatalf("a late save replaced another account: %v", got)
+	if got := siwcStoreRead(t, path); got["account_id"] != "acct-1" {
+		t.Errorf("the learned account was not saved: %v", got)
 	}
 }
 

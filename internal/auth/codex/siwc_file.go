@@ -153,6 +153,17 @@ func DifferentAccounts(a, b map[string]any) bool {
 	return left != "" && right != "" && left != right
 }
 
+// CredentialReplaced reports whether current no longer holds the credential snapshot was taken
+// from. An account ID that appeared or vanished also counts, except on a bound credential that
+// learns its account from a refresh. Callers use it only where SIWC is involved.
+func CredentialReplaced(current, snapshot map[string]any) bool {
+	now, then := CredentialAccountID(current), CredentialAccountID(snapshot)
+	if now == then {
+		return false
+	}
+	return now != "" || !HasSIWC(current)
+}
+
 // PreserveSIWC sets the SIWC keys of incoming from disk when both belong to the same account,
 // because only the dedicated bind, refresh and toggle operations may change them. Keys absent on
 // disk are removed. A different or unknown account keeps its own keys and inherits nothing.

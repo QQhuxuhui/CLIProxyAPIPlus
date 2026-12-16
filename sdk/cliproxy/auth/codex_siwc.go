@@ -122,6 +122,11 @@ func IsCodexUseSIWC(auth *Auth) bool {
 	return enabled
 }
 
+// codexSIWCActive reports whether the partition is in use and may therefore be refreshed.
+func codexSIWCActive(auth *Auth) bool {
+	return auth != nil && !auth.Disabled && auth.Status != StatusDisabled && IsCodexUseSIWC(auth)
+}
+
 // CodexSIWCBound reports whether the credential has a SIWC section.
 func CodexSIWCBound(auth *Auth) bool { return len(codexSIWCSection(auth)) > 0 }
 
@@ -456,7 +461,7 @@ func (m *Manager) refreshCodexSIWC(ctx context.Context, id string, trigger siwcR
 	defer mu.Unlock()
 
 	auth, ok := m.GetByID(id)
-	if !ok || auth == nil || !IsCodexUseSIWC(auth) {
+	if !ok || !codexSIWCActive(auth) {
 		return nil, newSIWCUnavailableError("SIWC is off for this credential")
 	}
 	if !siwcRefreshDue(auth, trigger, time.Now()) {
@@ -483,7 +488,7 @@ func (m *Manager) refreshCodexSIWC(ctx context.Context, id string, trigger siwcR
 	if errSync != nil {
 		return nil, &CodexSIWCPartitionError{Status: http.StatusServiceUnavailable, Err: errSync}
 	}
-	if !IsCodexUseSIWC(auth) {
+	if !codexSIWCActive(auth) {
 		return nil, newSIWCUnavailableError("SIWC is off for this credential")
 	}
 	now := time.Now()
@@ -602,7 +607,7 @@ func sameSIWCKeys(a, b map[string]any) bool {
 // disagrees with the runtime entry about the partition or the account.
 func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMode) error {
 	incoming.siwc = existing.siwc
-	if mode == updateModeRefresh && base != nil && codex.HasSIWC(base.Metadata) && codex.DifferentAccounts(base.Metadata, existing.Metadata) {
+	if mode == updateModeRefresh && base != nil && codex.HasSIWC(base.Metadata) && codex.CredentialReplaced(existing.Metadata, base.Metadata) {
 		// The credential was replaced while the refresh ran: its tokens belong to the old account.
 		return fmt.Errorf("update auth %s: the credential now holds another account", incoming.ID)
 	}
@@ -620,7 +625,7 @@ func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMod
 			return nil
 		}
 		// The refreshed tokens belong to the account the refresh started from.
-		if disk, errRead := readCodexCredential(path); errRead == nil && base != nil && codex.DifferentAccounts(disk, base.Metadata) {
+		if disk, errRead := readCodexCredential(path); errRead == nil && base != nil && codex.CredentialReplaced(disk, base.Metadata) {
 			return fmt.Errorf("update auth %s: the credential file now holds another account", incoming.ID)
 		}
 		if accountChanged {
@@ -643,7 +648,7 @@ func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMod
 		codex.PreserveSIWC(existing.Metadata, incoming.Metadata)
 		return nil
 	}
-	if codex.DifferentAccounts(disk, incoming.Metadata) {
+	if codex.CredentialReplaced(disk, incoming.Metadata) {
 		return fmt.Errorf("update auth %s: the credential file now holds another account", incoming.ID)
 	}
 	codex.PreserveSIWC(disk, incoming.Metadata)
@@ -682,7 +687,7 @@ func (m *Manager) prepareCodexSIWC(ctx context.Context, auth *Auth, opts cliprox
 
 // nextCodexSIWCCheckAt returns when the background loop has to look at the partition again.
 func nextCodexSIWCCheckAt(now time.Time, auth *Auth) (time.Time, bool) {
-	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || !IsCodexUseSIWC(auth) || !CodexSIWCRefreshable(auth) {
+	if !codexSIWCActive(auth) || !CodexSIWCRefreshable(auth) {
 		return time.Time{}, false
 	}
 	next := now
