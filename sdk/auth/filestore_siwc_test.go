@@ -146,3 +146,58 @@ func TestUploadSIWCRepairsDamagedFile(t *testing.T) {
 		t.Errorf("file = %v", got)
 	}
 }
+
+// interleavedStore changes the file after the manager checked it and before the save gets the lock.
+type interleavedStore struct {
+	*FileTokenStore
+	before func()
+}
+
+func (s *interleavedStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (string, error) {
+	if s.before != nil {
+		s.before()
+	}
+	return s.FileTokenStore.Save(ctx, auth)
+}
+
+func TestFileStoreSIWCAccountChangingRefreshChecksFile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before func(t *testing.T, path string)
+		want   string
+	}{
+		{"file unchanged", nil, "acct-2"},
+		{"file deleted", func(t *testing.T, path string) { _ = os.Remove(path) }, ""},
+		{"third account uploaded", func(t *testing.T, path string) {
+			siwcStoreWrite(t, path, map[string]any{"type": "codex", "account_id": "acct-3", "siwc": map[string]any{"refresh_token": "r3"}})
+		}, "acct-3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "a.json")
+			siwcStoreWrite(t, path, map[string]any{"type": "codex", "account_id": "acct-1", "access_token": "a", "refresh_token": "r", "use_siwc": true, "siwc": map[string]any{"refresh_token": "r1"}})
+			store := &interleavedStore{FileTokenStore: NewFileTokenStore()}
+			manager := cliproxyauth.NewManager(store, nil, nil)
+			base, err := manager.Register(cliproxyauth.WithSkipPersist(context.Background()), siwcStoreRecord(path, siwcStoreRead(t, path)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.before != nil {
+				store.before = func() { tc.before(t, path) }
+			}
+			refreshed := base.Clone()
+			refreshed.Metadata["account_id"], refreshed.Metadata["access_token"] = "acct-2", "a2"
+			if _, err = manager.UpdateRefreshedAuth(context.Background(), base, refreshed); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if _, errStat := os.Stat(path); !os.IsNotExist(errStat) {
+					t.Fatal("the deleted file was created again")
+				}
+				return
+			}
+			if got := siwcStoreRead(t, path); got["account_id"] != tc.want || codexauth.HasSIWC(got) != (tc.want == "acct-3") {
+				t.Errorf("file = %v", got)
+			}
+		})
+	}
+}

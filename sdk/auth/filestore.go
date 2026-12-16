@@ -202,6 +202,13 @@ func saveCodexCredential(ctx context.Context, path string, auth *cliproxyauth.Au
 		if errRead != nil && !os.IsNotExist(errRead) {
 			return fmt.Errorf("auth filestore: read existing failed: %w", errRead)
 		}
+		replacedAccount, replaces := cliproxyauth.AccountReplaceIntent(ctx)
+		if replaces {
+			if current, errDecode := codexauth.DecodeCredentialMap(raw); errDecode != nil || codexauth.CredentialAccountID(current) != replacedAccount {
+				log.Debugf("auth filestore: dropped the refresh of a replaced account for %s", filepath.Base(path))
+				return nil
+			}
+		}
 		if !bytes.Contains(raw, []byte(`siwc"`)) && !codexauth.HasSIWC(auth.Metadata) {
 			stored = true
 			return writeAuthRecord(path, auth)
@@ -217,7 +224,7 @@ func saveCodexCredential(ctx context.Context, path string, auth *cliproxyauth.Au
 		if errRead == nil {
 			disk, errRead = codexauth.DecodeCredentialMap(raw)
 		}
-		intentional := cliproxyauth.HasAuthCreationIntent(ctx) || cliproxyauth.HasAccountReplaceIntent(ctx)
+		intentional := cliproxyauth.HasAuthCreationIntent(ctx) || replaces
 		if !intentional {
 			if os.IsNotExist(errRead) || codexauth.DifferentAccounts(disk, data) {
 				log.Debugf("auth filestore: dropped a stale save of %s", filepath.Base(path))

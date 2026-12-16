@@ -652,3 +652,103 @@ func TestMergeExistingAuthMetadataSIWCAccount(t *testing.T) {
 		}
 	}
 }
+
+// An upload replaced the account in the file and in memory before the outer refresh of the old
+// account finished.
+func TestSIWCOuterRefreshAfterCompletedReplacement(t *testing.T) {
+	forEachSIWCStorage(t, func(t *testing.T, f *siwcFixture) {
+		f.add("a.json", "acct-1", time.Hour, nil)
+		base := f.get("a.json")
+		f.write("a.json", map[string]any{"type": "codex", "access_token": "b", "refresh_token": "br", "account_id": "acct-2"})
+		replacement := base.Clone()
+		replacement.Metadata = f.read("a.json")
+		if _, err := f.manager.Update(context.Background(), replacement); err != nil {
+			t.Fatal(err)
+		}
+		refreshed := base.Clone()
+		refreshed.Metadata["access_token"] = "outer-a2"
+		if _, err := f.manager.UpdateRefreshedAuth(context.Background(), base, refreshed); err == nil {
+			t.Error("tokens of the old account were accepted")
+		}
+		if got := f.get("a.json"); authAccessToken(got) != "b" || f.read("a.json")["access_token"] != "b" {
+			t.Errorf("runtime token = %q, file = %v", authAccessToken(got), f.read("a.json"))
+		}
+	})
+}
+
+func TestSIWCSyncDoesNotPublishOlderFile(t *testing.T) {
+	f := newSIWCFixture(t)
+	auth := f.add("a.json", "acct-1", -time.Minute, nil)
+	store := func(access string) map[string]any {
+		disk := f.read("a.json")
+		disk["siwc"] = siwcTestTokens(access, access+"-r", time.Hour).ToMap()
+		f.write("a.json", disk)
+		return f.read("a.json")
+	}
+	store("other-process")
+	done := make(chan *Auth, 1)
+	err := codex.WithAuthDirLock(f.dir, func(bool) error {
+		go func() {
+			refreshed, errRefresh := f.manager.refreshCodexSIWC(context.Background(), "a.json", siwcRefreshNeeded)
+			if errRefresh != nil {
+				t.Errorf("refresh: %v", errRefresh)
+			}
+			done <- refreshed
+		}()
+		select {
+		case <-done:
+			t.Error("the refresh read the file while a commit was in progress")
+		case <-time.After(100 * time.Millisecond):
+		}
+		_, errPublish := f.manager.publishCodexSIWC(context.Background(), auth.ID, auth.RegistrationEpoch, store("new-binding"), nil)
+		return errPublish
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t.Failed() {
+		return
+	}
+	if refreshed := <-done; CodexSIWCToken(refreshed) != "new-binding" || CodexSIWCToken(f.get("a.json")) != "new-binding" || f.executor.refreshes.Load() != 0 {
+		t.Errorf("returned %q, runtime %q, requests %d", CodexSIWCToken(refreshed), CodexSIWCToken(f.get("a.json")), f.executor.refreshes.Load())
+	}
+}
+
+// siwcIntentStore records the replace intent of saves.
+type siwcIntentStore struct{ intents []string }
+
+func (s *siwcIntentStore) List(context.Context) ([]*Auth, error) { return nil, nil }
+func (s *siwcIntentStore) Delete(context.Context, string) error  { return nil }
+func (s *siwcIntentStore) Save(ctx context.Context, _ *Auth) (string, error) {
+	if from, ok := AccountReplaceIntent(ctx); ok {
+		s.intents = append(s.intents, from)
+	}
+	return "", nil
+}
+
+func TestSIWCOuterRefreshReturningAnotherAccount(t *testing.T) {
+	for _, bound := range []bool{true, false} {
+		f := newSIWCFixture(t)
+		store := &siwcIntentStore{}
+		f.manager.SetStore(store)
+		ttl := time.Duration(0)
+		if bound {
+			ttl = time.Hour
+		}
+		f.add("a.json", "acct-1", ttl, nil)
+		base := f.get("a.json")
+		refreshed := base.Clone()
+		refreshed.Metadata["access_token"], refreshed.Metadata["account_id"] = "outer-a2", "acct-2"
+		updated, err := f.manager.UpdateRefreshedAuth(context.Background(), base, refreshed)
+		if err != nil || authAccessToken(updated) != "outer-a2" || CodexSIWCBound(updated) {
+			t.Errorf("bound %v: token = %q, err = %v", bound, authAccessToken(updated), err)
+		}
+		want := []string(nil)
+		if bound {
+			want = []string{"acct-1"}
+		}
+		if !reflect.DeepEqual(store.intents, want) {
+			t.Errorf("bound %v: intents = %v, want %v", bound, store.intents, want)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -546,17 +547,30 @@ func (m *Manager) markSIWCRefreshFailure(ctx context.Context, auth *Auth, refres
 // syncCodexSIWCFromFile publishes the partition found in the credential file when it differs from
 // the runtime entry, and returns the entry to work with.
 func (m *Manager) syncCodexSIWCFromFile(ctx context.Context, auth *Auth, path string) (*Auth, error) {
-	disk, errRead := readCodexCredential(path)
-	if errRead != nil {
-		return nil, fmt.Errorf("read credential file: %w", errRead)
-	}
-	if !codex.SameAccount(disk, auth.Metadata) {
-		return nil, fmt.Errorf("SIWC refresh: %w", codex.ErrSIWCTarget)
-	}
-	if sameSIWCKeys(disk, auth.Metadata) {
-		return auth, nil
-	}
-	return m.publishCodexSIWC(ctx, auth.ID, auth.RegistrationEpoch, disk, nil)
+	var synced *Auth
+	// Commits write and publish under the same lock, so nothing can change the file between the
+	// read and the publication here.
+	errSync := codex.WithAuthDirLock(filepath.Dir(path), func(locked bool) error {
+		if !locked {
+			return fmt.Errorf("cannot lock the credential directory")
+		}
+		disk, errRead := readCodexCredential(path)
+		if errRead != nil {
+			return fmt.Errorf("read credential file: %w", errRead)
+		}
+		current, ok := m.GetByID(auth.ID)
+		if !ok || current == nil || current.RegistrationEpoch != auth.RegistrationEpoch || !codex.SameAccount(disk, current.Metadata) {
+			return fmt.Errorf("SIWC refresh: %w", codex.ErrSIWCTarget)
+		}
+		if sameSIWCKeys(disk, current.Metadata) {
+			synced = current
+			return nil
+		}
+		var errPublish error
+		synced, errPublish = m.publishCodexSIWC(ctx, auth.ID, auth.RegistrationEpoch, disk, nil)
+		return errPublish
+	})
+	return synced, errSync
 }
 
 // readCodexCredential decodes a credential file with the types used by in-memory metadata.
@@ -588,6 +602,10 @@ func sameSIWCKeys(a, b map[string]any) bool {
 // disagrees with the runtime entry about the partition or the account.
 func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMode) error {
 	incoming.siwc = existing.siwc
+	if mode == updateModeRefresh && base != nil && codex.HasSIWC(base.Metadata) && codex.DifferentAccounts(base.Metadata, existing.Metadata) {
+		// The credential was replaced while the refresh ran: its tokens belong to the old account.
+		return fmt.Errorf("update auth %s: the credential now holds another account", incoming.ID)
+	}
 	if !strings.EqualFold(strings.TrimSpace(incoming.Provider), "codex") ||
 		(!codex.HasSIWC(existing.Metadata) && !codex.HasSIWC(incoming.Metadata)) {
 		return nil

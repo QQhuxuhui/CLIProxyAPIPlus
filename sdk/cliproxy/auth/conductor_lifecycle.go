@@ -293,8 +293,8 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	m.queueRefreshReschedule(snapshot.ID)
 	if !persisted {
 		persistCtx := ctx
-		if mode == updateModeRefresh && codex.DifferentAccounts(existing.Metadata, snapshot.Metadata) {
-			persistCtx = withAccountReplaceIntent(ctx)
+		if mode == updateModeRefresh && codex.HasSIWC(existing.Metadata) && codex.DifferentAccounts(existing.Metadata, snapshot.Metadata) {
+			persistCtx = withAccountReplaceIntent(ctx, codex.CredentialAccountID(existing.Metadata))
 		}
 		_ = m.persist(persistCtx, snapshot)
 	}
