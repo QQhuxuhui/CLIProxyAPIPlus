@@ -54,6 +54,10 @@ type codexSIWCMarkers struct {
 	backoffUntil    time.Time
 	// notBefore delays only the background loop, after a check that failed without a marker.
 	notBefore time.Time
+	// replacedAccount is the account the file still holds after an outer refresh returned another
+	// one, until that result is saved. Every later snapshot carries it, so whichever save comes
+	// first may replace the file.
+	replacedAccount string
 }
 
 // CodexSIWCRefresher is implemented by executors that can refresh the SIWC grant of a credential
@@ -277,16 +281,23 @@ func (m *Manager) CodexSIWCPath(auth *Auth) (string, error) {
 }
 
 // BindCodexSIWC stores a new SIWC grant in an existing credential and switches it on. The
-// credential must still be the registration and account the authorization was started for.
-func (m *Manager) BindCodexSIWC(ctx context.Context, id string, epoch uint64, accountID string, tokenData *codex.CodexSIWCTokenData) (*Auth, error) {
+// credential must still be the registration and account the authorization was started for. check, if
+// set, runs under the file lock right before the write and can refuse the binding.
+func (m *Manager) BindCodexSIWC(ctx context.Context, id string, epoch uint64, accountID string, tokenData *codex.CodexSIWCTokenData, check func() error) (*Auth, error) {
 	if tokenData == nil {
 		return nil, fmt.Errorf("bind SIWC: no token data")
 	}
 	enable := true
 	return m.commitCodexSIWC(ctx, id, epoch, codex.SIWCCommit{
 		AccountID: accountID,
-		Section:   func(map[string]any) map[string]any { return tokenData.ToMap() },
-		Enable:    &enable,
+		Check: func(map[string]any) error {
+			if check == nil {
+				return nil
+			}
+			return check()
+		},
+		Section: func(map[string]any) map[string]any { return tokenData.ToMap() },
+		Enable:  &enable,
 	}, func(*codexSIWCMarkers, map[string]any) codexSIWCMarkers { return codexSIWCMarkers{} })
 }
 
@@ -611,6 +622,9 @@ func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMod
 		// The credential was replaced while the refresh ran: its tokens belong to the old account.
 		return fmt.Errorf("update auth %s: the credential now holds another account", incoming.ID)
 	}
+	if mode == updateModeReplace && codex.CredentialAccountID(existing.Metadata) != codex.CredentialAccountID(incoming.Metadata) {
+		incoming.siwc = codexSIWCMarkers{}
+	}
 	if !strings.EqualFold(strings.TrimSpace(incoming.Provider), "codex") ||
 		(!codex.HasSIWC(existing.Metadata) && !codex.HasSIWC(incoming.Metadata)) {
 		return nil
@@ -632,7 +646,7 @@ func reconcileCodexSIWCUpdate(base, existing, incoming *Auth, mode updateAuthMod
 			log.Warnf("refresh of %s returned another account; its SIWC binding is dropped", incoming.ID)
 			delete(incoming.Metadata, codex.SIWCKey)
 			delete(incoming.Metadata, codex.UseSIWCKey)
-			incoming.siwc = codexSIWCMarkers{}
+			incoming.siwc = codexSIWCMarkers{replacedAccount: codex.CredentialAccountID(existing.Metadata)}
 		}
 		return nil
 	}

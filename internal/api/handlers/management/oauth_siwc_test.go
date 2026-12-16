@@ -273,6 +273,12 @@ func TestSIWCLateCallbackAfterReplacement(t *testing.T) {
 			}
 			api.upload("a.json", siwcOuter("acct-1"))
 		}},
+		{"same account uploaded with its own partition", func(api *siwcAPI) {
+			upload := siwcOuter("acct-1")
+			upload["use_siwc"] = false
+			upload["siwc"] = map[string]any{"refresh_token": "uploaded", "client_id": "c9"}
+			api.upload("a.json", upload)
+		}},
 		{"other account uploaded", func(api *siwcAPI) { api.upload("a.json", siwcOuter("acct-2")) }},
 	} {
 		api := newSIWCAPI(t)
@@ -285,8 +291,9 @@ func TestSIWCLateCallbackAfterReplacement(t *testing.T) {
 		if status, response := api.call(http.MethodPost, "/siwc/callback", siwcCallbackURL(state, "&code=c&client_id=oaiapp_1")); status != http.StatusConflict || response["code"] != "target_changed" {
 			t.Errorf("%s: %d %v", tc.name, status, response)
 		}
-		if codex.HasSIWC(api.file("a.json")) {
-			t.Errorf("%s: the late callback changed the new file", tc.name)
+		section, _ := api.file("a.json")["siwc"].(map[string]any)
+		if section["refresh_token"] == "secret-r" || api.file("a.json")["use_siwc"] == true {
+			t.Errorf("%s: the late callback changed the new file: %v", tc.name, api.file("a.json"))
 		}
 	}
 	// A waiting session ends with its file.

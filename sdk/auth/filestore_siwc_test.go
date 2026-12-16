@@ -211,3 +211,31 @@ func TestFileStoreSIWCAccountChangingRefreshChecksFile(t *testing.T) {
 		})
 	}
 }
+
+// Another save of the same credential may overtake the save of a refresh that changed the account.
+func TestFileStoreSIWCAccountChangingRefreshSurvivesOtherSaves(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	siwcStoreWrite(t, path, map[string]any{"type": "codex", "account_id": "acct-1", "access_token": "a", "refresh_token": "r", "use_siwc": true, "siwc": map[string]any{"refresh_token": "r1"}})
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	base, err := manager.Register(context.Background(), siwcStoreRecord(path, siwcStoreRead(t, path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed := base.Clone()
+	refreshed.Metadata["account_id"], refreshed.Metadata["access_token"] = "acct-2", "a2"
+	// The refresh is published, but its own save never happens.
+	if _, err = manager.UpdateRefreshedAuth(cliproxyauth.WithSkipPersist(context.Background()), base, refreshed); err != nil {
+		t.Fatal(err)
+	}
+	manager.SetStore(NewFileTokenStore())
+	for _, note := range []string{"first", "second"} {
+		current, _ := manager.GetByID(base.ID)
+		current.Metadata["note"] = note
+		if _, err = manager.Update(context.Background(), current); err != nil {
+			t.Fatal(err)
+		}
+		if got := siwcStoreRead(t, path); got["account_id"] != "acct-2" || got["access_token"] != "a2" || got["note"] != note || codexauth.HasSIWC(got) {
+			t.Errorf("%s: file = %v", note, got)
+		}
+	}
+}

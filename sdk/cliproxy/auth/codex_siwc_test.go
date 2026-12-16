@@ -145,7 +145,7 @@ func (f *siwcFixture) get(id string) *Auth {
 }
 
 func (f *siwcFixture) bind(auth *Auth, account string, tokens *codex.CodexSIWCTokenData) (*Auth, error) {
-	return f.manager.BindCodexSIWC(context.Background(), auth.ID, auth.RegistrationEpoch, account, tokens)
+	return f.manager.BindCodexSIWC(context.Background(), auth.ID, auth.RegistrationEpoch, account, tokens, nil)
 }
 
 func TestUseCodexSIWCForRequest(t *testing.T) {

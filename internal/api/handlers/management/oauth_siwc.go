@@ -42,12 +42,15 @@ type siwcSession struct {
 	epoch      uint64
 	accountID  string
 	path       string
+	source     string
 	deviceID   string
 	clientID   string
 	pkce       *codex.PKCECodes
 	service    siwcOAuthService
 	expiresAt  time.Time
 	exchanging bool
+	// replaced is set when the credential file was uploaded again or deleted during the exchange.
+	replaced bool
 }
 
 var (
@@ -128,16 +131,33 @@ func (s *siwcSessionStore) finish(session *siwcSession) {
 	}
 }
 
-// dropFile discards a waiting binding whose credential file is deleted or uploaded again.
+// dropFile ends the pending binding of a credential file that is about to be deleted or uploaded
+// again. One that is exchanging keeps its slot, but its result will be refused.
 func (s *siwcSessionStore) dropFile(path string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path = cleanAuthFilePath(path)
 	for state, session := range s.sessions {
-		if !session.exchanging && cleanAuthFilePath(session.path) == path {
-			delete(s.sessions, state)
+		if cleanAuthFilePath(session.path) != path && cleanAuthFilePath(session.source) != path {
+			continue
 		}
+		if session.exchanging {
+			session.replaced = true
+			continue
+		}
+		delete(s.sessions, state)
 	}
+}
+
+// checkCurrent refuses the result of a binding whose credential file was replaced meanwhile. It runs
+// under the file lock: an upload marks the session first and then waits for that lock.
+func (s *siwcSessionStore) checkCurrent(session *siwcSession) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if session.replaced {
+		return codex.ErrSIWCTarget
+	}
+	return nil
 }
 
 func siwcError(c *gin.Context, status int, code, message string) {
@@ -326,7 +346,7 @@ func (h *Handler) newSIWCSession(target *coreauth.Auth, path string) (*siwcSessi
 	}
 	return &siwcSession{
 		state: state, targetID: target.ID, name: siwcAuthName(target), epoch: target.RegistrationEpoch,
-		accountID: codex.CredentialAccountID(target.Metadata), path: path, deviceID: deviceID, clientID: clientID,
+		accountID: codex.CredentialAccountID(target.Metadata), path: path, source: authAttribute(target, coreauth.AttributePath), deviceID: deviceID, clientID: clientID,
 		pkce: pkce, service: service, expiresAt: time.Now().Add(siwcBindTTL),
 	}, authURL, nil
 }
@@ -436,7 +456,7 @@ func (h *Handler) PostSIWCCallback(c *gin.Context) {
 		siwcError(c, http.StatusConflict, "account_mismatch", "the browser was signed in to another ChatGPT account")
 		return
 	}
-	updated, errCommit := h.authManager.BindCodexSIWC(ctx, session.targetID, session.epoch, session.accountID, tokenData)
+	updated, errCommit := h.authManager.BindCodexSIWC(ctx, session.targetID, session.epoch, session.accountID, tokenData, func() error { return h.siwc.checkCurrent(session) })
 	if errCommit != nil {
 		log.Errorf("save SIWC binding of %s: %v", session.name, errCommit)
 		if errors.Is(errCommit, codex.ErrSIWCTarget) {

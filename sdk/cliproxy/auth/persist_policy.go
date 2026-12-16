@@ -66,8 +66,8 @@ func shouldDeferAPIKeyModelAliasRebuild(ctx context.Context) bool {
 
 type accountReplaceContextKey struct{}
 
-// withAccountReplaceIntent marks the save of a refresh that changed the account of a credential. The
-// file may be replaced only while it still holds from, the account the refresh started with.
+// withAccountReplaceIntent marks saves of a credential whose refresh changed the account. Such a save
+// may replace a file that still holds from, the account the refresh started with.
 func withAccountReplaceIntent(ctx context.Context, from string) context.Context {
 	return context.WithValue(nonNilContext(ctx), accountReplaceContextKey{}, from)
 }

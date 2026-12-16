@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 )
@@ -292,11 +291,7 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	}
 	m.queueRefreshReschedule(snapshot.ID)
 	if !persisted {
-		persistCtx := ctx
-		if mode == updateModeRefresh && codex.HasSIWC(existing.Metadata) && codex.DifferentAccounts(existing.Metadata, snapshot.Metadata) {
-			persistCtx = withAccountReplaceIntent(ctx, codex.CredentialAccountID(existing.Metadata))
-		}
-		_ = m.persist(persistCtx, snapshot)
+		_ = m.persist(ctx, snapshot)
 	}
 	if tx != nil {
 		tx.release()
@@ -651,6 +646,10 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 	// Skip persistence when metadata is absent (e.g., runtime-only auths).
 	if auth.Metadata == nil {
 		return nil
+	}
+
+	if auth.siwc.replacedAccount != "" {
+		ctx = withAccountReplaceIntent(ctx, auth.siwc.replacedAccount)
 	}
 
 	lockVal, _ := m.persistLocks.LoadOrStore(auth.ID, &authPersistLock{})

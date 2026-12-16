@@ -204,7 +204,9 @@ func saveCodexCredential(ctx context.Context, path string, auth *cliproxyauth.Au
 		}
 		replacedAccount, replaces := cliproxyauth.AccountReplaceIntent(ctx)
 		if replaces {
-			if current, errDecode := codexauth.DecodeCredentialMap(raw); errDecode != nil || codexauth.CredentialAccountID(current) != replacedAccount {
+			current, errDecode := codexauth.DecodeCredentialMap(raw)
+			account := codexauth.CredentialAccountID(current)
+			if errDecode != nil || (account != replacedAccount && account != codexauth.CredentialAccountID(auth.Metadata)) {
 				log.Debugf("auth filestore: dropped the refresh of a replaced account for %s", filepath.Base(path))
 				return nil
 			}
