@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -159,7 +160,8 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 					full = abs
 				}
 			}
-			if err = os.Remove(full); err == nil {
+			h.siwc.dropFile(full)
+			if err = codexauth.RemoveCredentialFile(full); err == nil {
 				if errDel := h.deleteTokenRecord(ctx, full); errDel != nil {
 					c.JSON(500, gin.H{"error": errDel.Error()})
 					return
@@ -279,8 +281,16 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	if err != nil {
 		return err
 	}
-	if errWrite := os.WriteFile(dst, data, 0o600); errWrite != nil {
+	h.siwc.dropFile(dst)
+	written, errWrite := codexauth.WriteUploadedCredential(dst, data)
+	if errWrite != nil {
 		return fmt.Errorf("failed to write file: %w", errWrite)
+	}
+	if !bytes.Equal(written, data) {
+		// The stored SIWC partition was kept; the runtime must match the file.
+		if auth, err = h.buildAuthFromFileData(dst, written); err != nil {
+			return err
+		}
 	}
 	if err := h.upsertAuthRecord(ctx, auth); err != nil {
 		return err
@@ -377,7 +387,8 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 			targetPath = abs
 		}
 	}
-	if errRemove := os.Remove(targetPath); errRemove != nil {
+	h.siwc.dropFile(targetPath)
+	if errRemove := codexauth.RemoveCredentialFile(targetPath); errRemove != nil {
 		if os.IsNotExist(errRemove) {
 			return filepath.Base(name), nil, http.StatusNotFound, errAuthFileNotFound
 		}

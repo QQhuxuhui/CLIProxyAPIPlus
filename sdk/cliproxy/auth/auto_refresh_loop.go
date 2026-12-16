@@ -28,6 +28,47 @@ type authAutoRefreshLoop struct {
 
 	wakeCh chan struct{}
 	jobs   chan string
+
+	// nextCheck and refresh select what the loop maintains. pending is set only for the SIWC
+	// loop; the outer loop marks pending refreshes on the credential itself.
+	nextCheck func(now time.Time, auth *Auth) (time.Time, bool)
+	refresh   func(ctx context.Context, authID string)
+	pending   map[string]struct{}
+}
+
+// newCodexSIWCRefreshLoop returns the loop that renews SIWC grants. It shares no state with the
+// outer loop, so neither partition can delay the other.
+func newCodexSIWCRefreshLoop(manager *Manager, interval time.Duration) *authAutoRefreshLoop {
+	loop := newAuthAutoRefreshLoop(manager, interval, siwcRefreshConcurrency)
+	loop.nextCheck = nextCodexSIWCCheckAt
+	loop.refresh = manager.refreshScheduledSIWC
+	loop.pending = make(map[string]struct{})
+	return loop
+}
+
+// handleDueSIWC queues a due SIWC refresh unless one is already queued or running. The worker
+// reschedules the credential when it is done.
+func (l *authAutoRefreshLoop) handleDueSIWC(ctx context.Context, now time.Time, authID string) {
+	auth, _ := l.manager.GetByID(authID)
+	next, ok := l.nextCheck(now, auth)
+	if !ok {
+		return
+	}
+	if next.After(now) {
+		l.upsert(authID, next)
+		return
+	}
+	l.mu.Lock()
+	_, running := l.pending[authID]
+	l.pending[authID] = struct{}{}
+	l.mu.Unlock()
+	if running {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case l.jobs <- authID:
+	}
 }
 
 func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrency int) *authAutoRefreshLoop {
@@ -42,6 +83,10 @@ func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrenc
 		jobBuffer = 64
 	}
 	return &authAutoRefreshLoop{
+		nextCheck: func(now time.Time, auth *Auth) (time.Time, bool) {
+			return nextRefreshCheckAt(now, auth, interval)
+		},
+		refresh:     manager.refreshAuth,
 		manager:     manager,
 		interval:    interval,
 		concurrency: concurrency,
@@ -90,7 +135,12 @@ func (l *authAutoRefreshLoop) worker(ctx context.Context) {
 			if authID == "" {
 				continue
 			}
-			l.manager.refreshAuth(ctx, authID)
+			l.refresh(ctx, authID)
+			if l.pending != nil {
+				l.mu.Lock()
+				delete(l.pending, authID)
+				l.mu.Unlock()
+			}
 			l.queueReschedule(authID)
 		}
 	}
@@ -106,7 +156,7 @@ func (l *authAutoRefreshLoop) rebuild(now time.Time) {
 
 	for _, auth := range l.manager.snapshotAuths() {
 		id := auth.ID
-		next, ok := nextRefreshCheckAt(now, auth, l.interval)
+		next, ok := l.nextCheck(now, auth)
 		if !ok {
 			continue
 		}
@@ -239,6 +289,10 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 	if authID == "" {
 		return
 	}
+	if l.pending != nil {
+		l.handleDueSIWC(ctx, now, authID)
+		return
+	}
 
 	manager := l.manager
 
@@ -291,7 +345,7 @@ func (l *authAutoRefreshLoop) applyDirty(now time.Time) {
 
 	for _, authID := range dirty {
 		auth, _ := l.manager.GetByID(authID)
-		next, ok := nextRefreshCheckAt(now, auth, l.interval)
+		next, ok := l.nextCheck(now, auth)
 
 		if !ok {
 			l.remove(authID)

@@ -77,6 +77,10 @@ type Handler struct {
 	// webTextMessagesPerHour mirrors web-text.messages-per-hour for the
 	// request path, which must not wait for h.mu.
 	webTextMessagesPerHour atomic.Int64
+	// siwc holds pending Sign in with ChatGPT bindings.
+	siwc siwcSessionStore
+	// siwcOAuthFactory replaces the SIWC OAuth client in tests.
+	siwcOAuthFactory func(proxyURL string) siwcOAuthService
 }
 
 type configReloadSnapshot struct {

@@ -34,6 +34,8 @@ const (
 // exchanging authorization codes for tokens, and refreshing access tokens.
 type CodexAuth struct {
 	httpClient *http.Client
+	// siwcAgentNameHint is the agent name shown on the SIWC consent page.
+	siwcAgentNameHint string
 }
 
 var codexRefreshGroup singleflight.Group
@@ -56,8 +58,13 @@ func NewCodexAuthWithProxyURL(cfg *config.Config, proxyURL string) *CodexAuth {
 		}
 	}
 	sdkCfg.ProxyURL = effectiveProxyURL
+	agentName := config.DefaultSignInWithChatGPTIdentifier
+	if cfg != nil {
+		agentName = cfg.Codex.EffectiveSignInWithChatGPTIdentifier()
+	}
 	return &CodexAuth{
-		httpClient: util.SetProxy(&sdkCfg, &http.Client{}),
+		httpClient:        util.SetProxy(&sdkCfg, &http.Client{}),
+		siwcAgentNameHint: agentName,
 	}
 }
 

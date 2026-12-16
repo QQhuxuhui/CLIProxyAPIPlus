@@ -128,6 +128,14 @@ func (e *CodexAutoExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.
 }
 
 func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	resp, err := e.execute(ctx, auth, req, opts)
+	if err != nil && codexUsesSIWC(ctx, auth, req, opts) {
+		err = codexSIWCError(err)
+	}
+	return resp, err
+}
+
+func (e *CodexAutoExecutor) execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	if isCodexWebImageRequest(opts) {
 		return e.executeWebImage(ctx, auth, req, opts)
 	}
@@ -150,6 +158,14 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 }
 
 func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
+	result, err := e.executeStream(ctx, auth, req, opts)
+	if codexUsesSIWC(ctx, auth, req, opts) {
+		return codexSIWCStream(ctx, result), codexSIWCError(err)
+	}
+	return result, err
+}
+
+func (e *CodexAutoExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 	if isCodexWebImageRequest(opts) {
 		return nil, badRequestErr(fmt.Errorf("web image streaming is not supported"))
 	}
@@ -168,7 +184,7 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
-	if shouldBridgeCodexStreamToWebsocket(ctx, e.httpExec.cfg, auth, opts) {
+	if !codexUsesSIWC(ctx, auth, req, opts) && shouldBridgeCodexStreamToWebsocket(ctx, e.httpExec.cfg, auth, opts) {
 		return e.wsExec.ExecuteStream(withCodexWebsocketBridge(ctx), auth, req, opts)
 	}
 	return e.httpExec.ExecuteStream(ctx, auth, req, opts)

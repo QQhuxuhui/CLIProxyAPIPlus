@@ -330,6 +330,9 @@ func (m *Manager) prepareAuthUpdateLocked(ctx context.Context, base, auth *Auth,
 			NormalizeCredentialMetadata(auth.Metadata)
 		}
 	}
+	if errSIWC := reconcileCodexSIWCUpdate(base, existing, auth, mode); errSIWC != nil {
+		return nil, false, false, errSIWC
+	}
 	if auth.RegistrationEpoch != 0 && auth.RegistrationEpoch < guard.epochs[auth.ID] {
 		return nil, false, false, fmt.Errorf("update auth %s: stale registration epoch %d < %d", auth.ID, auth.RegistrationEpoch, guard.epochs[auth.ID])
 	}
@@ -614,6 +617,8 @@ type authPersistLock struct {
 	mu             sync.Mutex
 	lastEpoch      uint64
 	lastGeneration uint64
+	// savedReplace is the latest account-changing refresh whose save went through.
+	savedReplace uint64
 }
 
 func (m *Manager) persist(ctx context.Context, auth *Auth) error {
@@ -658,7 +663,15 @@ func (m *Manager) persist(ctx context.Context, auth *Auth) error {
 		if shouldSkipPersist(ctx) {
 			return nil
 		}
-		_, err := store.Save(ctx, auth)
+		if auth.siwc.replaceSeq <= pLock.savedReplace {
+			_, err := store.Save(ctx, auth)
+			return err
+		}
+		_, err := store.Save(withAccountReplaceIntent(ctx, auth.siwc.replacedAccount), auth)
+		if err == nil {
+			// Saved, or dropped because the file was replaced. Either way the permission is used up.
+			pLock.savedReplace = auth.siwc.replaceSeq
+		}
 		return err
 	}
 

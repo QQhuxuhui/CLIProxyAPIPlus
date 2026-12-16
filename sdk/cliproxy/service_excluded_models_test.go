@@ -267,6 +267,7 @@ func TestRegisterModelsForAuth_OpenAICompatibilityInputModalities(t *testing.T) 
 }
 
 func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.T) {
+	clearAntigravityProbeResults()
 	var sawFetch bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != antigravityModelsPath {

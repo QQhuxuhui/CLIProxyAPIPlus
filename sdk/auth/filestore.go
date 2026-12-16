@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,8 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	log "github.com/sirupsen/logrus"
 )
 
 // PluginAuthParser parses auth JSON owned by plugin providers.
@@ -105,53 +108,14 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 		return "", fmt.Errorf("auth filestore: create dir failed: %w", err)
 	}
 
-	// metadataSetter is a private interface for TokenStorage implementations that support metadata injection.
-	type metadataSetter interface {
-		SetMetadata(map[string]any)
+	stored := true
+	if isCodexRecord(auth) {
+		stored, err = saveCodexCredential(ctx, path, auth)
+	} else {
+		err = writeAuthRecord(path, auth)
 	}
-
-	switch {
-	case auth.Storage != nil:
-		if auth.Metadata == nil {
-			auth.Metadata = make(map[string]any)
-		}
-		auth.Metadata["disabled"] = auth.Disabled
-		if setter, ok := auth.Storage.(metadataSetter); ok {
-			setter.SetMetadata(auth.Metadata)
-		}
-		if err = auth.Storage.SaveTokenToFile(path); err != nil {
-			return "", err
-		}
-	case auth.Metadata != nil:
-		auth.Metadata["disabled"] = auth.Disabled
-		raw, errMarshal := json.Marshal(auth.Metadata)
-		if errMarshal != nil {
-			return "", fmt.Errorf("auth filestore: marshal metadata failed: %w", errMarshal)
-		}
-		if existing, errRead := os.ReadFile(path); errRead == nil {
-			if jsonEqual(existing, raw) {
-				break
-			}
-			file, errOpen := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
-			if errOpen != nil {
-				return "", fmt.Errorf("auth filestore: open existing failed: %w", errOpen)
-			}
-			if _, errWrite := file.Write(raw); errWrite != nil {
-				_ = file.Close()
-				return "", fmt.Errorf("auth filestore: write existing failed: %w", errWrite)
-			}
-			if errClose := file.Close(); errClose != nil {
-				return "", fmt.Errorf("auth filestore: close existing failed: %w", errClose)
-			}
-			break
-		} else if !os.IsNotExist(errRead) {
-			return "", fmt.Errorf("auth filestore: read existing failed: %w", errRead)
-		}
-		if errWrite := os.WriteFile(path, raw, 0o600); errWrite != nil {
-			return "", fmt.Errorf("auth filestore: write file failed: %w", errWrite)
-		}
-	default:
-		return "", fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
+	if err != nil || !stored {
+		return "", err
 	}
 
 	if auth.Attributes == nil {
@@ -166,6 +130,141 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	}
 
 	return path, nil
+}
+
+// writeAuthRecord writes an auth record to path in place.
+func writeAuthRecord(path string, auth *cliproxyauth.Auth) error {
+	// metadataSetter is a private interface for TokenStorage implementations that support metadata injection.
+	type metadataSetter interface {
+		SetMetadata(map[string]any)
+	}
+
+	switch {
+	case auth.Storage != nil:
+		if auth.Metadata == nil {
+			auth.Metadata = make(map[string]any)
+		}
+		auth.Metadata["disabled"] = auth.Disabled
+		if setter, ok := auth.Storage.(metadataSetter); ok {
+			setter.SetMetadata(auth.Metadata)
+		}
+		if err := auth.Storage.SaveTokenToFile(path); err != nil {
+			return err
+		}
+	case auth.Metadata != nil:
+		auth.Metadata["disabled"] = auth.Disabled
+		raw, errMarshal := json.Marshal(auth.Metadata)
+		if errMarshal != nil {
+			return fmt.Errorf("auth filestore: marshal metadata failed: %w", errMarshal)
+		}
+		if existing, errRead := os.ReadFile(path); errRead == nil {
+			if jsonEqual(existing, raw) {
+				break
+			}
+			file, errOpen := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
+			if errOpen != nil {
+				return fmt.Errorf("auth filestore: open existing failed: %w", errOpen)
+			}
+			if _, errWrite := file.Write(raw); errWrite != nil {
+				_ = file.Close()
+				return fmt.Errorf("auth filestore: write existing failed: %w", errWrite)
+			}
+			if errClose := file.Close(); errClose != nil {
+				return fmt.Errorf("auth filestore: close existing failed: %w", errClose)
+			}
+			break
+		} else if !os.IsNotExist(errRead) {
+			return fmt.Errorf("auth filestore: read existing failed: %w", errRead)
+		}
+		if errWrite := os.WriteFile(path, raw, 0o600); errWrite != nil {
+			return fmt.Errorf("auth filestore: write file failed: %w", errWrite)
+		}
+	default:
+		return fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
+	}
+	return nil
+}
+
+func isCodexRecord(auth *cliproxyauth.Auth) bool {
+	if _, ok := auth.Storage.(*codexauth.CodexTokenStorage); ok || strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
+		return true
+	}
+	kind, _ := auth.Metadata["type"].(string)
+	return strings.EqualFold(strings.TrimSpace(kind), "codex")
+}
+
+// saveCodexCredential saves a Codex credential without disturbing its SIWC partition, which only
+// the dedicated SIWC operations may change. Credentials without SIWC are written as before. It
+// returns false when a stale runtime snapshot was dropped.
+func saveCodexCredential(ctx context.Context, path string, auth *cliproxyauth.Auth) (stored bool, err error) {
+	err = codexauth.WithAuthDirLock(filepath.Dir(path), func(locked bool) error {
+		raw, errRead := os.ReadFile(path)
+		if errRead != nil && !os.IsNotExist(errRead) {
+			return fmt.Errorf("auth filestore: read existing failed: %w", errRead)
+		}
+		replacedAccount, replaces := cliproxyauth.AccountReplaceIntent(ctx)
+		if replaces {
+			current, errDecode := codexauth.DecodeCredentialMap(raw)
+			account := codexauth.CredentialAccountID(current)
+			if errDecode != nil || (account != replacedAccount && account != codexauth.CredentialAccountID(auth.Metadata)) {
+				log.Debugf("auth filestore: dropped the refresh of a replaced account for %s", filepath.Base(path))
+				return nil
+			}
+		}
+		if !bytes.Contains(raw, []byte(`siwc"`)) && !codexauth.HasSIWC(auth.Metadata) {
+			stored = true
+			return writeAuthRecord(path, auth)
+		}
+		if !locked {
+			return fmt.Errorf("auth filestore: cannot lock the credential directory")
+		}
+		data, errData := codexCredentialData(auth)
+		if errData != nil {
+			return errData
+		}
+		var disk map[string]any
+		if errRead == nil {
+			disk, errRead = codexauth.DecodeCredentialMap(raw)
+		}
+		intentional := cliproxyauth.HasAuthCreationIntent(ctx) || replaces
+		if !intentional {
+			if os.IsNotExist(errRead) || (errRead == nil && codexauth.CredentialReplaced(disk, data)) {
+				log.Debugf("auth filestore: dropped a stale save of %s", filepath.Base(path))
+				return nil
+			}
+			if errRead != nil {
+				return fmt.Errorf("auth filestore: read existing failed: %w", errRead)
+			}
+		}
+		codexauth.PreserveSIWC(disk, data)
+		encoded, errEncode := json.Marshal(data)
+		if errEncode != nil {
+			return fmt.Errorf("auth filestore: marshal metadata failed: %w", errEncode)
+		}
+		stored = true
+		if jsonEqual(raw, encoded) {
+			return nil
+		}
+		return codexauth.WriteFileAtomic(path, encoded)
+	})
+	return stored, err
+}
+
+// codexCredentialData returns the complete file content for a Codex record.
+func codexCredentialData(auth *cliproxyauth.Auth) (map[string]any, error) {
+	if auth.Metadata == nil {
+		auth.Metadata = make(map[string]any)
+	}
+	auth.Metadata["disabled"] = auth.Disabled
+	if storage, ok := auth.Storage.(*codexauth.CodexTokenStorage); ok && storage != nil {
+		storage.SetMetadata(auth.Metadata)
+		return storage.MergedData()
+	}
+	data := make(map[string]any, len(auth.Metadata))
+	for key, value := range auth.Metadata {
+		data[key] = value
+	}
+	return data, nil
 }
 
 // List enumerates all auth JSON files under the configured directory.
@@ -215,7 +314,7 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err = codexauth.RemoveCredentialFile(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("auth filestore: delete failed: %w", err)
 	}
 	return nil

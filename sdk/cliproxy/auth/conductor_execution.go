@@ -663,6 +663,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		attempted[auth.ID] = struct{}{}
 		var errPrepare error
 		auth, errPrepare = m.prepareRequestAuth(execCtx, executor, auth)
+		if errPrepare == nil && !homeMode {
+			auth, errPrepare = m.prepareCodexSIWC(execCtx, auth, opts, models)
+		}
 		if errPrepare != nil {
 			if errCancel := claudeOAuthRequestCancellation(execCtx, auth, errPrepare); errCancel != nil {
 				return cliproxyexecutor.Response{}, errCancel
@@ -1339,6 +1342,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			auth, errPrepare = m.prepareHomeRequestAuth(execCtx, executor, selection)
 		} else {
 			auth, errPrepare = m.prepareRequestAuth(execCtx, executor, auth)
+			if errPrepare == nil {
+				auth, errPrepare = m.prepareCodexSIWC(execCtx, auth, opts, models)
+			}
 		}
 		if errPrepare != nil {
 			if selection != nil {

@@ -114,6 +114,8 @@ type Auth struct {
 	// lastFailureAt is when a failed result was last applied. A batched success that completed
 	// earlier must not clear the newer failure state.
 	lastFailureAt time.Time
+	// siwc holds the failure markers of the SIWC partition.
+	siwc codexSIWCMarkers
 	// codexProbeAttempt belongs only to the clone reserved for a background probe.
 	codexProbeAttempt *rateAttemptRef
 	// codexProbeLease is the concurrency slot held by that background probe.

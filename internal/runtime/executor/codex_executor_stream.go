@@ -31,9 +31,9 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
-	apiKey, baseURL := codexCreds(auth)
-	if baseURL == "" {
-		baseURL = "https://chatgpt.com/backend-api/codex"
+	apiKey, baseURL, useSIWC, err := codexCredsForRequest(ctx, auth, req, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
@@ -51,6 +51,10 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	originalPayload := originalPayloadSource
 	originalTranslated, body := translateCodexRequestPair(from, to, baseModel, originalPayload, req.Payload, true, helps.APIKeyModelIsCompat(req))
 	originalTranslated, body = restoreCodexMaxOutputTokens(originalTranslated, body, from, originalPayload)
+	if useSIWC && !helps.IsChatGPTCodexBackendBaseURL(baseURL) {
+		originalTranslated = helps.RestoreCodexOfficialIncludes(originalTranslated, originalPayload, from)
+		body = helps.RestoreCodexOfficialIncludes(body, originalPayload, from)
+	}
 
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
@@ -60,7 +64,9 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	requestPath := helps.PayloadRequestPath(opts)
 	body = helps.ApplyPayloadConfigWithRequest(e.cfg, baseModel, to.String(), from.String(), "", body, originalTranslated, requestedModel, requestPath, opts.Headers)
-	body = applyCodexAuthServiceTier(body, auth)
+	if !useSIWC {
+		body = applyCodexAuthServiceTier(body, auth)
+	}
 	body, _ = sjson.DeleteBytes(body, "previous_response_id")
 	body, _ = sjson.DeleteBytes(body, "generate")
 	body, _ = sjson.DeleteBytes(body, "prompt_cache_retention")
@@ -71,9 +77,13 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 		body, _ = sjson.SetBytes(body, "stream_options.reasoning_summary_delivery", reasoningSummaryDelivery.Value())
 	}
 	body = helps.SetStringIfDifferent(body, "model", baseModel)
-	body = normalizeCodexInstructions(body, preserveNativeOutput)
-	if e.cfg == nil || e.cfg.DisableImageGeneration == config.DisableImageGenerationOff {
-		body = ensureImageGenerationTool(body, baseModel, auth, opts.Headers)
+	if useSIWC {
+		body = applyCodexSIWCBody(body, codexSIWCHTTP, req)
+	} else {
+		body = normalizeCodexInstructions(body, preserveNativeOutput)
+		if e.cfg == nil || e.cfg.DisableImageGeneration == config.DisableImageGenerationOff {
+			body = ensureImageGenerationTool(body, baseModel, auth, opts.Headers)
+		}
 	}
 	body = sanitizeOpenAIResponsesReasoningEncryptedContent(ctx, "codex executor", body)
 	body = helps.NormalizeCodexParallelToolCalls(body, opts.Headers, codexAuthUsesAPIKey(auth))
@@ -88,14 +98,19 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	var identityState codexIdentityConfuseState
-	httpReq, upstreamBody, identityState, err := e.cacheHelper(ctx, from, url, auth, req, originalPayloadSource, body, opts.Headers)
+	httpReq, upstreamBody, identityState, err := e.cacheHelper(withCodexSIWCRequest(ctx, useSIWC), from, url, auth, req, originalPayloadSource, body, opts.Headers)
 	if err != nil {
 		return nil, err
 	}
-	applyCodexHeaders(httpReq, auth, apiKey, true, e.cfg, opts.Headers)
-	applyModelHeaderOverridesForAuth(httpReq.Header, baseModel, e.cfg, auth, upstreamBody)
-	applyCodexIdentityConfuseHeaders(httpReq.Header, &identityState)
-	fastSessionState := applyCodexFastSessionHeader(e.cfg, httpReq.Header, reporter, identityState)
+	var fastSessionState codexFastSessionState
+	if useSIWC {
+		applyCodexSIWCHeaders(httpReq, auth, apiKey, true, e.cfg, opts)
+	} else {
+		applyCodexHeaders(httpReq, auth, apiKey, true, e.cfg, opts.Headers)
+		applyModelHeaderOverridesForAuth(httpReq.Header, baseModel, e.cfg, auth, upstreamBody)
+		applyCodexIdentityConfuseHeaders(httpReq.Header, &identityState)
+		fastSessionState = applyCodexFastSessionHeader(e.cfg, httpReq.Header, reporter, identityState)
+	}
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
@@ -114,7 +129,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 		AuthValue: authValue,
 	})
 
-	httpClient := helps.NewCodexEgressHTTPClient(ctx, e.cfg, auth, reporter)
+	httpClient := newCodexRequestClient(ctx, e.cfg, auth, reporter, useSIWC)
 	httpClient = reporter.TrackHTTPClientRoundTripOnly(httpClient)
 	cliproxyexecutor.ObserveCodexGeneration(ctx)
 	httpResp, err := httpClient.Do(httpReq)

@@ -14,11 +14,17 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-func resetAntigravityCapabilityCache() {
+// clearAntigravityProbeResults forgets earlier probe results. They are keyed by server address, and
+// a new test server can get the port of an earlier one, which would answer its probe from the cache.
+func clearAntigravityProbeResults() {
 	antigravityCapabilityMu.Lock()
 	antigravityCapabilityCache = make(map[string]antigravityCapabilityCacheEntry)
 	antigravityAuthFailureCache = make(map[string]time.Time)
 	antigravityCapabilityMu.Unlock()
+}
+
+func resetAntigravityCapabilityCache() {
+	clearAntigravityProbeResults()
 	antigravityCapabilityGroup = singleflight.Group{}
 }
 
