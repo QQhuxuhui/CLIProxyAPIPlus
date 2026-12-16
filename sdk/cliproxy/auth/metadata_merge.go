@@ -50,7 +50,9 @@ func MergeExistingAuthMetadata(target *Auth, existingMap map[string]any) {
 		if IsAuthTokenPayloadKey(k) {
 			continue
 		}
-		if (k == codex.SIWCKey || k == codex.UseSIWCKey) && !inheritSIWC {
+		// Without its own account_id the new login is of unknown identity. Taking the old one would
+		// make it look like the account the SIWC partition belongs to.
+		if !inheritSIWC && (k == codex.SIWCKey || k == codex.UseSIWCKey || (k == "account_id" && codex.HasSIWC(existingMap))) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(target.Provider), "meta") {

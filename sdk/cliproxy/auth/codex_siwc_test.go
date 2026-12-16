@@ -81,6 +81,11 @@ func newSIWCFixture(t *testing.T, pools ...bool) *siwcFixture {
 	return f
 }
 
+// siwcTestOldRefresh dates the last refresh back, so the minimum refresh interval has passed.
+func siwcTestOldRefresh(metadata map[string]any) {
+	metadata["siwc"].(map[string]any)["last_refresh"] = time.Now().Add(-time.Hour).Format(time.RFC3339)
+}
+
 // forEachSIWCStorage runs a test with and without codex account pools, which store credentials apart
 // from the manager.
 func forEachSIWCStorage(t *testing.T, run func(t *testing.T, f *siwcFixture)) {
@@ -336,8 +341,18 @@ func testRefreshCodexSIWC(t *testing.T, f *siwcFixture) {
 }
 
 func TestRefreshCodexSIWCTwoManagersShareOneFile(t *testing.T) {
+	for name, trigger := range map[string]siwcRefreshTrigger{"needed": siwcRefreshNeeded, "scheduled": siwcRefreshScheduled} {
+		t.Run(name, func(t *testing.T) { testTwoManagersRefreshOnce(t, trigger) })
+	}
+}
+
+func testTwoManagersRefreshOnce(t *testing.T, trigger siwcRefreshTrigger) {
 	f := newSIWCFixture(t)
-	f.add("a.json", "acct-1", -time.Minute, nil)
+	f.add("a.json", "acct-1", -time.Minute, siwcTestOldRefresh)
+	// The new token is inside the early refresh window from the start.
+	f.executor.refresh = func(string) (*codex.CodexSIWCTokenData, error) {
+		return siwcTestTokens("siwc-a2", "siwc-r2", 2*time.Minute), nil
+	}
 	second := NewManager(nil, nil, nil)
 	second.SetConfig(&internalconfig.Config{AuthDir: f.dir})
 	second.RegisterExecutor(f.executor)
@@ -349,8 +364,10 @@ func TestRefreshCodexSIWCTwoManagersShareOneFile(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if refreshed, err := manager.refreshCodexSIWC(context.Background(), "a.json", siwcRefreshNeeded); err != nil || CodexSIWCToken(refreshed) != "siwc-a2" {
+			if refreshed, err := manager.refreshCodexSIWC(context.Background(), "a.json", trigger); err != nil || CodexSIWCToken(refreshed) != "siwc-a2" {
 				t.Errorf("token = %q, err = %v", CodexSIWCToken(refreshed), err)
+			} else if next, ok := nextCodexSIWCCheckAt(time.Now(), refreshed); !ok || next.Before(time.Now().Add(siwcMinRefreshInterval/2)) {
+				t.Errorf("next check = %v, %v", next, ok)
 			}
 		}()
 	}
@@ -571,7 +588,7 @@ func testExecuteRefreshesExpiredSIWCBeforeSending(t *testing.T, f *siwcFixture) 
 func TestSIWCRefreshLoop(t *testing.T) { forEachSIWCStorage(t, testSIWCRefreshLoop) }
 
 func testSIWCRefreshLoop(t *testing.T, f *siwcFixture) {
-	f.add("due.json", "acct-1", time.Minute, nil)
+	f.add("due.json", "acct-1", time.Minute, siwcTestOldRefresh)
 	f.add("later.json", "acct-2", time.Hour, nil)
 	f.add("plain.json", "acct-3", 0, nil)
 	// The outer partition is in backoff; that must not delay SIWC.

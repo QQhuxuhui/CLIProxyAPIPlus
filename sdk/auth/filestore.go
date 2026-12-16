@@ -199,6 +199,9 @@ func isCodexRecord(auth *cliproxyauth.Auth) bool {
 func saveCodexCredential(ctx context.Context, path string, auth *cliproxyauth.Auth) (stored bool, err error) {
 	err = codexauth.WithAuthDirLock(filepath.Dir(path), func(locked bool) error {
 		raw, errRead := os.ReadFile(path)
+		if errRead != nil && !os.IsNotExist(errRead) {
+			return fmt.Errorf("auth filestore: read existing failed: %w", errRead)
+		}
 		if !bytes.Contains(raw, []byte(`siwc"`)) && !codexauth.HasSIWC(auth.Metadata) {
 			stored = true
 			return writeAuthRecord(path, auth)

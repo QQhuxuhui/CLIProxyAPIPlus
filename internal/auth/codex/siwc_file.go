@@ -212,9 +212,12 @@ func DecodeCredentialMap(raw []byte) (map[string]any, error) {
 func WriteUploadedCredential(path string, data []byte) ([]byte, error) {
 	final := data
 	errWrite := WithAuthDirLock(filepath.Dir(path), func(locked bool) error {
-		disk, errDisk := ReadCredentialMap(path)
-		if errDisk != nil {
-			disk = nil
+		var disk map[string]any
+		if current, errRead := os.ReadFile(path); errRead == nil {
+			// A damaged file has no partition to keep; uploading is how it gets repaired.
+			disk, _ = DecodeCredentialMap(current)
+		} else if !os.IsNotExist(errRead) {
+			return fmt.Errorf("read existing credential file: %w", errRead)
 		}
 		incoming, errIncoming := DecodeCredentialMap(data)
 		if errIncoming != nil || (!HasSIWC(disk) && !HasSIWC(incoming)) {

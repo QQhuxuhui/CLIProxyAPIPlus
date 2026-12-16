@@ -51,7 +51,7 @@ type codexSIWCMarkers struct {
 	rejectedRefresh string
 	backoffToken    string
 	backoffUntil    time.Time
-	// notBefore delays only the background loop.
+	// notBefore delays only the background loop, after a check that failed without a marker.
 	notBefore time.Time
 }
 
@@ -430,8 +430,19 @@ func siwcRefreshDue(auth *Auth, trigger siwcRefreshTrigger, now time.Time) bool 
 	if trigger == siwcRefreshNeeded {
 		return false
 	}
+	return !siwcEarlyRefreshAt(auth).After(now)
+}
+
+// siwcEarlyRefreshAt returns when a token that still works is renewed ahead of its expiry. The
+// last refresh sets a lower bound, so a short lifetime cannot cause continuous refreshes. It is
+// stored with the grant and therefore also holds for a token renewed by another process.
+func siwcEarlyRefreshAt(auth *Auth) time.Time {
 	expiry, _ := CodexSIWCExpiry(auth)
-	return !expiry.Add(-siwcRefreshLead).After(now) && !auth.siwc.notBefore.After(now)
+	early := expiry.Add(-siwcRefreshLead)
+	if last, ok := lookupMetadataTime(codexSIWCSection(auth), "last_refresh"); ok && last.Add(siwcMinRefreshInterval).After(early) {
+		early = last.Add(siwcMinRefreshInterval)
+	}
+	return early
 }
 
 // refreshCodexSIWC refreshes the SIWC grant of one credential and returns the current entry. It
@@ -502,9 +513,7 @@ func (m *Manager) refreshCodexSIWC(ctx context.Context, id string, trigger siwcR
 			return nil
 		},
 		Section: func(current map[string]any) map[string]any { return codex.MergeSIWCRefresh(current, refreshed) },
-	}, func(*codexSIWCMarkers, map[string]any) codexSIWCMarkers {
-		return codexSIWCMarkers{notBefore: time.Now().Add(siwcMinRefreshInterval)}
-	})
+	}, func(*codexSIWCMarkers, map[string]any) codexSIWCMarkers { return codexSIWCMarkers{} })
 	if errCommit != nil {
 		log.Errorf("SIWC refresh of %s succeeded but could not be saved; a new binding may be needed: %v", id, errCommit)
 		m.markSIWCRefreshFailure(ctx, auth, refreshToken, errCommit)
@@ -660,8 +669,7 @@ func nextCodexSIWCCheckAt(now time.Time, auth *Auth) (time.Time, bool) {
 	}
 	next := now
 	if CodexSIWCUsable(auth, now) {
-		expiry, _ := CodexSIWCExpiry(auth)
-		next = expiry.Add(-siwcRefreshLead)
+		next = siwcEarlyRefreshAt(auth)
 	}
 	if allowed := siwcRefreshAllowedAt(auth); allowed.After(next) {
 		next = allowed

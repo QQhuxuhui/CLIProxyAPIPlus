@@ -78,7 +78,7 @@ func TestFileStoreSIWCLoginSavesStorage(t *testing.T) {
 	for _, tc := range []struct {
 		account string
 		keeps   bool
-	}{{"acct-1", true}, {"acct-2", false}} {
+	}{{"acct-1", true}, {"acct-2", false}, {"", false}} {
 		path := filepath.Join(t.TempDir(), "a.json")
 		siwcStoreWrite(t, path, map[string]any{"type": "codex", "account_id": "acct-1", "access_token": "old", "use_siwc": true, "siwc": map[string]any{"refresh_token": "r"}})
 		record := siwcStoreRecord(path, map[string]any{"email": "e"})
@@ -116,5 +116,33 @@ func TestFileStoreSIWCLeavesOtherCredentialsAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestFileStoreSIWCUnreadableFileIsNotReplaced(t *testing.T) {
+	// A directory in place of the file fails to read for every user, root included.
+	path := filepath.Join(t.TempDir(), "a.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := siwcStoreRecord(path, map[string]any{"type": "codex", "account_id": "acct-1"})
+	if _, err := NewFileTokenStore().Save(cliproxyauth.WithAuthCreationIntent(context.Background()), record); err == nil {
+		t.Error("the save ignored a read error")
+	}
+	if _, err := codexauth.WriteUploadedCredential(path, []byte(`{"type":"codex"}`)); err == nil {
+		t.Error("the upload ignored a read error")
+	}
+}
+
+func TestUploadSIWCRepairsDamagedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	if err := os.WriteFile(path, []byte(`{"siwc":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexauth.WriteUploadedCredential(path, []byte(`{"type":"codex","account_id":"acct-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := siwcStoreRead(t, path); got["account_id"] != "acct-1" {
+		t.Errorf("file = %v", got)
 	}
 }
