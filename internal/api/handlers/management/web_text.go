@@ -91,6 +91,9 @@ type webTextModelRequest struct {
 	// hasCodexShape: the entry carried codex-shape (an older client omits
 	// it, and the alias then keeps the block on disk).
 	hasCodexShape bool
+	// hasParallelToolCalls: the entry carried parallel-tool-calls (an older
+	// client omits it, and the alias then keeps the value on disk).
+	hasParallelToolCalls bool
 }
 
 func (m *webTextModelRequest) UnmarshalJSON(data []byte) error {
@@ -107,6 +110,7 @@ func (m *webTextModelRequest) UnmarshalJSON(data []byte) error {
 	m.WebTextModel = model
 	m.hasToolProtocol = false
 	m.hasCodexShape = false
+	m.hasParallelToolCalls = false
 	for key := range fields {
 		// encoding/json matches field names case-insensitively.
 		if strings.EqualFold(key, "tool-protocol") {
@@ -114,6 +118,9 @@ func (m *webTextModelRequest) UnmarshalJSON(data []byte) error {
 		}
 		if strings.EqualFold(key, "codex-shape") {
 			m.hasCodexShape = true
+		}
+		if strings.EqualFold(key, "parallel-tool-calls") {
+			m.hasParallelToolCalls = true
 		}
 	}
 	return nil
@@ -157,6 +164,9 @@ type webTextConfigSubmission struct {
 	// keepCodexShape[i]: models[i] omitted codex-shape, that alias keeps
 	// its block on disk.
 	keepCodexShape []bool
+	// keepParallelToolCalls[i]: models[i] omitted parallel-tool-calls, that
+	// alias keeps its value on disk.
+	keepParallelToolCalls []bool
 }
 
 func webTextBadRequest(c *gin.Context, message string, problems []string) {
@@ -186,10 +196,12 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 	models := make([]config.WebTextModel, 0, len(*req.Models))
 	keepToolProtocol := make([]bool, 0, len(*req.Models))
 	keepCodexShape := make([]bool, 0, len(*req.Models))
+	keepParallelToolCalls := make([]bool, 0, len(*req.Models))
 	for _, model := range *req.Models {
 		models = append(models, model.WebTextModel)
 		keepToolProtocol = append(keepToolProtocol, !model.hasToolProtocol)
 		keepCodexShape = append(keepCodexShape, !model.hasCodexShape)
+		keepParallelToolCalls = append(keepParallelToolCalls, !model.hasParallelToolCalls)
 	}
 	return webTextConfigSubmission{
 		WebTextConfig: config.WebTextConfig{
@@ -203,12 +215,13 @@ func decodeWebTextConfigRequest(body io.Reader) (webTextConfigSubmission, error)
 			ZipMaxSizeMB:             req.ZipMaxSizeMB.value,
 			Models:                   models,
 		},
-		keepMessagesPerHour: !req.MessagesPerHour.set,
-		keepMaxImages:       !req.MaxImages.set,
-		keepZipMaxImages:    !req.ZipMaxImages.set,
-		keepZipMaxSizeMB:    !req.ZipMaxSizeMB.set,
-		keepToolProtocol:    keepToolProtocol,
-		keepCodexShape:      keepCodexShape,
+		keepMessagesPerHour:   !req.MessagesPerHour.set,
+		keepMaxImages:         !req.MaxImages.set,
+		keepZipMaxImages:      !req.ZipMaxImages.set,
+		keepZipMaxSizeMB:      !req.ZipMaxSizeMB.set,
+		keepToolProtocol:      keepToolProtocol,
+		keepCodexShape:        keepCodexShape,
+		keepParallelToolCalls: keepParallelToolCalls,
 	}, nil
 }
 
@@ -246,6 +259,24 @@ func keepDiskCodexShapes(models []config.WebTextModel, keep []bool, current []co
 					copied := *disk.CodexShape
 					models[i].CodexShape = &copied
 				}
+				break
+			}
+		}
+	}
+}
+
+// keepDiskParallelToolCalls copies the on-disk parallel-tool-calls of the
+// same alias (case-insensitive) into every model whose PUT entry omitted the
+// field, with the alignment rule of keepDiskToolProtocols.
+func keepDiskParallelToolCalls(models []config.WebTextModel, keep []bool, current []config.WebTextModel) {
+	for i := range models {
+		if i >= len(keep) || !keep[i] {
+			continue
+		}
+		models[i].ParallelToolCalls = false
+		for _, disk := range current {
+			if strings.EqualFold(disk.Alias, models[i].Alias) {
+				models[i].ParallelToolCalls = disk.ParallelToolCalls
 				break
 			}
 		}
@@ -314,6 +345,7 @@ func (h *Handler) PutWebTextConfig(c *gin.Context) {
 	}
 	keepDiskToolProtocols(normalized.Models, submitted.keepToolProtocol, current.Models)
 	keepDiskCodexShapes(normalized.Models, submitted.keepCodexShape, current.Models)
+	keepDiskParallelToolCalls(normalized.Models, submitted.keepParallelToolCalls, current.Models)
 	candidate, errReplace := config.ReplaceWebTextSubtree(data, normalized)
 	if errReplace != nil {
 		webTextBadRequest(c, "config file is invalid", []string{errReplace.Error()})

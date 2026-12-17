@@ -83,6 +83,17 @@ const actionFormatTemplate = "Reply format (strict):\n" +
 	"- Exactly one ACTION per reply. Never claim an action ran before you have seen its result.\n" +
 	"- Inspect files before editing them; after editing, run the relevant tests or checks and read the result."
 
+// actionParallelRule replaces the "Exactly one ACTION per reply" rule of
+// actionFormatTemplate when a reply may carry several actions.
+const (
+	actionOneRule      = "- You may put one short sentence before ACTION explaining the step. Nothing after the closing fence.\n- Exactly one ACTION per reply."
+	actionParallelRule = "- You may put one short sentence before the first ACTION explaining the step. Nothing after the last closing fence.\n- When the next step consists of several independent actions whose arguments do not depend on each other's results (for example several lookups or reads the user asked for together), write one ACTION block for each of them in this same reply, one after another, each with its own fenced block; they run together and all their results come back in the next message. Actions that need an earlier result go in a later reply."
+	// actionParallelAction replaces actionOneAction in actionHead.
+	actionOneAction      = "performs exactly ONE action you choose from the list below, and sends you its result in the next message."
+	actionParallelAction = "performs the action you choose from the list below (or several independent actions written together), and sends you the results in the next message."
+	actionParallelRetry  = "(Your previous reply did not contain a valid ACTION. Reply with ACTION blocks in the required format.)"
+)
+
 // ACTION protocol texts placed in user messages.
 const (
 	actionInstructionsPrefix = "Instructions from the client application (follow them; you act only through ACTION replies):"
@@ -135,9 +146,15 @@ func withTerminal(s, terminal string) string {
 	return strings.ReplaceAll(s, terminalPlaceholder, terminal)
 }
 
-// actionSystemText is the system message of an ACTION request.
-func actionSystemText(terminal string) string {
-	return actionHead + "\n\n" + withTerminal(actionFormatTemplate, terminal)
+// actionSystemText is the system message of an ACTION request; parallel
+// allows several independent actions per reply.
+func actionSystemText(terminal string, parallel bool) string {
+	if !parallel {
+		return actionHead + "\n\n" + withTerminal(actionFormatTemplate, terminal)
+	}
+	head := strings.Replace(actionHead, actionOneAction, actionParallelAction, 1)
+	format := strings.Replace(actionFormatTemplate, actionOneRule, actionParallelRule, 1)
+	return head + "\n\n" + withTerminal(format, terminal)
 }
 
 // fence wraps content in a code fence whose backtick run is longer than any
@@ -269,7 +286,7 @@ func actionForcedReminder(tools *ToolSet, terminal string) string {
 // The prepare prompt is taken from the original fragments before the
 // instructions move and the merging: the last user text, the rendered last
 // result, or the Continue line after an assistant turn.
-func buildActionTexts(frags []fragment, tools *ToolSet, terminal string) ([]roleText, string) {
+func buildActionTexts(frags []fragment, tools *ToolSet, terminal string, parallel bool) ([]roleText, string) {
 	callNames := map[string]string{}
 	for _, f := range frags {
 		if f.kind == fragToolCall && f.callID != "" {
@@ -346,7 +363,7 @@ func buildActionTexts(frags []fragment, tools *ToolSet, terminal string) ([]role
 	}
 	last := &texts[len(texts)-1]
 	last.text = actionList(tools) + "\n\n" + last.text + actionForcedReminder(tools, terminal)
-	texts = append([]roleText{{role: RoleSystem, text: actionSystemText(terminal)}}, texts...)
+	texts = append([]roleText{{role: RoleSystem, text: actionSystemText(terminal, parallel)}}, texts...)
 	return texts, prompt
 }
 
@@ -359,6 +376,9 @@ func (r *Request) RetryRequest() *Request {
 		return nil
 	}
 	reminder := actionRetryReminder
+	if r.ParallelActions {
+		reminder = actionParallelRetry
+	}
 	if r.Protocol == ProtocolToolCall {
 		reminder = toolCallRetryReminder
 	}

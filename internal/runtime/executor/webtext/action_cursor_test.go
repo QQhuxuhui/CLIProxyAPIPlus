@@ -105,7 +105,7 @@ func TestParseActionsListFenceAndIndentedHeader(t *testing.T) {
 	if acts := ParseActions(list, "done"); len(acts) != 0 {
 		t.Fatalf("list actions = %+v", acts)
 	}
-	d := decideAction(oneText(list), actionReq(t, "").Tools, "done", 0, callIDs())
+	d := decideAction(oneText(list), actionReq(t, "").Tools, "done", 0, callIDs(), false)
 	if d.call != nil || d.unresolved || d.text != list {
 		t.Fatalf("list decision = %+v", d)
 	}

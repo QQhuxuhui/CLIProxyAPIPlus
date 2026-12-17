@@ -1297,7 +1297,7 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 	// an action shown inside a <CodeBlock> component (a fence after
 	// cleaning) is an example, not a call.
 	texts := p.cleanActionTexts()
-	d := decideAction(texts, p.tools, p.opts.Request.Terminal, p.counters.BuiltinToolCalls, p.opts.NewCallID)
+	d := decideAction(texts, p.tools, p.opts.Request.Terminal, p.counters.BuiltinToolCalls, p.opts.NewCallID, p.opts.Request.ParallelActions)
 	p.counters.MalformedToolCall += d.malformed
 	p.counters.ExtraToolCallDropped += d.extra
 	outcome.Counters = p.counters
@@ -1307,11 +1307,15 @@ func (p *Processor) finishAction(outcome *Outcome) ([]Op, *Outcome, error) {
 	if d.call != nil {
 		outcome.ModelSlug = texts[d.callMsg].slug
 		outcome.ModelUnknown = outcome.ModelSlug == ""
-		outcome.ToolCalls = 1
-		p.calls = 1
+		calls := []Op{{Kind: OpCall, Call: d.call}}
+		for _, call := range d.more {
+			calls = append(calls, Op{Kind: OpCall, Call: call})
+		}
+		outcome.ToolCalls = len(calls)
+		p.calls = len(calls)
 		p.committed = true
 		p.delivered = true
-		return p.placeAt(p.orderIndex(texts[d.callMsg].id), Op{Kind: OpCall, Call: d.call}), outcome, nil
+		return p.placeAt(p.orderIndex(texts[d.callMsg].id), calls...), outcome, nil
 	}
 	outcome.ModelUnknown = outcome.ModelSlug == ""
 	if p.opts.ActionFinal {

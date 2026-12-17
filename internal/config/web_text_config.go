@@ -91,6 +91,12 @@ type WebTextModel struct {
 	// CodexShape reports usage and response fields in the shape of a Codex
 	// OAuth reverse proxy (nil or disabled = unchanged).
 	CodexShape *WebTextCodexShape `yaml:"codex-shape,omitempty" json:"codex-shape,omitempty"`
+	// ParallelToolCalls lets a reply carry several tool calls when the
+	// client allows parallel tool calls: the ACTION protocol accepts several
+	// independent ACTION blocks per reply, and codex-shape no longer forces
+	// parallel_tool_calls false. Off (default) = one call per reply under
+	// ACTION and under codex-shape, as before.
+	ParallelToolCalls bool `yaml:"parallel-tool-calls,omitempty" json:"parallel-tool-calls,omitempty"`
 }
 
 // WebTextConfig configures the ChatGPT web text line (/backend-api/f/conversation).
@@ -282,7 +288,7 @@ func (c *WebTextConfig) Normalize() []string {
 		shape, shapeWarnings := normalizeWebTextCodexShape(alias, model.CodexShape)
 		warnings = append(warnings, shapeWarnings...)
 		seen[key] = struct{}{}
-		models = append(models, WebTextModel{Alias: alias, Candidates: candidates, ToolProtocol: toolProtocol, CodexShape: shape})
+		models = append(models, WebTextModel{Alias: alias, Candidates: candidates, ToolProtocol: toolProtocol, CodexShape: shape, ParallelToolCalls: model.ParallelToolCalls})
 	}
 	c.Models = models
 	return warnings

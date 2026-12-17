@@ -55,6 +55,9 @@ type Request struct {
 	HistoryCalls bool
 	// Terminal is the ACTION name that ends the task (ProtocolAction only).
 	Terminal string
+	// ParallelActions is set when an ACTION reply may carry several
+	// actions (ProtocolAction only, BuildOptions.ParallelActions).
+	ParallelActions bool
 	// MaxOutputTokens is the proxy-side output budget (0 = unlimited).
 	MaxOutputTokens int
 	// Stop holds the Chat Completions stop sequences (Chat source only).
@@ -151,6 +154,10 @@ type BuildOptions struct {
 	// RestoreCodexClientParallelToolCalls + NormalizeCodexParallelToolCalls
 	// (see ParallelToolCalls).
 	Parallel bool
+	// ParallelActions lets an ACTION reply carry several independent
+	// actions (alias parallel-tool-calls with Parallel). It has no effect on
+	// the <tool_call> protocol, which follows Parallel.
+	ParallelActions bool
 	// GatewayStatus is the configured web-text error-status.
 	GatewayStatus int
 	// ToolProtocol is the alias tool-protocol setting ("", auto, tool_call
@@ -601,7 +608,7 @@ func Build(opts BuildOptions) (*Request, error) {
 	switch protocol {
 	case ProtocolAction:
 		terminal = terminalName(tools)
-		texts, promptForPrepare = buildActionTexts(frags, tools, terminal)
+		texts, promptForPrepare = buildActionTexts(frags, tools, terminal, opts.ParallelActions)
 	default:
 		texts = renderFragments(frags)
 		if len(texts) == 0 || texts[len(texts)-1].role != RoleUser {
@@ -642,6 +649,7 @@ func Build(opts BuildOptions) (*Request, error) {
 		Tools:           tools,
 		Protocol:        protocol,
 		Terminal:        terminal,
+		ParallelActions: protocol == ProtocolAction && opts.ParallelActions,
 		ReasoningEffort: strings.ToLower(strings.TrimSpace(root.Get("reasoning.effort").String())),
 		HistoryIDs:      map[string]struct{}{},
 		PublicTexts:     publicTexts(frags, clientToolDeclarations(root)),

@@ -130,6 +130,9 @@ type prepared struct {
 	// cachedTokens is the cached input it reports.
 	shape        *config.WebTextCodexShape
 	cachedTokens int
+	// keepParallel keeps the echoed parallel_tool_calls under codex-shape
+	// (alias parallel-tool-calls).
+	keepParallel bool
 }
 
 // responseOptions returns the builder options of the request; stream splits
@@ -142,6 +145,7 @@ func (p *prepared) responseOptions(stream bool, accountKey string) ResponseOptio
 	}
 	return ResponseOptions{
 		Shape:          p.shape,
+		KeepParallel:   p.keepParallel,
 		CachedTokens:   p.cachedTokens,
 		SafetyID:       safetyID,
 		Model:          p.alias,
@@ -230,21 +234,27 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	// protocol below.
 	shape, _ := cliproxyexecutor.PinWebTextCodexShape(ctx, aliasCodexShape(alias)).(*config.WebTextCodexShape)
 	// A codex-shape response declares parallel_tool_calls false, so the
-	// request runs without parallel calls whatever the client asked for.
+	// request runs without parallel calls whatever the client asked for,
+	// unless the alias allows parallel tool calls (the response then echoes
+	// the client's value).
+	allowParallel := aliasParallelToolCalls(alias)
 	parallel := ParallelToolCalls(body)
-	if shape != nil {
+	if shape != nil && !allowParallel {
 		parallel = false
 	}
 	web, errBuild := Build(BuildOptions{
-		SourceFormat:  from.String(),
-		Original:      original,
-		Body:          body,
-		Parallel:      parallel,
-		GatewayStatus: status,
-		MaxImages:     plan.MaxImages,
-		ZipImages:     plan.Zip,
-		ZipMaxImages:  plan.ZipMaxImages,
-		ZipMaxBytes:   plan.ZipMaxBytes,
+		SourceFormat: from.String(),
+		Original:     original,
+		Body:         body,
+		Parallel:     parallel,
+		// Several ACTION blocks per reply only when the alias allows it and
+		// the client allows parallel calls.
+		ParallelActions: allowParallel && parallel,
+		GatewayStatus:   status,
+		MaxImages:       plan.MaxImages,
+		ZipImages:       plan.Zip,
+		ZipMaxImages:    plan.ZipMaxImages,
+		ZipMaxBytes:     plan.ZipMaxBytes,
 		// The setting is fixed per logical request (D13, D14): an attempt
 		// on another account after a config reload keeps the protocol, the
 		// fallback state and the send budget of the first attempt.
@@ -289,6 +299,7 @@ func (e *Executor) prepare(ctx context.Context, req cliproxyexecutor.Request, op
 	}
 	return &prepared{
 		shape:           shape,
+		keepParallel:    allowParallel,
 		cachedTokens:    cachedTokens,
 		alias:           alias,
 		from:            from,

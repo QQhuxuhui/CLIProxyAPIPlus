@@ -66,7 +66,9 @@ type aliasState struct {
 	// codexShape is the alias codex-shape block (nil = off); it is replaced
 	// as a whole on a config change and never modified.
 	codexShape *config.WebTextCodexShape
-	states     map[string]*candState // keyed by lower-case candidate model
+	// parallelToolCalls is the alias parallel-tool-calls setting.
+	parallelToolCalls bool
+	states            map[string]*candState // keyed by lower-case candidate model
 }
 
 func (a *aliasState) state(model string) *candState {
@@ -149,9 +151,10 @@ func SetEffectiveAliases(cfg config.WebTextConfig, aliases []string) {
 			prev.candidates = candidates
 			prev.toolProtocol = model.ToolProtocol
 			prev.codexShape = copyCodexShape(model.CodexShape)
+			prev.parallelToolCalls = model.ParallelToolCalls
 			next[key] = prev
 		} else {
-			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, codexShape: copyCodexShape(model.CodexShape), states: map[string]*candState{}}
+			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, codexShape: copyCodexShape(model.CodexShape), parallelToolCalls: model.ParallelToolCalls, states: map[string]*candState{}}
 		}
 		order = append(order, name)
 	}
@@ -194,6 +197,17 @@ func aliasToolProtocol(alias string) string {
 		return a.toolProtocol
 	}
 	return ""
+}
+
+// aliasParallelToolCalls returns the parallel-tool-calls setting of an alias.
+func aliasParallelToolCalls(alias string) bool {
+	key := aliasKey(alias)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if a := state.aliases[key]; a != nil {
+		return a.parallelToolCalls
+	}
+	return false
 }
 
 // aliasCodexShape returns the codex-shape block of an alias (nil = off). The

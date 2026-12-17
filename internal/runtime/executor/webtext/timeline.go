@@ -140,7 +140,7 @@ func (p *Processor) emitTimelineBefore(next *int, key int) bool {
 
 // placeAt returns the ops of a delivered call parsed from the message at
 // position key, with the reasoning entries before and after it.
-func (p *Processor) placeAt(key int, call Op) []Op {
+func (p *Processor) placeAt(key int, calls ...Op) []Op {
 	var out []Op
 	placed := false
 	for _, e := range p.timeline {
@@ -148,13 +148,13 @@ func (p *Processor) placeAt(key int, call Op) []Op {
 			continue
 		}
 		if !placed && e.pos > key {
-			out = append(out, call)
+			out = append(out, calls...)
 			placed = true
 		}
 		out = append(out, *e.op)
 	}
 	if !placed {
-		out = append(out, call)
+		out = append(out, calls...)
 	}
 	return out
 }
