@@ -94,9 +94,15 @@ type WebTextModel struct {
 	// ParallelToolCalls lets a reply carry several tool calls when the
 	// client allows parallel tool calls: the ACTION protocol accepts several
 	// independent ACTION blocks per reply, and codex-shape no longer forces
-	// parallel_tool_calls false. Off (default) = one call per reply under
-	// ACTION and under codex-shape, as before.
-	ParallelToolCalls bool `yaml:"parallel-tool-calls,omitempty" json:"parallel-tool-calls,omitempty"`
+	// parallel_tool_calls false. nil (default) or true = on; false = one
+	// call per reply under ACTION and under codex-shape (the old behaviour).
+	ParallelToolCalls *bool `yaml:"parallel-tool-calls,omitempty" json:"parallel-tool-calls,omitempty"`
+}
+
+// ParallelToolCallsEnabled reports the effective parallel-tool-calls
+// setting: on unless explicitly false.
+func (m WebTextModel) ParallelToolCallsEnabled() bool {
+	return m.ParallelToolCalls == nil || *m.ParallelToolCalls
 }
 
 // WebTextConfig configures the ChatGPT web text line (/backend-api/f/conversation).
