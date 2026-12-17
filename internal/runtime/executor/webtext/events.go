@@ -59,7 +59,10 @@ type ResponseOptions struct {
 	// response reports CachedTokens, estimated reasoning tokens and the
 	// output overhead, access_programs from the block, parallel_tool_calls
 	// false and SafetyID as safety_identifier.
-	Shape        *config.WebTextCodexShape
+	Shape *config.WebTextCodexShape
+	// KeepParallel keeps the echoed parallel_tool_calls under Shape (alias
+	// parallel-tool-calls).
+	KeepParallel bool
 	CachedTokens int
 	SafetyID     string
 }
@@ -160,7 +163,9 @@ func (b *ResponseBuilder) responseObject(status string, terminal bool, incomplet
 		if programs := shape.AccessProgramsJSON(); programs != nil {
 			accessPrograms = programs
 		}
-		parallel = rawJSON("false")
+		if !b.opts.KeepParallel {
+			parallel = rawJSON("false")
+		}
 	}
 	object := orderedObject{
 		{"input_transformations", emptyList},

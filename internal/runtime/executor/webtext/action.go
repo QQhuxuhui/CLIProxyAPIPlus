@@ -270,9 +270,11 @@ func (a ParsedAction) callJSON(tools *ToolSet) (string, error) {
 
 // actionDecision is the result of reading one complete ACTION reply.
 type actionDecision struct {
-	// call is the first valid action (only one call per reply).
+	// call is the first valid action; more holds the later valid actions
+	// of a reply that may carry several (parallel), in reply order.
 	call    *ToolCall
 	callMsg int
+	more    []*ToolCall
 	// text is the reply text when no call was chosen (terminal final message
 	// or plain text); textMsg the index of the message it came from (-1 for
 	// joined plain text).
@@ -291,8 +293,10 @@ type actionDecision struct {
 
 // decideAction picks the result of an ACTION reply from its visible messages
 // in order: the first valid action of any message wins and every later
-// action or terminal header is ignored (D12).
-func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin int, newCallID func() string) actionDecision {
+// action or terminal header is ignored (D12). With parallel, every later
+// valid action is kept too (in d.more); later malformed actions and terminal
+// headers are still ignored.
+func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin int, newCallID func() string, parallel bool) actionDecision {
 	d := actionDecision{callMsg: -1, textMsg: -1}
 	forced := tools.Mode.Forced()
 	terminalFound := false
@@ -318,7 +322,7 @@ func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin 
 				}
 				continue
 			}
-			if d.call != nil {
+			if d.call != nil && !parallel {
 				d.extra++
 				continue
 			}
@@ -337,6 +341,10 @@ func decideAction(texts []messageText, tools *ToolSet, terminal string, builtin 
 			if errCall != nil {
 				d.malformed++
 				d.reason = errCall.Error()
+				continue
+			}
+			if d.call != nil {
+				d.more = append(d.more, call)
 				continue
 			}
 			d.call, d.callMsg = call, i

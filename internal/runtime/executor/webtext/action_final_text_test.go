@@ -149,7 +149,7 @@ func TestParseActionsIndentedCloserInsideExample(t *testing.T) {
 	if acts := ParseActions(text, "done"); len(acts) != 0 {
 		t.Fatalf("actions = %+v", acts)
 	}
-	d := decideAction(oneText(text), actionReq(t, "").Tools, "done", 0, callIDs())
+	d := decideAction(oneText(text), actionReq(t, "").Tools, "done", 0, callIDs(), false)
 	if d.call != nil || d.unresolved || d.text != text {
 		t.Fatalf("decision = %+v", d)
 	}
