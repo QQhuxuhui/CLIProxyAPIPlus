@@ -233,6 +233,10 @@ func resetForTest(t *testing.T) *testClock {
 	return clock
 }
 
+// singleToolCall is the explicit parallel-tool-calls false of the test
+// configs.
+var singleToolCall = false
+
 func webTextConfig(candidates ...config.WebTextCandidate) config.WebTextConfig {
 	cfg := config.WebTextConfig{
 		Enabled:                  true,
@@ -240,7 +244,9 @@ func webTextConfig(candidates ...config.WebTextCandidate) config.WebTextConfig {
 		DiscoveryInterval:        "30m",
 		MaxConcurrencyPerAccount: 2,
 		// The <tool_call> protocol tests pin tool_call; ACTION tests set it.
-		Models: []config.WebTextModel{{Alias: testAlias, Candidates: candidates, ToolProtocol: toolProtocolToolCall}},
+		// They pin parallel-tool-calls off (one call per reply); the
+		// default (on) is covered by parallel_actions_test.go.
+		Models: []config.WebTextModel{{Alias: testAlias, Candidates: candidates, ToolProtocol: toolProtocolToolCall, ParallelToolCalls: &singleToolCall}},
 	}
 	return cfg
 }

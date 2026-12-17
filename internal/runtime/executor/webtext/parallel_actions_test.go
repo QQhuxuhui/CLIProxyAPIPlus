@@ -14,7 +14,11 @@ func parallelHarness(t *testing.T, protocol string, parallel bool) *harness {
 	t.Helper()
 	wt := webTextConfig(defaultCandidate())
 	wt.Models[0].ToolProtocol = protocol
-	wt.Models[0].ParallelToolCalls = parallel
+	// Unset is the default (on); explicit false is the old one-call mode.
+	wt.Models[0].ParallelToolCalls = nil
+	if !parallel {
+		wt.Models[0].ParallelToolCalls = &parallel
+	}
 	wt.Models[0].CodexShape = &config.WebTextCodexShape{Enabled: true, PrefixTokens: shapePrefix, PrefixCachedTokens: shapeCached, AccessPrograms: `{"cyber":"standard"}`}
 	wt.Normalize()
 	return newHarness(t, wt)
@@ -146,5 +150,25 @@ func TestParallelActionsRetryReminder(t *testing.T) {
 	last := retry.Messages[len(retry.Messages)-1].Text
 	if !strings.Contains(last, actionParallelRetry) || strings.Contains(last, actionRetryReminder) {
 		t.Fatalf("retry text:\n%s", last)
+	}
+}
+
+// parallel-tool-calls is on unless explicitly false, and Normalize keeps the
+// explicit value.
+func TestParallelToolCallsDefaultOn(t *testing.T) {
+	off, on := false, true
+	for _, c := range []struct {
+		value *bool
+		want  bool
+	}{{nil, true}, {&on, true}, {&off, false}} {
+		wt := config.WebTextConfig{Enabled: true, Models: []config.WebTextModel{{Alias: testAlias, Candidates: []config.WebTextCandidate{defaultCandidate()}, ParallelToolCalls: c.value}}}
+		wt.Normalize()
+		if got := wt.Models[0].ParallelToolCallsEnabled(); got != c.want {
+			t.Fatalf("value %v: enabled %v", c.value, got)
+		}
+		newHarness(t, wt)
+		if got := aliasParallelToolCalls(testAlias); got != c.want {
+			t.Fatalf("value %v: alias %v", c.value, got)
+		}
 	}
 }

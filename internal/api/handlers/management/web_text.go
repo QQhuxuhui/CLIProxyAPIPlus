@@ -273,10 +273,13 @@ func keepDiskParallelToolCalls(models []config.WebTextModel, keep []bool, curren
 		if i >= len(keep) || !keep[i] {
 			continue
 		}
-		models[i].ParallelToolCalls = false
+		models[i].ParallelToolCalls = nil
 		for _, disk := range current {
 			if strings.EqualFold(disk.Alias, models[i].Alias) {
-				models[i].ParallelToolCalls = disk.ParallelToolCalls
+				if disk.ParallelToolCalls != nil {
+					value := *disk.ParallelToolCalls
+					models[i].ParallelToolCalls = &value
+				}
 				break
 			}
 		}

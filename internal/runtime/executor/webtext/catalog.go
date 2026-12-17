@@ -151,10 +151,10 @@ func SetEffectiveAliases(cfg config.WebTextConfig, aliases []string) {
 			prev.candidates = candidates
 			prev.toolProtocol = model.ToolProtocol
 			prev.codexShape = copyCodexShape(model.CodexShape)
-			prev.parallelToolCalls = model.ParallelToolCalls
+			prev.parallelToolCalls = model.ParallelToolCallsEnabled()
 			next[key] = prev
 		} else {
-			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, codexShape: copyCodexShape(model.CodexShape), parallelToolCalls: model.ParallelToolCalls, states: map[string]*candState{}}
+			next[key] = &aliasState{name: name, candidates: candidates, toolProtocol: model.ToolProtocol, codexShape: copyCodexShape(model.CodexShape), parallelToolCalls: model.ParallelToolCallsEnabled(), states: map[string]*candState{}}
 		}
 		order = append(order, name)
 	}
